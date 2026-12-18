@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="es" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Onda</title>
+<meta name="description" content="Tu música guardada en el móvil, con letras.">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Onda">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="stylesheet" href="styles.css">
+<script>
+  try { const t = JSON.parse(localStorage.getItem('onda-theme') || '"auto"'); document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<script src="db-schema.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-home-fill" viewBox="0 0 24 24"><path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></g></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 4v16M10 4v16M14.5 4.5l4.8 15"/></g></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.9v14.2a1.2 1.2 0 0 0 1.8 1l11.7-7.1a1.2 1.2 0 0 0 0-2L9.3 3.9a1.2 1.2 0 0 0-1.8 1z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><g fill="currentColor"><rect x="6" y="4" width="4.2" height="16" rx="1.2"/><rect x="13.8" y="4" width="4.2" height="16" rx="1.2"/></g></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M2.5 6.4v11.2a.8.8 0 0 0 1.2.7l8-5v4.3a.8.8 0 0 0 1.2.7l8.7-5.6a.8.8 0 0 0 0-1.4l-8.7-5.6a.8.8 0 0 0-1.2.7v4.3l-8-5a.8.8 0 0 0-1.2.7z" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path transform="matrix(-1 0 0 1 24 0)" d="M2.5 6.4v11.2a.8.8 0 0 0 1.2.7l8-5v4.3a.8.8 0 0 0 1.2.7l8.7-5.6a.8.8 0 0 0 0-1.4l-8.7-5.6a.8.8 0 0 0-1.2.7v4.3l-8-5a.8.8 0 0 0-1.2.7z" fill="currentColor"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3.2c1.9 0 3 .8 4 2.3l3.6 5.4c1 1.5 2.1 2.3 4 2.3H20.5"/><path d="M3 17h3.2c1.9 0 3-.8 4-2.3l.4-.6M13.4 9.9l.4-.6c1-1.5 2.1-2.3 4-2.3H20.5"/><path d="m18 4.3 2.7 2.7L18 9.7M18 14.3l2.7 2.7-2.7 2.7"/></g></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5V9.8A3.3 3.3 0 0 1 7.3 6.5H20"/><path d="m17 3.5 3 3-3 3"/><path d="M20 12.5v1.7a3.3 3.3 0 0 1-3.3 3.3H4"/><path d="m7 20.5-3-3 3-3"/></g></symbol>
+  <symbol id="i-repeat-one" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5V9.8A3.3 3.3 0 0 1 7.3 6.5H20"/><path d="m17 3.5 3 3-3 3"/><path d="M20 12.5v1.7a3.3 3.3 0 0 1-3.3 3.3H4"/><path d="m7 20.5-3-3 3-3"/><path d="M11.2 10.6 12.6 9.6v5" stroke-width="1.7"/></g></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.3s-7.6-4.6-9.3-9.5C1.6 7.6 3.7 4.3 7.1 4.3c2 0 3.5 1.1 4.9 2.9 1.4-1.8 2.9-2.9 4.9-2.9 3.4 0 5.5 3.3 4.4 6.5-1.7 4.9-9.3 9.5-9.3 9.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-heart-fill" viewBox="0 0 24 24"><path d="M12 20.3s-7.6-4.6-9.3-9.5C1.6 7.6 3.7 4.3 7.1 4.3c2 0 3.5 1.1 4.9 2.9 1.4-1.8 2.9-2.9 4.9-2.9 3.4 0 5.5 3.3 4.4 6.5-1.7 4.9-9.3 9.5-9.3 9.5z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 4.5 7.5 12l7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 6.5L19 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 15 7-6.5 7 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3.5 6h13M3.5 11h13M3.5 16h6.5"/></g><path d="M14 13.6v6.8l5.6-3.4z" fill="currentColor"/></symbol>
+  <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M5.2 4.5h13.6c1 0 1.7.8 1.7 1.7v9.1c0 1-.8 1.7-1.7 1.7h-8.4l-4.9 3.6v-3.6h-.3c-1 0-1.7-.8-1.7-1.7V6.2c0-1 .8-1.7 1.7-1.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9.2 8.6c-.9.5-1.3 1.3-1.3 2.4M12.6 8.6c-.9.5-1.3 1.3-1.3 2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></g></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></g></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.3-3.7 4.2-5.6 7.5-5.6s6.2 1.9 7.5 5.6"/></g></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/></g></symbol>
+  <symbol id="i-list-plus" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3.5 6h12M3.5 11h12M3.5 16h7M17.5 13v7M14 16.5h7"/></g></symbol>
+  <symbol id="i-play-next" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 6h10.5M10 11h10.5M3.5 16h17"/></g><path d="M3.5 4.2v8.6L8.8 8.5z" fill="currentColor"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16M9.5 6.5V4.8c0-.7.5-1.3 1.3-1.3h2.4c.8 0 1.3.6 1.3 1.3v1.7M6 6.5l.9 12.6c.1 1 .9 1.9 2 1.9h6.2c1.1 0 1.9-.9 2-1.9l.9-12.6M10 10.5v6.5M14 10.5v6.5"/></g></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 4.8l3.7 3.7L8.6 19.1l-4.6.9.9-4.6z"/><path d="m13.6 6.7 3.7 3.7"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.2c.5 3.9 2.5 6 6.6 6.6-4.1.6-6.1 2.7-6.6 6.6-.5-3.9-2.5-6-6.6-6.6 4.1-.6 6.1-2.7 6.6-6.6zM18.5 15.5c.2 1.6 1 2.4 2.6 2.6-1.6.2-2.4 1-2.6 2.6-.2-1.6-1-2.4-2.6-2.6 1.6-.2 2.4-1 2.6-2.6z" fill="currentColor"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4.3l2 2.2h7.3c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h16M4 11h16M4 16h10"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></g></symbol>
+</svg>
+
+<div id="app">
+  <header id="topbar">
+    <button id="back" class="icon-btn" aria-label="Atrás" hidden><svg><use href="#i-back"/></svg></button>
+    <div id="topbar-title" aria-hidden="true"></div>
+    <div id="topbar-actions"></div>
+  </header>
+  <main id="view" tabindex="-1"></main>
+</div>
+
+<div id="mini" hidden>
+  <button class="mini-open" data-act="open-player" aria-label="Abrir reproductor">
+    <span class="mini-art"></span>
+    <span class="mini-text"><span class="mini-title"></span><span class="mini-artist"></span></span>
+  </button>
+  <button class="icon-btn mini-toggle" data-act="toggle" aria-label="Reproducir"><svg><use href="#i-play"/></svg></button>
+  <button class="icon-btn mini-next" data-act="next" aria-label="Siguiente"><svg><use href="#i-next"/></svg></button>
+  <span class="mini-progress"><span></span></span>
+</div>
+
+<nav id="tabs" aria-label="Secciones">
+  <button data-tab="home" aria-label="Inicio"><svg><use href="#i-home"/></svg><span>Inicio</span></button>
+  <button data-tab="search" aria-label="Buscar"><svg><use href="#i-search"/></svg><span>Buscar</span></button>
+  <button data-tab="library" aria-label="Biblioteca"><svg><use href="#i-library"/></svg><span>Biblioteca</span></button>
+</nav>
+
+<section id="player" aria-label="Reproductor" aria-hidden="true" inert>
+  <div class="p-bg"></div>
+  <div class="p-inner">
+    <header class="p-head">
+      <button class="icon-btn" data-act="close-player" aria-label="Cerrar reproductor"><svg><use href="#i-down"/></svg></button>
+      <div class="p-context"></div>
+      <button class="icon-btn" data-act="player-menu" aria-label="Más opciones"><svg><use href="#i-more"/></svg></button>
+    </header>
+    <div class="p-compact" hidden>
+      <span class="p-compact-art"></span>
+      <span class="p-compact-text"><span class="p-compact-title"></span><span class="p-compact-artist"></span></span>
+      <button class="icon-btn p-fav" data-act="fav-current" aria-label="Favorita"><svg><use href="#i-heart"/></svg></button>
+    </div>
+    <div class="p-stage">
+      <div class="p-art"></div>
+      <div class="p-lyrics" hidden></div>
+    </div>
+    <div class="p-info">
+      <div class="p-titles">
+        <div class="p-title"></div>
+        <button class="p-artist" data-act="player-artist"></button>
+      </div>
+      <button class="icon-btn p-fav" data-act="fav-current" aria-label="Favorita"><svg><use href="#i-heart"/></svg></button>
+    </div>
+    <div class="p-seek">
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Posición">
+      <div class="p-times"><span id="t-cur">0:00</span><span id="t-left">-0:00</span></div>
+    </div>
+    <div class="p-controls">
+      <button class="icon-btn p-shuffle" data-act="shuffle" aria-label="Aleatorio"><svg><use href="#i-shuffle"/></svg></button>
+      <button class="icon-btn p-prev" data-act="prev" aria-label="Anterior"><svg><use href="#i-prev"/></svg></button>
+      <button class="p-play" data-act="toggle" aria-label="Reproducir"><svg><use href="#i-play"/></svg></button>
+      <button class="icon-btn p-next" data-act="next" aria-label="Siguiente"><svg><use href="#i-next"/></svg></button>
+      <button class="icon-btn p-repeat" data-act="repeat" aria-label="Repetir"><svg><use href="#i-repeat"/></svg></button>
+    </div>
+    <div class="p-foot">
+      <button class="icon-btn p-lyrics-btn" data-act="lyrics-toggle" aria-label="Letra"><svg><use href="#i-lyrics"/></svg></button>
+      <button class="icon-btn" data-act="queue" aria-label="Cola"><svg><use href="#i-queue"/></svg></button>
+    </div>
+  </div>
+</section>
+
+<div id="sheet-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="file-input" multiple hidden
+  accept="audio/*,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.wav,.aif,.aiff,.webm,.mp4,.m4b">
+<input type="file" id="backup-input" accept=".json,application/json" hidden>
+<audio id="audio" preload="auto"></audio>
+</body>
+</html>
