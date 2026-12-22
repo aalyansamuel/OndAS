@@ -28,6 +28,20 @@ export async function get(store, key) {
   return done(db.transaction(store).objectStore(store).get(key));
 }
 
+// Varias claves del mismo almacén en una sola transacción (mucho más rápido que pedirlas de una en una).
+export async function getMany(store, keys) {
+  const db = await open();
+  const os = db.transaction(store).objectStore(store);
+  return Promise.all(keys.map((k) => done(os.get(k))));
+}
+
+// Varias lecturas en una sola transacción: fn recibe s(nombre) => objectStore y devuelve una lista de peticiones.
+export async function read(stores, fn) {
+  const db = await open();
+  const tx = db.transaction(stores);
+  return Promise.all(fn((name) => tx.objectStore(name)).map(done));
+}
+
 export async function getAll(store) {
   const db = await open();
   return done(db.transaction(store).objectStore(store).getAll());

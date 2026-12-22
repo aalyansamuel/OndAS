@@ -16,13 +16,17 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="stylesheet" href="styles.css">
+<link rel="modulepreload" href="db.js">
+<link rel="modulepreload" href="lyrics.js">
+<link rel="modulepreload" href="view.js">
+<link rel="modulepreload" href="motion.js">
 <script>
-  try { const t = JSON.parse(localStorage.getItem('onda-theme') || '"auto"'); document.documentElement.dataset.theme = t; } catch (e) {}
+  try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('onda-theme') || '"auto"'); } catch (e) {}
 </script>
-<script src="db-schema.js"></script>
+<script defer src="db-schema.js"></script>
 <script type="module" src="app.js"></script>
 </head>
-<body>
+<body class="paused">
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-home-fill" viewBox="0 0 24 24"><path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
@@ -57,24 +61,45 @@
   <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.2c.5 3.9 2.5 6 6.6 6.6-4.1.6-6.1 2.7-6.6 6.6-.5-3.9-2.5-6-6.6-6.6 4.1-.6 6.1-2.7 6.6-6.6zM18.5 15.5c.2 1.6 1 2.4 2.6 2.6-1.6.2-2.4 1-2.6 2.6-.2-1.6-1-2.4-2.6-2.6 1.6-.2 2.4-1 2.6-2.6z" fill="currentColor"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4.3l2 2.2h7.3c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h16M4 11h16M4 16h10"/></g></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.2 18.5h10.3a3.9 3.9 0 0 0 .5-7.8 6 6 0 0 0-11.5 1.1A3.4 3.4 0 0 0 7.2 18.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><path d="M4 8h16M4 12h16M4 16h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></g></symbol>
 </svg>
 
 <div id="app">
-  <header id="topbar">
+  <header id="topbar"><div class="tb">
     <button id="back" class="icon-btn" aria-label="Atrás" hidden><svg><use href="#i-back"/></svg></button>
-    <div id="topbar-title" aria-hidden="true"></div>
+    <div id="topbar-title" aria-hidden="true"><span></span></div>
     <div id="topbar-actions"></div>
-  </header>
-  <main id="view" tabindex="-1"></main>
+  </div></header>
+  <main id="view" tabindex="-1">
+    <!-- Se ve un instante, mientras se abre la biblioteca -->
+    <div class="page boot" aria-hidden="true">
+      <h1 class="large-title"></h1>
+      <div class="quick"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="boot-shelf"><i></i><i></i><i></i></div>
+      <div class="boot-shelf"><i></i><i></i><i></i></div>
+    </div>
+    <script>
+      (function () {
+        var h = new Date().getHours(), b = document.querySelector('.boot');
+        b.firstElementChild.textContent = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+        try { if (!Number(localStorage.getItem('onda-n'))) b.classList.add('new'); } catch (e) { b.classList.add('new'); }
+      })();
+    </script>
+  </main>
+  <div id="shade" hidden></div>
 </div>
 
 <div id="mini" hidden>
-  <button class="mini-open" data-act="open-player" aria-label="Abrir reproductor">
-    <span class="mini-art"></span>
-    <span class="mini-text"><span class="mini-title"></span><span class="mini-artist"></span></span>
-  </button>
-  <button class="icon-btn mini-toggle" data-act="toggle" aria-label="Reproducir"><svg><use href="#i-play"/></svg></button>
+  <div class="mini-in">
+    <button class="mini-open" data-act="open-player" aria-label="Abrir reproductor">
+      <span class="mini-art"></span>
+      <span class="mini-text"><span class="mini-title"></span><span class="mini-artist"></span></span>
+    </button>
+  </div>
+  <button class="icon-btn mini-toggle" data-act="toggle" aria-label="Reproducir"><span class="pp"><svg class="a"><use href="#i-play"/></svg><svg class="b"><use href="#i-pause"/></svg></span></button>
   <button class="icon-btn mini-next" data-act="next" aria-label="Siguiente"><svg><use href="#i-next"/></svg></button>
   <span class="mini-progress"><span></span></span>
 </div>
@@ -85,9 +110,11 @@
   <button data-tab="library" aria-label="Biblioteca"><svg><use href="#i-library"/></svg><span>Biblioteca</span></button>
 </nav>
 
-<section id="player" aria-label="Reproductor" aria-hidden="true" inert>
+<div id="p-shade" hidden></div>
+<section id="player" class="paused" aria-label="Reproductor" aria-hidden="true" inert>
   <div class="p-bg"></div>
   <div class="p-inner">
+    <div class="p-grab" aria-hidden="true"></div>
     <header class="p-head">
       <button class="icon-btn" data-act="close-player" aria-label="Cerrar reproductor"><svg><use href="#i-down"/></svg></button>
       <div class="p-context"></div>
@@ -99,7 +126,7 @@
       <button class="icon-btn p-fav" data-act="fav-current" aria-label="Favorita"><svg><use href="#i-heart"/></svg></button>
     </div>
     <div class="p-stage">
-      <div class="p-art"></div>
+      <div class="p-art"><div class="p-art-in"><div class="p-slide"></div></div></div>
       <div class="p-lyrics" hidden></div>
     </div>
     <div class="p-info">
@@ -110,13 +137,15 @@
       <button class="icon-btn p-fav" data-act="fav-current" aria-label="Favorita"><svg><use href="#i-heart"/></svg></button>
     </div>
     <div class="p-seek">
-      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Posición">
+      <div class="sk"><div class="sk-track"><div class="sk-fill"></div></div>
+        <input type="range" id="seek" min="0" max="1000" value="0" step="5" aria-label="Posición">
+      </div>
       <div class="p-times"><span id="t-cur">0:00</span><span id="t-left">-0:00</span></div>
     </div>
     <div class="p-controls">
       <button class="icon-btn p-shuffle" data-act="shuffle" aria-label="Aleatorio"><svg><use href="#i-shuffle"/></svg></button>
       <button class="icon-btn p-prev" data-act="prev" aria-label="Anterior"><svg><use href="#i-prev"/></svg></button>
-      <button class="p-play" data-act="toggle" aria-label="Reproducir"><svg><use href="#i-play"/></svg></button>
+      <button class="p-play" data-act="toggle" aria-label="Reproducir"><span class="pp"><svg class="a"><use href="#i-play"/></svg><svg class="b"><use href="#i-pause"/></svg></span></button>
       <button class="icon-btn p-next" data-act="next" aria-label="Siguiente"><svg><use href="#i-next"/></svg></button>
       <button class="icon-btn p-repeat" data-act="repeat" aria-label="Repetir"><svg><use href="#i-repeat"/></svg></button>
     </div>
@@ -128,9 +157,11 @@
 </section>
 
 <div id="sheet-root"></div>
-<div id="toast" role="status" aria-live="polite"></div>
+<div id="letter" aria-hidden="true"></div>
+<div id="toast" role="status" aria-live="polite"><span class="tx"></span><i class="pg" hidden><i></i></i></div>
 <input type="file" id="file-input" multiple hidden
   accept="audio/*,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.wav,.aif,.aiff,.webm,.mp4,.m4b">
+<input type="file" id="folder-input" webkitdirectory multiple hidden>
 <input type="file" id="backup-input" accept=".json,application/json" hidden>
 <audio id="audio" preload="auto"></audio>
 </body>

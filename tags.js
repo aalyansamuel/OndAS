@@ -309,6 +309,99 @@ async function readMP4(file) {
   return out;
 }
 
+// ───────────────────────── ¿Es un vídeo? ─────────────────────────
+// Los .mp4 y .webm pueden ser canciones o vídeos. Al importar carpetas enteras, los vídeos se saltan.
+
+async function mp4HasVideo(file) {
+  let pos = 0;
+  for (let guard = 0; guard < 512 && pos + 8 <= file.size; guard++) {
+    const h = await bytes(file, pos, pos + 16);
+    let size = u32(h, 0);
+    const type = str(h, 4, 8);
+    let hdr = 8;
+    if (size === 1) { size = u32(h, 8) * 4294967296 + u32(h, 12); hdr = 16; }
+    else if (size === 0) size = file.size - pos;
+    if (size < hdr) break;
+    if (type === 'moov') {
+      if (size > 8 * 1048576) return true; // un índice tan grande solo lo tiene un vídeo
+      const m = await bytes(file, pos + hdr, pos + size);
+      let video = false;
+      walk(m, 0, m.length, (t, s, e) => {
+        if (t !== 'trak') return;
+        let handler = '';
+        let samples = -1;
+        walk(m, s, e, (t2, s2, e2) => {
+          if (t2 !== 'mdia') return;
+          walk(m, s2, e2, (t3, s3, e3) => {
+            if (t3 === 'hdlr') handler = str(m, s3 + 8, s3 + 12);
+            else if (t3 === 'minf') walk(m, s3, e3, (t4, s4, e4) => {
+              if (t4 === 'stbl') walk(m, s4, e4, (t5, s5) => { if (t5 === 'stsz' || t5 === 'stz2') samples = u32(m, s5 + 8); });
+            });
+          });
+        });
+        // Una pista de imagen con un solo fotograma es la portada, no un vídeo.
+        if (handler === 'vide' && samples !== 1) video = true;
+      });
+      return video;
+    }
+    pos += size;
+  }
+  return false;
+}
+
+function ebmlNum(b, p, isId) {
+  const first = b[p];
+  if (!first) return null;
+  let len = 1;
+  while (!(first & (0x80 >> (len - 1)))) len++;
+  if (len > (isId ? 4 : 8) || p + len > b.length) return null;
+  let v = isId ? first : first & (0xff >> len);
+  for (let i = 1; i < len; i++) v = v * 256 + b[p + i];
+  return { v, len, unknown: !isId && v === 2 ** (7 * len) - 1 };
+}
+
+async function mkvHasVideo(file) {
+  const b = await bytes(file, 0, Math.min(file.size, 1048576));
+  const each = (s, e, fn) => {
+    let p = s;
+    while (p < e) {
+      const id = ebmlNum(b, p, true);
+      if (!id) return;
+      const size = ebmlNum(b, p + id.len, false);
+      if (!size) return;
+      const ds = p + id.len + size.len;
+      const de = size.unknown ? e : Math.min(e, ds + size.v);
+      if (fn(id.v, ds, de) === false || size.unknown) return;
+      p = ds + size.v;
+    }
+  };
+  let video = false;
+  each(0, b.length, (id, s, e) => {
+    if (id !== 0x18538067) return;                // Segment
+    each(s, e, (id2, s2, e2) => {
+      if (id2 === 0x1f43b675) return false;       // Cluster: empiezan los datos
+      if (id2 !== 0x1654ae6b) return;             // Tracks
+      each(s2, e2, (id3, s3, e3) => {
+        if (id3 === 0xae) each(s3, e3, (id4, s4) => { if (id4 === 0x83 && b[s4] === 1) video = true; }); // TrackType 1 = vídeo
+      });
+      return false;
+    });
+    return false;
+  });
+  return video;
+}
+
+export async function isVideo(file) {
+  try {
+    const head = await bytes(file, 0, Math.min(file.size, 12));
+    if (head.length >= 8 && str(head, 4, 8) === 'ftyp') return await mp4HasVideo(file);
+    if (head.length >= 4 && u32(head, 0) === 0x1a45dfa3) return await mkvHasVideo(file);
+  } catch (e) {
+    console.warn('isVideo', file.name, e);
+  }
+  return false;
+}
+
 function parseMeta(m, s, e, out) {
   const off = /^(hdlr|ilst|keys|free)$/.test(str(m, s + 4, s + 8)) ? 0 : 4;
   walk(m, s + off, e, (t, s2, e2) => { if (t === 'ilst') parseIlst(m, s2, e2, out); });

@@ -12,6 +12,24 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
   3. Si tampoco está, la puedes **generar con IA** (Whisper) en el propio móvil, o escribirla o pegarla tú.
 - **Búsqueda** por título, artista, álbum y también por frases de la letra.
 - **Copia de seguridad** de listas, favoritas y letras en un archivo JSON.
+- **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven y las importaciones, las carátulas y la búsqueda en las letras trabajan en segundo plano.
+
+## Gestos
+
+| Gesto | Qué hace |
+|---|---|
+| Deslizar el mini reproductor hacia arriba | Abre el reproductor. |
+| Deslizar el mini reproductor a los lados | Canción siguiente o anterior. |
+| Deslizar la carátula grande a los lados | Canción siguiente o anterior. |
+| Deslizar el reproductor o un menú hacia abajo | Lo cierra. |
+| Arrastrar por la barra de progreso | Avanza o retrocede. No hace falta acertar en el punto. |
+| Mantener pulsada una canción, un álbum, un artista o una lista | Abre su menú (en el ordenador, clic derecho). |
+| Arrastrar por las letras A–Z de la derecha | Salta en la lista de canciones, si está ordenada por título, artista o álbum. |
+| En una lista: ⋯ › **Ordenar canciones** y arrastrar por ☰ | Cambia el orden. |
+
+Si prefieres menos movimiento, o el móvil es antiguo, activa **Ajustes › Reducir efectos**. Onda también respeta los ajustes de reducir movimiento y transparencia del sistema.
+
+En los iPhone con pantalla de 120 Hz, iOS suele limitar las apps web a unos 60 fotogramas por segundo. Para probar a 120: **Ajustes › Apps › Safari › Avanzado › Feature Flags**, desactiva **Prefer Page Rendering Updates near 60fps** y cierra Safari y Onda del todo. Es un ajuste experimental de Apple y gasta algo más de batería.
 
 ## Publicarla en GitHub Pages
 
@@ -29,11 +47,59 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 
 ## Añadir canciones
 
-- **iPhone**: botón **+** › elige las canciones en la app Archivos (Descargas, iCloud Drive…). Safari no permite vigilar carpetas, así que este paso es manual.
-- **Android**: botón **+**, o desde el gestor de archivos u otra app: **Compartir › Onda** (con la app instalada) y se guardan solas.
-- **Ordenador**: botón **+**, arrastrar archivos a la ventana, o **Ajustes › Vincular una carpeta** (Chrome/Edge): cada vez que abras la app se añaden las canciones nuevas de esa carpeta.
+Pulsa **+** (o **Ajustes › Música**). Las canciones repetidas (mismo nombre y tamaño) nunca se duplican.
 
-Las canciones se guardan solo en ese dispositivo. Las canciones repetidas (mismo nombre y tamaño) no se duplican.
+| Forma | Dónde funciona | Qué hace |
+|---|---|---|
+| **Elegir canciones** | Todos | Eliges archivos sueltos (en iPhone, desde la app Archivos). |
+| **Elegir una carpeta entera** | iPhone con iOS 18.4 o posterior, Android y ordenador | Eliges, por ejemplo, Descargas y solo se añaden las canciones nuevas. |
+| **Vincular una carpeta** | Android (Chrome) y ordenador (Chrome o Edge) | Cada vez que abres Onda revisa esa carpeta y añade lo nuevo. Android no deja vincular Descargas entera: usa una subcarpeta o la carpeta Música. |
+| **Compartir › Onda** | Android, con la app instalada | Desde el gestor de archivos, Telegram, etc. |
+| **Importación automática con Dropbox** | Todos | Lo que guardes en la carpeta `Onda` de tu Dropbox se añade solo al abrir Onda. Es la forma de que sea automático en iPhone. |
+
+Al elegir o vincular una carpeta, los vídeos (.mp4 o .webm con imagen) se saltan. Si quieres el audio de alguno, elígelo con **Elegir canciones**. Mientras se añaden muchas canciones, la pantalla no se apaga, porque con el móvil bloqueado la importación se pausa.
+
+## Traer tu música desde otra app (por ejemplo, Lark Player)
+
+Lark Player y la mayoría de reproductores sin conexión solo reproducen archivos que ya están en el móvil, así que basta con importar la carpeta donde están.
+
+- **Android**: en Lark Player, la sección de carpetas muestra dónde están tus canciones. En Onda, pulsa **+ › Elegir una carpeta entera** (o **Vincular una carpeta**) y elige esa carpeta. Android no deja elegir la carpeta Descargas entera ni la raíz del almacenamiento: elige una subcarpeta, mueve antes las canciones a una con la app de archivos, o usa **Elegir canciones** y selecciónalas todas.
+- **iPhone**: en la app Archivos, mira en **En mi iPhone** si hay una carpeta de Lark Player. Si la hay, en Onda pulsa **+ › Elegir una carpeta entera** y elígela. Si no la hay, importa los archivos desde donde los descargaste (normalmente Descargas). Si ya no están ahí, conecta el iPhone a un ordenador: en el Finder (Mac) o en la app Dispositivos Apple (Windows), la pestaña **Archivos** muestra las apps que dejan sacar sus archivos.
+- Si la importación se corta, repítela: las canciones que ya estén en Onda no se duplican.
+- Las listas de reproducción de la otra app no se pueden pasar; tendrás que crearlas de nuevo en Onda.
+- Antes de borrar los archivos de la otra app, guarda una copia en otro sitio (ordenador, iCloud Drive o Dropbox). La copia de seguridad de Onda guarda listas, letras y favoritos, pero no el audio.
+
+## Borrar los archivos originales tras importarlos
+
+Onda guarda su propia copia de cada canción, así que el archivo original sobra después de importarlo.
+
+- **Android y ordenador, con una carpeta vinculada**: activa **Ajustes › Borrar de la carpeta las canciones ya añadidas**. Onda pide permiso para modificar esa carpeta y, cada vez que la revisa, borra los archivos que ya tiene guardados. Lo demás (imágenes, canciones que fallen) no se toca.
+- **iPhone**: una web no puede borrar archivos de la app Archivos, pero un atajo sí. En **Ajustes › Borrar los originales al importar**, elige **Preguntar** o **Siempre** y crea el atajo que explica Onda (6 pasos, nombre exacto «Borrar originales Onda»). Al importar desde Archivos, Onda abre el atajo con la lista exacta de archivos que ya ha guardado y el atajo los borra de tu carpeta de descargas. Deja activado «Confirmar antes de eliminar» hasta comprobar que funciona bien.
+- **Dropbox**: activa **Borrar de Dropbox después de importar**. El atajo que pasa las descargas del iPhone a Dropbox puede terminar con «Eliminar archivos», así no queda ninguna copia.
+
+## Importación automática con Dropbox
+
+Safari no deja que una web vigile carpetas del iPhone, así que la forma automática es usar una carpeta de Dropbox como «bandeja de entrada». Onda la revisa cada vez que la abres (o vuelves a ella), descarga las canciones nuevas y, si quieres, las borra de Dropbox después.
+
+### Conectarlo (una sola vez, unos 5 minutos)
+
+1. Entra en [Dropbox Developers](https://www.dropbox.com/developers/apps/create) con tu cuenta de Dropbox (la gratuita sirve).
+2. Crea una app: **Scoped access**, **Full Dropbox** y un nombre libre (por ejemplo `onda-tunombre`).
+3. En la pestaña **Permissions**, marca `files.metadata.read`, `files.content.read` y `files.content.write`, y pulsa **Submit**.
+4. En la pestaña **Settings**, copia la **App key**.
+5. En Onda: **Ajustes › Importación automática › Conectar Dropbox**. Pega la App key, pulsa **Autorizar en Dropbox**, acepta, copia el código que te muestra Dropbox y pégalo en Onda.
+
+Onda no ve tu contraseña: el permiso se guarda solo en ese dispositivo y puedes quitarlo con **Desconectar Dropbox**. Aunque la app tiene acceso a todo tu Dropbox, Onda solo lee la carpeta que elijas (por defecto `/Onda`).
+
+### Enviar canciones desde el iPhone
+
+- **Con un toque**: en la app Atajos, crea un atajo con la acción **Guardar en Dropbox** y la ruta `/Onda/` (con la barra al final). En sus detalles activa **Mostrar en la hoja de compartir** y llámalo «Enviar a Onda». Después, desde Safari, Archivos o Telegram: **Compartir › Enviar a Onda**.
+- **Sin tocar nada**: en Atajos › **Automatización**, crea una con el disparador **App › Safari › Se cierra** y **Ejecutar inmediatamente**, con las acciones **Obtener contenido de la carpeta** (iCloud Drive › Descargas), **Filtrar archivos** por extensión (mp3, m4a…), **Guardar en Dropbox** (`/Onda/`) y, opcionalmente, **Eliminar archivos**.
+- Si «Guardar en Dropbox» no aparece, usa **Guardar archivo** y elige Dropbox › Onda. Las automatizaciones de iOS a veces no se disparan; el atajo de Compartir es la opción más fiable.
+
+### Desde el ordenador o Android
+
+Arrastra canciones a la carpeta `Onda` de tu Dropbox en el ordenador, o súbelas desde la app de Dropbox. Aparecerán en Onda en todos tus dispositivos conectados. Si usas Onda en varios dispositivos, deja desactivado «Borrar de Dropbox después de importar».
 
 ## Letras con IA
 
@@ -47,11 +113,27 @@ Las canciones se guardan solo en ese dispositivo. Las canciones repetidas (mismo
 
 - La música, las listas y las letras viven en el almacenamiento del navegador de cada dispositivo. No hay servidor ni cuentas.
 - Para buscar letras, la app envía a LRCLIB el título, el artista, el álbum y la duración de la canción.
+- Si conectas Dropbox, Onda solo habla con Dropbox desde tu dispositivo para leer la carpeta que elijas; no hay ningún servidor intermedio.
 - La transcripción con IA se hace en el propio dispositivo; el audio no sale de él.
 
 ## Actualizar la app
 
-Si cambias algún archivo, sube también el número de `VERSION` en `sw.js` (por ejemplo, `onda-1.0.1`). Así los móviles descargan la versión nueva la próxima vez que abran la app.
+Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
+
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.0.0`; por ejemplo, pásalo a `onda-2.0.1`).
+
+### Qué hay en cada archivo
+
+| Archivo | Para qué sirve |
+|---|---|
+| `index.html`, `styles.css`, `app.js` | La app: pantallas, reproductor y ajustes. |
+| `motion.js` | Animaciones con muelles y gestos. |
+| `view.js` | Pinta solo lo que cambia y solo las filas que se ven. |
+| `media.js`, `tags.js`, `bg-worker.js` | Leen las canciones y sus carátulas en segundo plano. |
+| `lyrics.js`, `whisper-worker.js` | Letras de LRCLIB y con IA. |
+| `db.js`, `db-schema.js` | Guardan la música en el dispositivo. |
+| `dropbox.js` | Importación automática desde Dropbox. |
+| `sw.js`, `manifest.webmanifest`, iconos | Instalación y funcionamiento sin conexión. |
 
 ## Límites conocidos
 

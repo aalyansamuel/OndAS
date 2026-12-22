@@ -2,17 +2,22 @@
    Si cambias algún archivo de la app, sube el número de VERSION para que se actualice. */
 importScripts('./db-schema.js');
 
-const VERSION = 'onda-1.0.0';
+const VERSION = 'onda-2.0.0';
 const CDN_CACHE = 'onda-cdn';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './motion.js',
+  './view.js',
+  './media.js',
+  './bg-worker.js',
   './db.js',
   './db-schema.js',
   './tags.js',
   './lyrics.js',
+  './dropbox.js',
   './whisper-worker.js',
   './manifest.webmanifest',
   './icon-180.png',
@@ -51,7 +56,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   if (url.origin === location.origin) {
-    event.respondWith(fromApp(req));
+    event.respondWith(fromApp(event));
     return;
   }
   // La librería de IA (transformers.js) se guarda para poder usarla sin conexión.
@@ -61,18 +66,40 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-async function fromApp(req) {
+// Los archivos de la app salen siempre de la copia guardada: abre igual de rápido con conexión o sin ella.
+async function fromApp(event) {
+  const req = event.request;
+  const opening = req.mode === 'navigate';
   const cache = await caches.open(VERSION);
-  const key = req.mode === 'navigate' ? './index.html' : req;
+  const key = opening ? './index.html' : req;
   const cached = await cache.match(key, { ignoreSearch: true });
-  const network = fetch(req)
-    .then((res) => {
-      if (res.ok && res.type === 'basic') cache.put(key, res.clone());
-      return res;
-    })
-    .catch(() => null);
   if (cached) return cached;
-  return (await network) || new Response('Sin conexión', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  try {
+    const res = await fetch(req);
+    if (res.ok && res.type === 'basic') cache.put(key, res.clone()).catch(() => {});
+    return res;
+  } catch {
+    return new Response('Sin conexión', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+}
+
+// Red de seguridad por si se cambia algo sin subir VERSION: la app lo pide un rato después de abrirse, se mira si hay
+// archivos nuevos y, si los hay, se bajan todos juntos. Se ven la próxima vez que se abra.
+// (La espera la hace la app: aquí dentro retrasaría la entrada de una versión nueva.)
+self.addEventListener('message', (event) => { if (event.data === 'revisar') event.waitUntil(checkShell()); });
+
+async function checkShell() {
+  try {
+    if (!(await caches.has(VERSION))) return; // ya manda una versión posterior
+    const cache = await caches.open(VERSION);
+    const stamp = (res) => res.headers.get('last-modified') || res.headers.get('etag');
+    for (const file of ['./index.html', './app.js', './styles.css']) {
+      const [now, mine] = await Promise.all([fetch(file, { method: 'HEAD', cache: 'no-store' }), cache.match(file)]);
+      if (!now.ok || (mine && stamp(mine) === stamp(now))) continue;
+      await cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })));
+      return;
+    }
+  } catch { /* sin conexión */ }
 }
 
 async function fromCDN(req) {
