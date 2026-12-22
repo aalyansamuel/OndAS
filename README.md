@@ -12,7 +12,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
   3. Si tampoco está, la puedes **generar con IA** (Whisper) en el propio móvil, o escribirla o pegarla tú.
 - **Búsqueda** por título, artista, álbum y también por frases de la letra.
 - **Copia de seguridad** de listas, favoritas y letras en un archivo JSON.
-- **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven y las importaciones, las carátulas y la búsqueda en las letras trabajan en segundo plano.
+- **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
 
 ## Gestos
 
@@ -53,17 +53,50 @@ Pulsa **+** (o **Ajustes › Música**). Las canciones repetidas (mismo nombre y
 |---|---|---|
 | **Elegir canciones** | Todos | Eliges archivos sueltos (en iPhone, desde la app Archivos). |
 | **Elegir una carpeta entera** | iPhone con iOS 18.4 o posterior, Android y ordenador | Eliges, por ejemplo, Descargas y solo se añaden las canciones nuevas. |
-| **Vincular una carpeta** | Android (Chrome) y ordenador (Chrome o Edge) | Cada vez que abres Onda revisa esa carpeta y añade lo nuevo. Android no deja vincular Descargas entera: usa una subcarpeta o la carpeta Música. |
+| **Vincular una carpeta** | Android (Chrome) y ordenador (Chrome o Edge) | Onda la revisa sola cada vez que la abres y añade lo nuevo. Mira [Carpeta vinculada](#carpeta-vinculada). |
 | **Compartir › Onda** | Android, con la app instalada | Desde el gestor de archivos, Telegram, etc. |
 | **Importación automática con Dropbox** | Todos | Lo que guardes en la carpeta `Onda` de tu Dropbox se añade solo al abrir Onda. Es la forma de que sea automático en iPhone. |
 
 Al elegir o vincular una carpeta, los vídeos (.mp4 o .webm con imagen) se saltan. Si quieres el audio de alguno, elígelo con **Elegir canciones**. Mientras se añaden muchas canciones, la pantalla no se apaga, porque con el móvil bloqueado la importación se pausa.
 
+## Carpeta vinculada
+
+Elige una vez la carpeta donde guardas tu música y olvídate: **+ › Vincular una carpeta** (o **Ajustes › Música**). En el ordenador también puedes arrastrarla a la ventana de Onda.
+
+- Se revisa **sola** al abrir Onda y al volver a ella. En el ordenador, además, una canción nueva entra a los pocos segundos con la app abierta.
+- En **Ajustes › Carpeta «…»** ves todo lo que hay dentro, subcarpetas incluidas, y el estado de cada archivo: en Onda, quitada, vídeo, no se puede leer… Desde ahí puedes reproducir, añadir lo que falte o pulsar **Revisar ahora**.
+- Si cambias de nombre o mueves un archivo, sigue siendo la misma canción, con sus listas y su letra. Si editas sus etiquetas, se actualiza (en Android, al pulsar **Revisar ahora**).
+- Lo que elimines de Onda no vuelve a entrar aunque el archivo siga en la carpeta.
+
+### El permiso
+
+El navegador solo deja mirar la carpeta si tú lo permites, y lo pregunta él, no Onda.
+
+| Dónde | Qué pasa |
+|---|---|
+| **Ordenador** | Al volver a abrir Onda, el primer toque hace que Chrome pregunte. Elige **Permitir en todas las visitas** y no volverá a preguntar. Si solo ves *Permitir*, acéptalo: la opción sale la vez siguiente. |
+| **Android** | Chrome olvida el permiso al cerrar la app, y una web no puede evitarlo. Al abrirla desde cero, toca **Permitir** una vez. |
+| **iPhone** | Safari no deja vincular carpetas. La forma automática es [Dropbox](#importación-automática-con-dropbox). |
+
+Android tampoco deja vincular la carpeta Descargas entera: usa una subcarpeta o la carpeta Música.
+
+### Dónde se guardan las canciones
+
+En la pantalla de la carpeta, **Dónde se guardan las canciones**:
+
+| Opción | Espacio | Para quién |
+|---|---|---|
+| **En Onda y en la carpeta** | El doble | Suenan siempre, aunque borres la carpeta. Es la opción de partida. |
+| **Solo en la carpeta** | El de la carpeta, nada más | Onda lee cada canción de la carpeta. No la muevas ni la borres. |
+| **Solo en Onda** | El de Onda, nada más | Cada archivo se borra de la carpeta en cuanto Onda lo ha guardado. |
+
+Puedes cambiar de opción cuando quieras; Onda copia o libera lo que haga falta.
+
 ## Traer tu música desde otra app (por ejemplo, Lark Player)
 
 Lark Player y la mayoría de reproductores sin conexión solo reproducen archivos que ya están en el móvil, así que basta con importar la carpeta donde están.
 
-- **Android**: en Lark Player, la sección de carpetas muestra dónde están tus canciones. En Onda, pulsa **+ › Elegir una carpeta entera** (o **Vincular una carpeta**) y elige esa carpeta. Android no deja elegir la carpeta Descargas entera ni la raíz del almacenamiento: elige una subcarpeta, mueve antes las canciones a una con la app de archivos, o usa **Elegir canciones** y selecciónalas todas.
+- **Android**: en Lark Player, la sección de carpetas muestra dónde están tus canciones. En Onda, pulsa **+ › Elegir una carpeta entera** (o **Vincular una carpeta**, para que lo nuevo entre solo) y elige esa carpeta. Android no deja elegir la carpeta Descargas entera ni la raíz del almacenamiento: elige una subcarpeta, mueve antes las canciones a una con la app de archivos, o usa **Elegir canciones** y selecciónalas todas.
 - **iPhone**: en la app Archivos, mira en **En mi iPhone** si hay una carpeta de Lark Player. Si la hay, en Onda pulsa **+ › Elegir una carpeta entera** y elígela. Si no la hay, importa los archivos desde donde los descargaste (normalmente Descargas). Si ya no están ahí, conecta el iPhone a un ordenador: en el Finder (Mac) o en la app Dispositivos Apple (Windows), la pestaña **Archivos** muestra las apps que dejan sacar sus archivos.
 - Si la importación se corta, repítela: las canciones que ya estén en Onda no se duplican.
 - Las listas de reproducción de la otra app no se pueden pasar; tendrás que crearlas de nuevo en Onda.
@@ -73,7 +106,7 @@ Lark Player y la mayoría de reproductores sin conexión solo reproducen archivo
 
 Onda guarda su propia copia de cada canción, así que el archivo original sobra después de importarlo.
 
-- **Android y ordenador, con una carpeta vinculada**: activa **Ajustes › Borrar de la carpeta las canciones ya añadidas**. Onda pide permiso para modificar esa carpeta y, cada vez que la revisa, borra los archivos que ya tiene guardados. Lo demás (imágenes, canciones que fallen) no se toca.
+- **Android y ordenador, con una carpeta vinculada**: en la pantalla de la carpeta, elige **Dónde se guardan las canciones › Solo en Onda**. Chrome pide permiso para guardar cambios en ella y, cada vez que se revisa, se borran los archivos que ya están en Onda. Lo demás (imágenes, vídeos, canciones que fallen) no se toca.
 - **iPhone**: una web no puede borrar archivos de la app Archivos, pero un atajo sí. En **Ajustes › Borrar los originales al importar**, elige **Preguntar** o **Siempre** y crea el atajo que explica Onda (6 pasos, nombre exacto «Borrar originales Onda»). Al importar desde Archivos, Onda abre el atajo con la lista exacta de archivos que ya ha guardado y el atajo los borra de tu carpeta de descargas. Deja activado «Confirmar antes de eliminar» hasta comprobar que funciona bien.
 - **Dropbox**: activa **Borrar de Dropbox después de importar**. El atajo que pasa las descargas del iPhone a Dropbox puede terminar con «Eliminar archivos», así no queda ninguna copia.
 
@@ -107,6 +140,7 @@ Arrastra canciones a la carpeta `Onda` de tu Dropbox en el ordenador, o súbelas
 - Tarda más o menos lo que dura la canción en un móvil reciente y gasta batería.
 - Con mucha instrumentación puede equivocarse: la app marca estas letras como «Generada con IA».
 - Puedes elegir el modelo y el idioma en **Ajustes › Letras**, y activar que se genere sola cuando LRCLIB no tenga la letra.
+- Si ya no la usas, **Ajustes › Almacenamiento › Borrar el modelo de IA descargado** recupera ese espacio.
 - Si una letra sincronizada va adelantada o retrasada, ajústala desde el reproductor: **⋯ › Opciones de la letra**.
 
 ## Privacidad
@@ -120,7 +154,7 @@ Arrastra canciones a la carpeta `Onda` de tu Dropbox en el ordenador, o súbelas
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.0.0`; por ejemplo, pásalo a `onda-2.0.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.1.0`; por ejemplo, pásalo a `onda-2.1.1`).
 
 ### Qué hay en cada archivo
 
@@ -132,6 +166,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `media.js`, `tags.js`, `bg-worker.js` | Leen las canciones y sus carátulas en segundo plano. |
 | `lyrics.js`, `whisper-worker.js` | Letras de LRCLIB y con IA. |
 | `db.js`, `db-schema.js` | Guardan la música en el dispositivo. |
+| `folder.js` | Carpeta vinculada: qué hay dentro y qué ha cambiado. |
 | `dropbox.js` | Importación automática desde Dropbox. |
 | `sw.js`, `manifest.webmanifest`, iconos | Instalación y funcionamiento sin conexión. |
 

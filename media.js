@@ -74,8 +74,12 @@ export async function makeArt(blob) {
   const small = scaled(medium, 160);
   const color = dominantColor(small);
   const [full, mid, thumb] = await Promise.all([jpeg(big, 0.86), jpeg(medium, 0.82), jpeg(small, 0.8)]);
-  return { full, mid, thumb, color };
+  return { full, mid, thumb: new Uint8Array(await thumb.arrayBuffer()), color };
 }
+
+// La miniatura se guarda aparte (clave «t:» + id) y como datos sueltos: ocupa poco y se leen cientos de golpe.
+export const THUMB = 't:';
+export const putArt = (os, { id, full, mid, thumb, color }) => { os.put({ full, mid, color }, id); os.put(thumb, THUMB + id); };
 
 export async function makeMid(blob) {
   const bmp = await loadBitmap(blob);
@@ -96,9 +100,18 @@ async function sha1(data) {
 
 // ───────────────────────── Canción ─────────────────────────
 
+// Descargas fallidas: archivos vacíos, rellenos de ceros o páginas web guardadas con nombre de canción.
+async function isBroken(f) {
+  if (!f.size) return true;
+  const head = new Uint8Array(await f.slice(0, 2048).arrayBuffer());
+  if (head.every((x) => x === 0)) return true;
+  return /^\s*(<!doctype|<html|<head|<\?xml|<!--)/i.test(String.fromCharCode(...head.subarray(0, 80)).replace(/^ï»¿/, ''));
+}
+
 // known: Set con las carátulas que ya están guardadas (se actualiza aquí).
 // Devuelve { t, blob, lyr, art } — art es { id, full, mid, thumb, color } solo si es nueva.
 export async function processFile(f, key, known, at = Date.now()) {
+  if (await isBroken(f)) throw new Error('No es un archivo de audio');
   const tags = await readTags(f);
   const ext = ((f.name || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
   const type = f.type && f.type.startsWith('audio/') ? f.type : (MIME[ext] || 'audio/mpeg');
@@ -152,13 +165,15 @@ export async function processFile(f, key, known, at = Date.now()) {
 }
 
 // Guarda en una sola transacción lo que devuelve processFile (uno o varios).
+// ref: archivo de la carpeta vinculada. Se guarda solo la referencia y no una copia del audio.
 export function store(DB, items) {
   return DB.batch(['tracks', 'files', 'lyrics', 'art'], (s) => {
-    for (const { t, blob, lyr, art } of items) {
+    for (const { t, blob, lyr, art, ref } of items) {
+      if (ref) t.src = 'dir';
       s('tracks').put(t);
-      s('files').put(blob, t.id);
+      s('files').put(ref || blob, t.id);
       if (lyr) s('lyrics').put(lyr, t.id);
-      if (art) s('art').put({ full: art.full, mid: art.mid, thumb: art.thumb, color: art.color }, art.id);
+      if (art) putArt(s('art'), art);
     }
   });
 }

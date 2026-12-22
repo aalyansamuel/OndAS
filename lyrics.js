@@ -45,15 +45,36 @@ export function toLRC(lines) {
   return lines.map((l) => `[${fmtLRCTime(l.t)}]${l.text}`).join('\n');
 }
 
-// Texto plano para buscar dentro de las letras.
-export function searchableText(rec) {
-  if (!rec) return '';
-  const parsed = parseLRC(rec.lrc || rec.plain || '');
-  return parsed ? norm(parsed.plain) : '';
-}
-
 // ───────────────────────── Normalización y emparejado ─────────────────────────
 
+// Sin acentos, mayúsculas ni signos, pero con todas las palabras: para buscar en las letras y distinguir álbumes y artistas.
+export const flat = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+// Letra de una canción sin marcas de tiempo.
+export const plainOf = (rec) => (rec && parseLRC(rec.lrc || rec.plain || '')?.plain) || '';
+
+// Texto de todas las letras, listo para buscar en él. Se leen por tandas: onPart([[id, texto], …]).
+export async function lyricTexts(DB, onPart, size = 60) {
+  for (let after = null, part; ; after = part[part.length - 1][0]) {
+    part = await DB.page('lyrics', after, size);
+    onPart(part.map(([id, rec]) => [id, flat(plainOf(rec))]).filter((x) => x[1]));
+    if (part.length < size) break;
+  }
+}
+
+// El trozo de la letra donde está lo buscado (q ya pasado por flat).
+export function snippet(plain, q) {
+  const line = plain.split('\n').find((l) => flat(l).includes(q));
+  if (line) return { line: line.trim() };
+  const text = flat(plain);
+  const i = text.indexOf(q);
+  if (i < 0) return { line: plain.split('\n')[0].trim() };
+  const a = Math.max(0, text.lastIndexOf(' ', Math.max(0, i - 12)));
+  const b = Math.min(text.length, i + q.length + 40);
+  return { before: (a > 0 ? '…' : '') + text.slice(a, i), match: text.slice(i, i + q.length), after: text.slice(i + q.length, b) + (b < text.length ? '…' : '') };
+}
+
+// Para comparar títulos con LRCLIB: además quita lo que sobra («(Remastered)», «feat. …», «con …»).
 export function norm(s) {
   return String(s || '')
     .toLowerCase()
@@ -243,12 +264,12 @@ export function segmentsToLines(segments) {
 // ───────────────────────── Audio para la IA (16 kHz, mono) ─────────────────────────
 
 export async function decodeForAI(blob) {
-  const data = await blob.arrayBuffer();
+  // decodeAudioData se queda con los datos: si falla, se vuelven a leer en vez de guardar una copia por si acaso.
   let buf;
   try {
-    buf = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(data.slice(0));
+    buf = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(await blob.arrayBuffer());
   } catch {
-    buf = await new OfflineAudioContext(1, 44100, 44100).decodeAudioData(data);
+    buf = await new OfflineAudioContext(1, 44100, 44100).decodeAudioData(await blob.arrayBuffer());
   }
   const n = buf.length;
   const ch = buf.numberOfChannels;
@@ -288,7 +309,10 @@ export class Transcriber {
     this.jobs = new Map();
     this.seq = 0;
     this.idleTimer = null;
+    this.turn = 0; // sube al cancelar
   }
+
+  get busy() { return this.jobs.size > 0; }
 
   _worker() {
     clearTimeout(this.idleTimer);
@@ -316,17 +340,24 @@ export class Transcriber {
     else if (msg.type === 'error') { this.jobs.delete(msg.id); job.reject(new Error(msg.message)); this._scheduleIdle(); }
   }
 
-  // Libera la memoria del modelo si no se usa en un rato.
-  _scheduleIdle() {
+  // Libera la memoria del modelo (cientos de megas) en cuanto no se usa.
+  _scheduleIdle(ms = 15000) {
     clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
-      if (!this.jobs.size && this.worker) { this.worker.terminate(); this.worker = null; }
-    }, 90000);
+    this.idleTimer = setTimeout(() => this.free(), ms);
+  }
+
+  free() {
+    clearTimeout(this.idleTimer);
+    if (!this.jobs.size && this.worker) { this.worker.terminate(); this.worker = null; }
   }
 
   async transcribe(blob, { model = 'tiny', language = 'auto', onProgress } = {}) {
     onProgress?.({ phase: 'decode' });
-    const audio = await decodeForAI(blob);
+    const { turn } = this;
+    clearTimeout(this.idleTimer); // entre una canción y la siguiente, el modelo se queda cargado
+    let audio;
+    try { audio = await decodeForAI(blob); } catch (e) { this._scheduleIdle(); throw e; }
+    if (turn !== this.turn) throw Object.assign(new Error('Cancelado'), { cancelled: true });
     const id = ++this.seq;
     const worker = this._worker();
     const segments = await new Promise((resolve, reject) => {
@@ -341,6 +372,7 @@ export class Transcriber {
   }
 
   cancel() {
+    this.turn++;
     if (this.worker) { this.worker.terminate(); this.worker = null; }
     for (const job of this.jobs.values()) job.reject(Object.assign(new Error('Cancelado'), { cancelled: true }));
     this.jobs.clear();

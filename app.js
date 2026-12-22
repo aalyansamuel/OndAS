@@ -1,6 +1,6 @@
 // Onda — reproductor de música personal (PWA). Todo se guarda en este dispositivo.
 import * as DB from './db.js';
-import { parseLRC, toLRC, findLyrics, searchLyrics, packResult, norm, Transcriber, AI_MODELS } from './lyrics.js';
+import { parseLRC, toLRC, findLyrics, searchLyrics, packResult, flat, plainOf, lyricTexts, snippet, Transcriber, AI_MODELS } from './lyrics.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
   SPRING, calm, setLite, clamp, lerp, sample, tf, run, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, pressFeedback,
@@ -10,6 +10,7 @@ import {
 const loadDropbox = () => import('./dropbox.js');
 const loadTags = () => import('./tags.js');
 const loadMedia = () => import('./media.js');
+const loadFolder = () => import('./folder.js');
 
 // ═════════════════════════ Utilidades ═════════════════════════
 
@@ -32,8 +33,9 @@ const cached = (fn, max = 12000) => {
     return v;
   };
 };
-const fold = cached((s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
-const normC = cached(norm);
+const plainFold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const fold = cached(plainFold);
+const flatC = cached(flat);
 const plural = (n, one, many) => `${nf.format(n)} ${n === 1 ? one : many}`;
 const hue = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const shuffled = (a) => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
@@ -78,15 +80,14 @@ const SILENCE = 'data:audio/wav;base64,UklGRqQCAABXQVZFZm10IBAAAAABAAEAQB8AAIA+A
 
 const S = {
   tracks: new Map(),
-  keys: new Set(),
+  keys: new Map(),        // «nombre|tamaño» del archivo → id de la canción
   videoKeys: new Set(),   // .mp4/.webm de carpetas que resultaron ser vídeos
   playlists: new Map(),
   albums: new Map(),
   artists: new Map(),
   genres: new Map(),
   recent: [],
-  folder: null,
-  folderNeedsPermission: false,
+  folder: null,           // carpeta vinculada
   ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
   settings: {
     autoLyrics: true,
@@ -99,7 +100,8 @@ const S = {
     lite: null,                           // reducir efectos (null: según el dispositivo)
     cleanup: 'off',                       // iPhone: borrar originales con un atajo (off | ask | auto)
     cleanupName: 'Borrar originales Onda',
-    folderCleanup: false,                 // Android/ordenador: borrar de la carpeta vinculada
+    folderMode: 'copy',                   // carpeta vinculada: 'copy' (en los dos sitios), 'dir' (solo en la carpeta) o 'move' (solo en Onda)
+    folderAuto: true,                     // revisarla sola al abrir la app
   },
 };
 const artColors = new Map();   // id de carátula → color dominante
@@ -120,8 +122,8 @@ function flushSaves() {
 }
 const saveSettings = () => DB.put('kv', S.settings, 'settings').catch(() => {});
 
-const artistKeyOf = (name) => normC(name) || fold(name);
-const albumKeyOf = (t) => (t.album ? `${normC(t.albumArtist || primaryArtist(t.artist))}|${normC(t.album) || fold(t.album)}` : null);
+const artistKeyOf = (name) => flatC(name) || fold(name);
+const albumKeyOf = (t) => (t.album ? `${flatC(t.albumArtist || primaryArtist(t.artist))}|${flatC(t.album) || fold(t.album)}` : null);
 
 // Añade una canción a los índices de álbumes, artistas y géneros.
 function indexTrack(t) {
@@ -201,14 +203,19 @@ const sortedArtists = memo(() => [...S.artists.values()].sort((a, b) => collator
 const SORTS = { added: 'Añadidas recientemente', title: 'Título', artist: 'Artista', album: 'Álbum', plays: 'Más escuchadas' };
 
 // ═════════════════════════ Trabajo en segundo plano ═════════════════════════
-// Importar canciones y buscar en las letras se hace en otro hilo para que la app no se pare.
+// Importar canciones, leer todas las letras o encoger portadas se hace en otro hilo para que la app no se pare.
+// Cada hilo se crea cuando hace falta y se cierra al rato de no usarse: parado ocupa decenas de megas.
 
+let noThreads = false; // el navegador no los admite: se trabaja en la propia página
 class Background {
-  constructor() {
+  constructor(i) {
+    this.i = i;
     this.seq = 0;
     this.jobs = new Map();
-    this.dead = false;
+    this.timer = 0;
+    this.dead = noThreads;
     this.ready = new Promise((res) => { this.isReady = res; });
+    if (this.dead) { this.isReady({ draw: false }); return; }
     try {
       this.w = new Worker(new URL('./bg-worker.js', import.meta.url), { type: 'module' });
       this.w.onmessage = ({ data }) => this.receive(data);
@@ -219,11 +226,25 @@ class Background {
 
   fail() {
     if (this.dead) return;
+    if (!this.started) noThreads = true;
+    this.close();
+  }
+
+  // Lo que estuviera a medias falla y quien lo pidió lo hace de otra manera. El siguiente trabajo abre un hilo nuevo.
+  close() {
+    if (this.dead) return;
     this.dead = true;
+    clearTimeout(this.timer);
     this.isReady({ draw: false });
     this.w?.terminate();
     for (const j of this.jobs.values()) j.reject(new Error('bg'));
     this.jobs.clear();
+    if (threads[this.i] === this) threads[this.i] = null;
+  }
+
+  rest(ms = 12000) {
+    clearTimeout(this.timer);
+    if (!this.jobs.size) this.timer = setTimeout(() => this.close(), ms);
   }
 
   receive(m) {
@@ -232,11 +253,13 @@ class Background {
     if (!j) return;
     if (m.part) { j.onPart?.(m.part); return; }
     this.jobs.delete(m.id);
+    this.rest();
     if (m.error) j.reject(new Error(m.error)); else j.resolve(m.result);
   }
 
   call(type, data = {}, onPart = null) {
     if (this.dead) return Promise.reject(new Error('bg'));
+    clearTimeout(this.timer);
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.jobs.set(id, { resolve, reject, onPart });
@@ -245,50 +268,152 @@ class Background {
   }
 }
 const threads = [];
-const background = (i = 0) => { if (!threads[i]) threads[i] = new Background(); return threads[i]; };
+const background = (i = 0) => { if (!threads[i] || threads[i].dead) threads[i] = new Background(i); return threads[i]; };
+
+// ─── Buscar dentro de las letras ───
+// Al entrar en Buscar, el otro hilo lee las letras, manda solo el texto (sin acentos, signos ni tiempos) y se cierra.
+
+let lyText = null;   // id → texto
+let lyLoad = null;   // lectura en marcha
+let lyLate = null;   // letras que cambian mientras se leen
+
+function lyricIndex() {
+  if (lyLoad) return lyLoad;
+  const map = new Map();
+  const late = lyLate = new Map();
+  const add = (part) => { for (const [id, text] of part) map.set(id, text); };
+  const w = background();
+  lyLoad = w.call('ly-texts', {}, add)
+    .then(() => w.rest(800))
+    .catch(() => lyricTexts(DB, add))
+    .then(() => {
+      for (const [id, text] of late) if (text) map.set(id, text); else map.delete(id);
+      if (lyLate === late) { lyText = map; lyLate = null; }
+      return map;
+    });
+  lyLoad.catch(() => freeLyricIndex());
+  return lyLoad;
+}
+function freeLyricIndex() { lyText = lyLoad = lyLate = null; }
+
+// Una letra ha cambiado: que se encuentre al buscar.
+function tellLyrics(id, rec) {
+  const text = (lyText || lyLate) && flat(plainOf(rec));
+  if (lyLate) lyLate.set(id, text); else if (text) lyText.set(id, text); else lyText?.delete(id);
+}
+
+// Canciones cuya letra contiene q (ya pasado por flat), con el trozo donde sale.
+async function findInLyrics(q, max = 25) {
+  const ids = [];
+  for (const [id, text] of await lyricIndex()) if (text.includes(q) && S.tracks.has(id) && ids.push(id) >= max) break;
+  const recs = ids.length ? await DB.getMany('lyrics', ids) : [];
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    out.push([ids[i], snippet(plainOf(recs[i]), q)]);
+    if (i % 6 === 5) await new Promise((r) => setTimeout(r, 0)); // que se pueda seguir escribiendo
+  }
+  return out;
+}
 
 // ═════════════════════════ Carátulas y color ═════════════════════════
 
-class Art {
-  constructor(rec) { this.rec = rec; this.color = rec.color; }
+// Las miniaturas (unos 5 kB) se tienen a mano. Las portadas medianas y grandes se leen al usarlas y se sueltan cuando hace
+// rato que no se ven: lo que ya está en pantalla no lo nota.
 
-  has(size) { return !!(this[size] || this[`${size}*`]); }
+const THUMB = 't:';          // clave de cada miniatura en el almacén de carátulas
+const BIG_MAX = 80;          // portadas medianas o grandes que se conservan
+const URL_MAX = 400;         // miniaturas con dirección propia
+const bigArts = new Set();   // en orden de uso
+const thumbUrls = new Set();
+
+class Art {
+  constructor(id) { this.id = id; this.data = {}; this.urls = {}; }
+
+  has(size) { return !!this.data[size]; }
+
+  blob(size) { const d = this.data[size]; return d instanceof Blob ? d : new Blob([d], { type: 'image/jpeg' }); }
 
   url(size) {
-    const blob = this.rec[size] || (size === 'mid' ? this.rec.thumb : this.rec.full || this.rec.thumb);
-    const name = this.rec[size] ? size : `${size}*`;
-    if (!this[name]) this[name] = URL.createObjectURL(blob);
-    return this[name];
+    if (size === 'thumb') { thumbUrls.delete(this); thumbUrls.add(this); } else { bigArts.delete(this); bigArts.add(this); }
+    if (!this.urls[size]) this.urls[size] = URL.createObjectURL(this.blob(size));
+    if (thumbUrls.size > URL_MAX * 1.5) trimSoon();
+    return this.urls[size];
   }
 
-  get fullBlob() { return this.rec.full || this.rec.thumb; }
+  drop(size) { if (this.urls[size]) { URL.revokeObjectURL(this.urls[size]); delete this.urls[size]; } }
 
-  free() { for (const k of ['thumb', 'mid', 'full', 'thumb*', 'mid*', 'full*']) if (this[k]) URL.revokeObjectURL(this[k]); }
+  slim() { for (const k of ['mid', 'full']) { this.drop(k); delete this.data[k]; } bigArts.delete(this); }
+
+  free() { this.slim(); this.drop('thumb'); thumbUrls.delete(this); }
 }
 
-const artCache = new Map();  // id → Art, ya disponible sin esperar
+const artCache = new Map();  // id → Art
+const artOf = (id) => { let a = artCache.get(id); if (!a) { a = new Art(id); artCache.set(id, a); } return a; };
 const artWait = new Map();
-let artBatch = null;
+const artQueue = { thumb: null, big: null };
 
-// Pide una carátula. Las que se piden a la vez se leen juntas.
-function loadArt(id) {
-  if (artCache.has(id)) return Promise.resolve(artCache.get(id));
-  if (artWait.has(id)) return artWait.get(id);
-  if (!artBatch) { artBatch = []; queueMicrotask(flushArt); }
-  const p = new Promise((res) => artBatch.push([id, res]));
-  artWait.set(id, p);
+// Se queda con lo más reciente. La portada de la canción que suena no se suelta nunca.
+function trimArts(big = BIG_MAX, urls = URL_MAX) {
+  const now = curTrack()?.artId;
+  for (const a of bigArts) { if (bigArts.size <= big) break; if (a.id !== now) a.slim(); }
+  for (const a of thumbUrls) { if (thumbUrls.size <= urls) break; a.drop('thumb'); thumbUrls.delete(a); }
+}
+
+let trimming = false;
+function trimSoon() { if (!trimming) { trimming = true; whenIdle(() => { trimming = false; trimArts(); }); } }
+
+// Pide una carátula en el tamaño que haga falta (thumb, mid o full). Las que se piden a la vez se leen juntas.
+function loadArt(id, size = 'thumb') {
+  const a = artCache.get(id);
+  if (a?.has(size)) return Promise.resolve(a);
+  const kind = size === 'thumb' ? 'thumb' : 'big';
+  const key = kind + id;
+  if (artWait.has(key)) return artWait.get(key);
+  if (!artQueue[kind]) { artQueue[kind] = []; queueMicrotask(kind === 'thumb' ? readThumbs : readBig); }
+  const p = new Promise((res) => artQueue[kind].push([id, (ok) => { artWait.delete(key); res(ok ? artCache.get(id) : null); }]));
+  artWait.set(key, p);
   return p;
 }
-async function flushArt() {
-  const batch = artBatch;
-  artBatch = null;
-  const recs = await DB.getMany('art', batch.map((b) => b[0])).catch(() => null);
+
+async function readThumbs() {
+  const batch = artQueue.thumb;
+  artQueue.thumb = null;
+  const ids = batch.map((b) => b[0]);
+  const found = await DB.getMany('art', ids.map((id) => THUMB + id)).catch(() => []);
+  // Canciones añadidas con versiones anteriores: la miniatura estaba dentro de la carátula. Se saca una vez y se guarda aparte.
+  const old = ids.filter((id, i) => !found[i]);
+  const fresh = new Map();
+  if (old.length) {
+    const recs = await DB.getMany('art', old).catch(() => []);
+    await Promise.all(old.map(async (id, i) => {
+      const b = recs[i]?.thumb || recs[i]?.mid || recs[i]?.full;
+      if (b) fresh.set(id, new Uint8Array(await b.arrayBuffer()));
+    })).catch(() => {});
+    if (fresh.size) DB.batch(['art'], (s) => fresh.forEach((v, id) => s('art').put(v, THUMB + id))).catch(() => {});
+  }
   batch.forEach(([id, res], i) => {
-    const a = recs && recs[i] ? new Art(recs[i]) : null;
-    if (a) artCache.set(id, a);
-    artWait.delete(id);
-    res(a);
+    const d = found[i] || fresh.get(id);
+    if (d) artOf(id).data.thumb = d;
+    res(!!d);
   });
+}
+
+async function readBig() {
+  const batch = artQueue.big;
+  artQueue.big = null;
+  const recs = await DB.getMany('art', batch.map((b) => b[0])).catch(() => []);
+  batch.forEach(([id, res], i) => {
+    const r = recs[i];
+    if (!r) { res(false); return; }
+    const a = artOf(id);
+    a.data.full = r.full || r.mid || r.thumb;
+    a.data.mid = r.mid || r.thumb || r.full;
+    if (!r.mid) wantMid(id);
+    bigArts.delete(a);
+    bigArts.add(a);
+    res(true);
+  });
+  trimArts();
 }
 
 const artSize = (cls) => (/\bbig\b/.test(cls) ? 'full' : /\bmid\b/.test(cls) ? 'mid' : 'thumb');
@@ -298,10 +423,13 @@ function artHTML(item, cls = '', seed = '') {
   if (item && item.artId) {
     const a = artCache.get(item.artId);
     const size = artSize(cls);
-    // Las portadas medianas que aún no se han usado se piden cuando se acercan a la pantalla.
-    if (!a || (size === 'mid' && !a.has('mid'))) return `<img class="art ${cls}" data-art="${item.artId}" alt="" decoding="async">`;
-    if (size === 'full') return `<img class="art ${cls} ready" data-art="${item.artId}" src="${a.url('full')}" style="background-image:url(${a.url('mid')})" alt="" decoding="async">`;
-    if (size === 'mid' && !a.rec.mid) wantMid(item.artId);
+    if (size === 'full') {
+      // Mientras llega la grande se ve la que haya.
+      const under = a?.has('mid') ? 'mid' : a?.has('thumb') ? 'thumb' : '';
+      const src = a?.has('full') ? ` src="${a.url('full')}"` : '';
+      return `<img class="art ${cls}${under ? ' ready' : ''}" data-art="${item.artId}"${src}${under ? ` style="background-image:url(${a.url(under)})"` : ''} alt="" decoding="async">`;
+    }
+    if (!a?.has(size)) return `<img class="art ${cls}" data-art="${item.artId}" alt="" decoding="async">`;
     return `<img class="art ${cls} ready" data-art="${item.artId}" src="${a.url(size)}" alt="" decoding="${size === 'thumb' ? 'sync' : 'async'}">`;
   }
   return `<span class="art ph ${cls}" style="--h:${hue(seed || item?.album || item?.title || item?.name || '')}">${icon('note')}</span>`;
@@ -322,7 +450,8 @@ const near = new IntersectionObserver((entries) => {
 
 function loadImg(img) {
   const id = img.dataset.art;
-  loadArt(id).then((a) => {
+  const size = artSize(img.className);
+  loadArt(id, size).then((a) => {
     if (img.dataset.art !== id) return;
     if (!a) {
       const ph = document.createElement('span');
@@ -331,9 +460,7 @@ function loadImg(img) {
       img.replaceWith(ph);
       return;
     }
-    const size = artSize(img.className);
-    if (size === 'full') img.style.backgroundImage = `url(${a.url('mid')})`;
-    if (size === 'mid' && !a.rec.mid) wantMid(id);
+    if (size === 'full' && !img.style.backgroundImage) img.style.backgroundImage = `url(${a.url('mid')})`;
     img.onload = () => { img.onload = null; img.classList.add('ready'); };
     img.src = a.url(size);
   });
@@ -352,38 +479,44 @@ const hydrateNow = (root) => hydrate(root, true);
 const midQueue = new Set();
 let midTimer = 0;
 function wantMid(id) {
-  if (midQueue.has(id)) return;
   midQueue.add(id);
   clearTimeout(midTimer);
   midTimer = setTimeout(makeMids, 1800);
 }
 async function makeMids() {
-  if (importing) { midTimer = setTimeout(makeMids, 5000); return; }
-  const ids = [...midQueue].filter((id) => !artCache.get(id)?.rec.mid).slice(0, 8);
+  if (importing || document.hidden) { midTimer = setTimeout(makeMids, 5000); return; }
+  const ids = [...midQueue].slice(0, 8);
   if (!ids.length) return;
   const { done = [] } = await background().call('art-mid', { ids }).catch(() => ({}));
+  for (const id of ids) midQueue.delete(id);
   const recs = done.length ? await DB.getMany('art', done).catch(() => []) : [];
   done.forEach((id, i) => {
     const a = artCache.get(id);
-    if (!a || !recs[i]?.mid) return;
-    a.rec = recs[i];
+    if (!a?.has('mid') || !recs[i]?.mid) return;
+    a.drop('mid');
+    a.data.mid = recs[i].mid;
     for (const img of $$(`img.mid[src][data-art="${id}"]`)) img.src = a.url('mid');
   });
-  for (const id of ids) if (!done.includes(id)) artCache.get(id) && (artCache.get(id).rec.mid = artCache.get(id).rec.thumb);
-  midTimer = setTimeout(makeMids, 400);
+  if (midQueue.size) midTimer = setTimeout(makeMids, 400);
 }
 
-// Deja listas las miniaturas de toda la biblioteca para que las listas salgan completas al deslizar.
+// Deja a mano las miniaturas de la biblioteca para que las listas salgan completas al deslizar.
+const THUMBS_MAX = 6e6; // en bytes: más de mil carátulas
 async function warmArt() {
-  const ids = [...new Set(allTracks().map((t) => t.artId).filter(Boolean))].filter((id) => !artCache.has(id));
-  for (let i = 0; i < ids.length; i += 30) {
+  let room = THUMBS_MAX;
+  const PART = 100;
+  for (let after = THUMB, part; room > 0; after = part[part.length - 1][0]) {
     if (document.hidden) return;
     await new Promise((res) => whenIdle(res));
-    const arts = await Promise.all(ids.slice(i, i + 30).map(loadArt));
-    for (let j = 0; j < arts.length; j += 6) {
-      await new Promise((res) => whenIdle(res));
-      for (const a of arts.slice(j, j + 6)) a?.url('thumb');
-    }
+    part = await DB.page('art', after, PART, `${THUMB}\uffff`);
+    for (const [k, bytes] of part) { artOf(k.slice(THUMB.length)).data.thumb ||= bytes; room -= bytes.length; }
+    if (part.length < PART) break;
+  }
+  // Las de versiones anteriores, que aún no están aparte.
+  const old = room > 0 ? [...new Set(allTracks().map((t) => t.artId).filter(Boolean))].filter((id) => !artCache.get(id)?.has('thumb')) : [];
+  for (let i = 0; i < old.length && !document.hidden; i += 20) {
+    await new Promise((res) => whenIdle(res));
+    await Promise.all(old.slice(i, i + 20).map((id) => loadArt(id)));
   }
 }
 
@@ -460,6 +593,18 @@ const AUDIO_EXT = /\.(mp3|m4a|m4b|aac|flac|ogg|oga|opus|wav|aif|aiff|webm|mp4)$/
 const isAudioFile = (f) => (f.type && f.type.startsWith('audio/')) || AUDIO_EXT.test(f.name || '');
 let importing = false;
 
+// Las importaciones van de una en una, vengan de donde vengan (selector, carpeta, Dropbox, compartidas):
+// así una canción que llega por dos sitios a la vez no se añade dos veces.
+let inLine = 0;
+let lastTurn = Promise.resolve();
+function inTurn(fn) {
+  inLine++;
+  importing = true;
+  const p = lastTurn.then(fn).finally(() => { if (!--inLine) importing = false; });
+  lastTurn = p.catch(() => {});
+  return p;
+}
+
 // Con la pantalla bloqueada el móvil pausa la app, así que no se deja apagar mientras se importa mucho.
 let wakeLock = null;
 let wakeWanted = false;
@@ -487,27 +632,25 @@ const saveVideoKeys = () => DB.put('kv', [...S.videoKeys].slice(-3000), 'videoKe
 // Al importar carpetas enteras, los .mp4 y .webm que son vídeos se saltan.
 async function withoutVideos(files) {
   const keep = [];
-  let videos = 0;
+  const videos = [];
   for (const f of files) {
     const key = `${f.name}|${f.size}`;
     if (!/\.(mp4|webm)$/i.test(f.name) || S.keys.has(key)) { keep.push(f); continue; }
-    if (S.videoKeys.has(key) || (await (await loadTags()).isVideo(f))) {
-      videos++;
+    if (S.videoKeys.has(key) || (await (await loadTags()).isVideo(f).catch(() => false))) {
+      videos.push(f);
       if (!S.videoKeys.has(key)) { S.videoKeys.add(key); saveVideoKeys(); }
     } else keep.push(f);
   }
-  return { files: keep, videos };
+  return { keep, videos };
 }
 
 // Una canción ya guardada entra en la biblioteca que se ve.
-function adopt({ t, lyr, art }, thread) {
+function adopt({ t, lyr, art }) {
   S.tracks.set(t.id, t);
-  S.keys.add(t.key);
+  S.keys.set(t.key, t.id);
+  if (F.ix) delete F.ix.drop[t.key]; // si se había quitado y se vuelve a añadir, ya no está quitada
   if (art && !artColors.has(art.id)) { artColors.set(art.id, art.color); saveArtColors(); }
-  if (lyr) {
-    lyricsMem.set(t.id, lyr);
-    if (thread !== 0 && threads[0]) background().call('ly-set', { track: t.id, rec: lyr }).catch(() => {});
-  }
+  if (lyr) tellLyrics(t.id, lyr);
   indexTrack(t);
   S.ver++;
   return t;
@@ -516,13 +659,15 @@ function adopt({ t, lyr, art }, thread) {
 const isFullError = (e) => !!e && (e.name === 'QuotaExceededError' || /quota|space/i.test(e.message || ''));
 
 // Procesa y guarda archivos en segundo plano, con dos hilos si son muchos.
-// todo: [{ i, file, key }]. onSong(t, file) y onFail(file) avisan según van terminando.
+// todo: [{ i, file, key, at, ref }]. onSong(t, file) y onFail(file) avisan según van terminando.
+// ref: el archivo de la carpeta vinculada, si la canción se va a quedar solo allí.
 async function addSongs(todo, { onSong, onFail }) {
   let next = 0;
   let full = false;
   const many = todo.length > 12;
   const lane = async (k) => {
     const w = background(k);
+    clearTimeout(w.timer);
     let inPage = !(await w.ready).draw; // iPhone con iOS 16.3 o anterior
     if (!inPage) await w.call('import-init', { arts: [...artColors.keys()] }).catch(() => { inPage = true; });
     while (next < todo.length && !full) {
@@ -534,7 +679,7 @@ async function addSongs(todo, { onSong, onFail }) {
           const r = await w.call('import', { files: part }, (p) => {
             const item = part.find((x) => x.i === p.i);
             done.add(p.i);
-            if (p.error) { console.warn('No se pudo añadir', item.file.name, p.error); onFail(item.file); } else onSong(adopt(p, k), item.file);
+            if (p.error) { console.warn('No se pudo añadir', item.file.name, p.error); onFail(item.file); } else onSong(adopt(p), item.file);
           });
           if (r.full) full = true;
           continue;
@@ -546,8 +691,8 @@ async function addSongs(todo, { onSong, onFail }) {
         if (done.has(item.i) || full) continue;
         try {
           const r = await media.processFile(item.file, item.key, known, item.at);
-          await media.store(DB, [r]);
-          onSong(adopt({ t: r.t, lyr: r.lyr, art: r.art }, -1), item.file);
+          await media.store(DB, [{ ...r, ref: item.ref }]);
+          onSong(adopt({ t: r.t, lyr: r.lyr, art: r.art }), item.file);
         } catch (e) {
           console.warn('No se pudo añadir', item.file.name, e);
           if (isFullError(e)) { full = true; break; }
@@ -571,24 +716,27 @@ function liveRefresh() {
   }, 1100);
 }
 
-async function importFiles(list, { quietIfNone = false, fromFolder = false, skipVideos = fromFolder, onSafe = null } = {}) {
-  let files = [...list].filter(isAudioFile);
+// Añade archivos a la biblioteca. onFile(archivo, estado, id) cuenta qué ha pasado con cada uno:
+// 'new' añadida, 'known' ya estaba, 'video' es un vídeo, 'bad' no se puede leer (los que no caben no se avisan).
+// source: de dónde vienen («Música»). quiet: sin avisos si no hay nada nuevo. refs(archivo): para no copiar el audio.
+const importFiles = (list, opts) => { const files = [...list]; return inTurn(() => addFiles(files, opts)); };
+
+async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = fromFolder, source = '', refs = null, onFile = null } = {}) {
+  let files = list.filter(isAudioFile);
   let videos = 0;
-  if (skipVideos && files.length) ({ files, videos } = await withoutVideos(files));
+  if (skipVideos && files.length) {
+    const r = await withoutVideos(files);
+    files = r.keep;
+    videos = r.videos.length;
+    r.videos.forEach((f) => onFile?.(f, 'video'));
+  }
   const videoNote = videos ? `. ${plural(videos, 'vídeo no se ha añadido', 'vídeos no se han añadido')}` : '';
   if (!files.length) {
-    if (!quietIfNone) {
+    if (!quiet) {
       toast(videos ? `No hay canciones nuevas en esa carpeta${videoNote}` : fromFolder ? 'No hay canciones en esa carpeta' : 'No hay archivos de audio en lo que has elegido', { ms: videos ? 4200 : 2600 });
     }
     return [];
   }
-  if (fromFolder && files.every((f) => S.keys.has(`${f.name}|${f.size}`))) {
-    files.forEach((f) => onSafe?.(f));
-    if (!quietIfNone) toast('No hay canciones nuevas en esa carpeta');
-    return [];
-  }
-  importing = true;
-  if (files.length > 3) stayAwake(true);
   const added = [];
   const todo = [];
   const seen = new Set();
@@ -597,27 +745,32 @@ async function importFiles(list, { quietIfNone = false, fromFolder = false, skip
   let failed = 0;
   for (const f of files) {
     const key = `${f.name}|${f.size}`;
-    if (S.keys.has(key) || seen.has(key)) { dup++; onSafe?.(f); continue; }
+    if (S.keys.has(key) || seen.has(key)) { dup++; onFile?.(f, 'known', S.keys.get(key)); continue; }
     seen.add(key);
-    todo.push({ i: todo.length, file: f, key, at: start + todo.length }); // conserva el orden aunque se procesen a la vez
+    todo.push({ i: todo.length, file: f, key, at: start + todo.length, ref: refs?.(f) }); // at: conserva el orden aunque se procesen a la vez
   }
   const total = todo.length;
+  if (!total) {
+    if (!quiet) toast(fromFolder ? `No hay canciones nuevas en esa carpeta${videoNote}` : dup === 1 ? 'Esa canción ya está en tu biblioteca' : 'Esas canciones ya están en tu biblioteca');
+    return [];
+  }
+  if (total > 3) stayAwake(true);
+  const where = source ? ` de «${source}»` : '';
   const progress = () => {
-    if (total === 1) toast('Añadiendo la canción…', { ms: 60000 });
-    else if (total) toast(`Añadiendo canciones: ${nf.format(added.length + failed)} de ${nf.format(total)}`, { ms: 60000, progress: (added.length + failed) / total });
+    if (total === 1) toast(`Añadiendo una canción${where}…`, { ms: 60000 });
+    else toast(`Añadiendo canciones${where}: ${nf.format(added.length + failed)} de ${nf.format(total)}`, { ms: 60000, progress: (added.length + failed) / total });
   };
   progress();
   const { full } = await addSongs(todo, {
-    onSong(t, file) { added.push(t); onSafe?.(file); progress(); liveRefresh(); },
-    onFail() { failed++; progress(); },
+    onSong(t, file) { added.push(t); onFile?.(file, 'new', t.id); progress(); liveRefresh(); },
+    onFail(file) { failed++; onFile?.(file, 'bad'); progress(); },
   });
-  importing = false;
   stayAwake(false);
   clearTimeout(liveTimer);
   liveTimer = 0;
   rebuild();
   whenFree(render);
-  let msg = added.length ? (added.length === 1 ? `«${added[0].title}» añadida` : `${plural(added.length, 'canción añadida', 'canciones añadidas')}`) : 'No se ha añadido ninguna canción';
+  let msg = added.length ? (added.length === 1 ? `«${added[0].title}» añadida${source ? ` desde «${source}»` : ''}` : `${plural(added.length, source ? 'canción nueva' : 'canción añadida', source ? 'canciones nuevas' : 'canciones añadidas')}${where}`) : 'No se ha añadido ninguna canción';
   if (dup && !fromFolder) msg += `. ${dup === 1 ? 'Una ya estaba' : `${dup} ya estaban`} en tu biblioteca`;
   if (failed) msg += `. ${plural(failed, 'archivo no se ha podido leer', 'archivos no se han podido leer')}`;
   msg += videoNote;
@@ -641,63 +794,395 @@ async function processInbox() {
   for (const [k] of items) await DB.del('inbox', k).catch(() => {});
 }
 
-// Carpeta vinculada (navegadores con File System Access: Chrome/Edge de ordenador y algunos Android).
-async function collectAudio(dir, out, depth = 0) {
-  for await (const [name, handle] of dir.entries()) {
-    if (handle.kind === 'file' && AUDIO_EXT.test(name)) out.push({ file: await handle.getFile(), dir, name });
-    else if (handle.kind === 'directory' && depth < 4 && !name.startsWith('.')) await collectAudio(handle, out, depth + 1);
-  }
-  return out;
+// ═════════════════════════ Carpeta vinculada ═════════════════════════
+// Onda recuerda lo que ha visto en la carpeta (folder.js) y solo añade lo nuevo. Se revisa sola al abrir la app, al volver
+// a ella y, en el ordenador, en cuanto cambia algo dentro.
+// Permiso: en el ordenador, Chrome puede recordarlo para siempre; en Android lo olvida al cerrar la app.
+
+const F = {
+  ix: null,          // lo que se sabe de la carpeta (ver folder.js)
+  state: '',         // '' sin mirar | 'busy' | 'ok' | 'locked' falta permiso | 'lost' no se encuentra | 'error'
+  run: null,         // comprobación en marcha
+  pending: new Map(), // ruta → archivo que se está añadiendo
+  keep: 0,           // archivos que habría que borrar de la carpeta y falta permiso
+  others: [],        // archivos que no son canciones
+  asked: false,      // ya se ha pedido permiso desde que se abrió la app
+  linked: false,     // vinculada desde que se abrió la app
+  note: '',          // avance de la comprobación
+  banner: '',
+  stop: null,        // para dejar de vigilarla
+  ver: 0,
+};
+const isSongName = (name) => AUDIO_EXT.test(name);
+const folderIndex = async () => F.ix || (F.ix = await (await loadFolder()).readIndex(S.folder.name));
+const saveFolder = async () => { if (F.ix && S.folder) await (await loadFolder()).saveIndex(F.ix); };
+
+// Vuelve a pintar lo que dependa de la carpeta, si está a la vista.
+function folderChanged() {
+  F.ver++;
+  for (const st of Object.values(NAV.stacks)) for (const e of st) if (e.v === 'folder' || e.v === 'settings') e.stale = true;
+  const b = folderBanner();
+  if (b !== F.banner) { F.banner = b; render(); return; }
+  if (shown?.stale) { if (playerOpen) viewDirty = true; else whenFree(() => { if (shown?.stale) refresh(); }); }
+}
+let folderTimer = 0;
+const folderSoon = () => { if (!folderTimer) folderTimer = setTimeout(() => { folderTimer = 0; folderChanged(); }, 700); };
+
+// manual: la ha pedido el usuario (se comprueba todo y se dice cómo está, aunque no haya nada nuevo).
+function syncFolder({ manual = false } = {}) {
+  if (!S.folder) return Promise.resolve();
+  if (!F.run) {
+    F.run = lookFolder(manual)
+      .catch((e) => { console.warn('Carpeta:', e); F.state = 'error'; if (manual) toast('No se ha podido revisar la carpeta'); })
+      .finally(() => { F.run = null; F.note = ''; F.pending.clear(); folderChanged(); });
+  } else if (manual) toast(`Ya se está revisando «${S.folder.name}»`, { ms: 1600 });
+  return F.run;
 }
 
-async function syncFolder(interactive) {
+async function lookFolder(manual) {
   const dir = S.folder;
-  if (!dir) return;
-  let perm = await dir.queryPermission({ mode: 'read' });
-  if (perm !== 'granted' && interactive) perm = await dir.requestPermission({ mode: S.settings.folderCleanup ? 'readwrite' : 'read' });
-  S.folderNeedsPermission = perm !== 'granted';
-  if (perm !== 'granted') { render(); return; }
-  if (interactive) toast('Buscando canciones nuevas…', { ms: 60000 });
-  const entries = await collectAudio(dir, []);
-  // Para borrar hace falta permiso de escritura; sin él, los archivos se quedan donde están.
-  let canDelete = false;
-  if (S.settings.folderCleanup) {
-    let w = await dir.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
-    if (w !== 'granted' && interactive) w = await dir.requestPermission({ mode: 'readwrite' }).catch(() => 'denied');
-    canDelete = w === 'granted';
+  const Folder = await loadFolder();
+  const ix = await folderIndex();
+  F.state = 'busy';
+  F.note = '';
+  folderChanged();
+  let r;
+  try {
+    r = await Folder.scan(dir, ix, {
+      isAudio: isSongName,
+      light: IS_ANDROID,
+      full: manual,
+      onTick: (n, of) => { F.note = of ? `${nf.format(n)} de ${nf.format(of)}` : `${nf.format(n)} archivos`; const el = $('#folder-state span'); if (el) el.textContent = folderStatus(); },
+    });
+  } catch (e) {
+    F.state = e.name === 'NotAllowedError' ? 'locked' : e.name === 'NotFoundError' ? 'lost' : 'error';
+    if (manual) toast(F.state === 'lost' ? `No se encuentra la carpeta «${dir.name}»` : F.state === 'locked' ? 'Onda necesita permiso para mirar la carpeta' : 'No se ha podido revisar la carpeta', { ms: 4000 });
+    return;
   }
-  const isKnown = (e) => S.keys.has(`${e.file.name}|${e.file.size}`);
-  const fresh = entries.filter((e) => !isKnown(e) && !S.videoKeys.has(`${e.file.name}|${e.file.size}`));
-  const safe = canDelete ? entries.filter(isKnown) : [];
-  let added = [];
-  if (fresh.length) {
-    const byFile = new Map(fresh.map((e) => [e.file, e]));
-    added = await importFiles(fresh.map((e) => e.file), { skipVideos: true, quietIfNone: !interactive, onSafe: (f) => { if (canDelete && byFile.has(f)) safe.push(byFile.get(f)); } });
-  } else if (interactive && !safe.length) toast('No hay canciones nuevas en la carpeta');
-  if (safe.length) {
-    let removed = 0;
-    for (const e of safe) {
-      try { await e.dir.removeEntry(e.name); removed++; } catch (err) { console.warn('No se pudo borrar', e.name, err); }
-    }
-    if (removed) {
-      const msg = added.length
-        ? `${plural(added.length, 'canción añadida', 'canciones añadidas')} y ${plural(removed, 'archivo borrado', 'archivos borrados')} de la carpeta`
-        : `${plural(removed, 'archivo borrado', 'archivos borrados')} de la carpeta: ya estaban en Onda`;
-      toast(msg, { ms: 4000 });
-    }
+  if (S.folder !== dir) return; // se ha cambiado de carpeta mientras tanto
+  F.others = r.others;
+  const before = Object.keys(ix.files).length;
+  const info = (x) => ({ s: x.file.size, m: x.file.lastModified });
+
+  // Movidos de sitio o con otro nombre: siguen siendo la misma canción.
+  for (const x of r.moved) {
+    const old = ix.files[x.from];
+    const wasKey = `${x.from.slice(x.from.lastIndexOf('/') + 1)}|${old.s}`;
+    const key = `${x.name}|${x.file.size}`;
+    delete ix.files[x.from];
+    ix.files[x.path] = { ...old, ...info(x), gone: undefined };
+    if (ix.drop[wasKey]) ix.drop[key] = 1;
+    const t = S.tracks.get(old.id);
+    if (!t) continue;
+    if (S.keys.get(t.key) === t.id) S.keys.delete(t.key);
+    Object.assign(t, { key, fileName: x.name });
+    S.keys.set(key, t.id);
+    await DB.batch(['tracks', 'files'], (s) => { s('tracks').put(t); if (t.src === 'dir') s('files').put(x.handle, t.id); });
   }
-  render();
+
+  // Los que ya no están. Una canción que solo vivía en la carpeta se queda en la biblioteca, marcada, por si vuelve.
+  for (const p of r.gone) {
+    if (S.tracks.get(ix.files[p].id)?.src === 'dir') ix.files[p].gone = 1; else delete ix.files[p];
+  }
+  for (const p of r.back) delete ix.files[p].gone;
+
+  // Nuevos: los que ya estaban en Onda solo se apuntan; los que quitaste de Onda no vuelven a entrar solos.
+  const todo = [];
+  for (const x of r.fresh) {
+    const key = `${x.name}|${x.file.size}`;
+    const id = S.keys.get(key);
+    if (id) {
+      ix.files[x.path] = { ...info(x), id };
+      if (S.tracks.get(id)?.src === 'dir') await DB.put('files', x.handle, id).catch(() => {}); // vuelve a estar accesible
+    } else if (ix.drop[key]) ix.files[x.path] = info(x);
+    else todo.push(x);
+  }
+  for (const x of r.changed) if (!ix.files[x.path].id && !ix.drop[`${x.name}|${x.file.size}`]) todo.push(x);
+  const updated = r.changed.filter((x) => S.tracks.has(ix.files[x.path].id));
+
+  let added = 0;
+  if (todo.length) {
+    F.pending = new Map(todo.map((x) => [x.path, x.file.size]));
+    folderChanged();
+    const byFile = new Map(todo.map((x) => [x.file, x]));
+    await importFiles(todo.map((x) => x.file), {
+      fromFolder: true,
+      quiet: true,
+      source: dir.name,
+      refs: S.settings.folderMode === 'dir' ? (f) => byFile.get(f).handle : null,
+      onFile(f, st, id) {
+        const x = byFile.get(f);
+        ix.files[x.path] = id ? { ...info(x), id } : { ...info(x), st };
+        F.pending.delete(x.path);
+        if (st === 'new') added++;
+        folderSoon();
+      },
+    });
+  }
+  if (updated.length) await inTurn(() => updateSongs(updated, ix));
+  if (S.folder !== dir) return;
+
+  let removed = 0;
+  F.keep = 0;
+  if (S.settings.folderMode === 'move') removed = await clearOriginals(dir, ix, Folder);
+  if (removed) toast(`${added ? `${plural(added, 'canción añadida', 'canciones añadidas')} y ${plural(removed, 'archivo borrado', 'archivos borrados')} de la carpeta` : `${plural(removed, 'archivo borrado', 'archivos borrados')} de la carpeta: ya estaban en Onda`}`, { ms: 4000 });
+  else if (manual && !added && !updated.length && !todo.length) toast(`«${dir.name}» está al día`, { ms: 1800 });
+
+  // De lo quitado solo se recuerda lo que sigue en la carpeta.
+  const keys = new Set(Object.entries(ix.files).map(([p, f]) => `${p.slice(p.lastIndexOf('/') + 1)}|${f.s}`));
+  for (const k of Object.keys(ix.drop)) if (!keys.has(k)) delete ix.drop[k];
+  ix.checkedAt = Date.now();
+  F.state = 'ok';
+  if (manual || before !== Object.keys(ix.files).length || r.fresh.length || r.moved.length || r.gone.length || r.changed.length || removed) await Folder.saveIndex(ix);
+  if (r.later) setTimeout(() => { if (S.folder === dir) syncFolder(); }, 4000);
 }
+
+// Archivos que has cambiado por fuera (etiquetas, otra versión del audio): la canción es la misma y conserva listas y favoritas.
+async function updateSongs(list, ix) {
+  const media = await loadMedia();
+  const known = new Set(artColors.keys());
+  let n = 0;
+  for (const x of list) {
+    const t = S.tracks.get(ix.files[x.path].id);
+    if (!t) continue;
+    if (list.length > 3) toast(`Actualizando canciones: ${nf.format(n)} de ${nf.format(list.length)}`, { ms: 60000, progress: n / list.length });
+    try {
+      const key = `${x.name}|${x.file.size}`;
+      const r = await media.processFile(x.file, key, known, t.addedAt);
+      if (S.keys.get(t.key) === t.id) S.keys.delete(t.key);
+      const over = ['key', 'fileName', 'size', 'type', ...(t.edited ? [] : ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo'])];
+      for (const k of over) t[k] = r.t[k];
+      if (r.t.duration) t.duration = r.t.duration;
+      const oldArt = t.artId;
+      if (r.t.artId) t.artId = r.t.artId;
+      const lyr = t.lyrics === 'found' ? null : r.lyr;
+      if (lyr) t.lyrics = 'found';
+      await media.store(DB, [{ t, blob: r.blob, art: r.art, lyr, ref: t.src === 'dir' ? x.handle : null }]);
+      if (r.art) { artColors.set(r.art.id, r.art.color); saveArtColors(); }
+      if (oldArt && oldArt !== t.artId && !allTracks().some((o) => o.artId === oldArt)) {
+        forgetArts([oldArt]);
+        await DB.batch(['art'], (s) => { s('art').delete(oldArt); s('art').delete(THUMB + oldArt); });
+      }
+      if (lyr) { lyricsMem.delete(t.id); tellLyrics(t.id, lyr); }
+      S.keys.set(key, t.id);
+      ix.files[x.path] = { ...ix.files[x.path], s: x.file.size, m: x.file.lastModified };
+      n++;
+    } catch (e) { console.warn('No se pudo actualizar', x.path, e); if (isFullError(e)) break; }
+  }
+  if (!n) return;
+  rebuild();
+  whenFree(render);
+  if (curTrack()) { updateMini(); updatePlayerUI(); }
+  toast(n === 1 ? 'Una canción actualizada desde la carpeta' : `${plural(n, 'canción actualizada', 'canciones actualizadas')} desde la carpeta`);
+}
+
+// Modo «Solo en Onda»: borra de la carpeta los archivos cuya copia está entera dentro de Onda.
+async function clearOriginals(dir, ix, Folder) {
+  const can = (await dir.queryPermission({ mode: 'readwrite' }).catch(() => 'denied')) === 'granted';
+  let n = 0;
+  for (const [path, f] of Object.entries(ix.files)) {
+    const t = f.id && S.tracks.get(f.id);
+    if (!t || t.src === 'dir') continue;
+    if (!can) { F.keep++; continue; }
+    const copy = await DB.get('files', t.id).catch(() => null);
+    if (!(copy instanceof Blob) || copy.size !== f.s) continue;
+    try { await Folder.remove(dir, path); delete ix.files[path]; n++; } catch (e) { console.warn('No se pudo borrar', path, e); }
+  }
+  return n;
+}
+
+// ─── Permiso ───
+
+const folderPerm = () => (S.settings.folderMode === 'move' ? 'readwrite' : 'read');
+
+// Al abrir la app o volver a ella. Si el navegador recuerda el permiso, se revisa sin molestar;
+// si no, se pide en cuanto toques la app (el navegador no deja pedirlo antes).
+async function checkFolder() {
+  if (!S.folder || !CAN_LINK_FOLDER || !S.settings.folderAuto) return;
+  const ix = await folderIndex();
+  const p = await S.folder.queryPermission({ mode: 'read' }).catch(() => 'denied');
+  if (p === 'granted') {
+    // Al recargar, o al venir de otra página del mismo sitio, sigue valiendo el permiso de esta vez: eso no es tenerlo para siempre.
+    const again = performance.getEntriesByType?.('navigation')[0]?.type !== 'navigate' || document.referrer.startsWith(location.origin);
+    if (!F.asked && !F.linked && !again && !ix.always) { ix.always = true; saveFolder(); }
+    watchFolder();
+    await syncFolder();
+    return;
+  }
+  if (ix.always) { ix.always = false; saveFolder(); }
+  F.state = 'locked';
+  folderChanged();
+  if (!F.asked && (ix.no || 0) < 2) armFolder();
+}
+
+let armed = false;
+function armFolder() {
+  if (armed) return;
+  armed = true;
+  const off = () => { armed = false; document.removeEventListener('click', ask); };
+  const ask = (ev) => {
+    if (!S.folder || F.asked || F.state !== 'locked') { off(); return; }
+    // Lo que abre un selector o el teclado necesita el toque para sí.
+    if (ev.target.closest?.('input, textarea, select, label, a[href], form, [data-act^="pick-"], [data-act="link-folder"], [data-act="ask-folder"]')) return;
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    off();
+    askFolder();
+  };
+  document.addEventListener('click', ask);
+}
+
+// Pide permiso para la carpeta y, si se da, la revisa. Tiene que llamarse dentro de un toque.
+async function askFolder({ manual = false } = {}) {
+  const dir = S.folder;
+  F.asked = true;
+  const wait = dir.requestPermission({ mode: folderPerm() });
+  // En el ordenador, Chrome ofrece recordar el permiso si ya se lo diste en la visita anterior.
+  const tip = !IS_ANDROID ? 'Si aparece «Permitir en todas las visitas», elígelo y no volverá a preguntar'
+    : F.ix?.tip ? '' : 'Android pide este permiso cada vez que abres la app desde cero';
+  const tipTimer = tip && setTimeout(() => toast(tip, { ms: 30000 }), 150); // solo si el navegador llega a preguntar
+  let p = await wait.catch(() => 'denied');
+  if (p !== 'granted' && folderPerm() !== 'read') p = await dir.queryPermission({ mode: 'read' }).catch(() => 'denied'); // sin permiso para borrar, al menos se puede mirar
+  clearTimeout(tipTimer);
+  if (tip && toastText.textContent === tip) toastEl.classList.remove('show');
+  const ix = await folderIndex();
+  ix.tip = 1;
+  ix.no = p === 'granted' ? 0 : (ix.no || 0) + 1;
+  saveFolder();
+  if (p !== 'granted') { F.state = 'locked'; folderChanged(); return false; }
+  watchFolder();
+  syncFolder({ manual });
+  return true;
+}
+
+async function watchFolder() {
+  if (F.stop || !S.folder) return;
+  const Folder = await loadFolder();
+  if (!F.stop) F.stop = Folder.watch(S.folder, () => { if (S.settings.folderAuto) syncFolder(); }) || null;
+}
+
+// ─── Vincular y desvincular ───
 
 async function linkFolder() {
+  let dir;
   try {
-    const dir = await window.showDirectoryPicker({ id: 'onda-musica', mode: 'read' });
-    S.folder = dir;
-    await DB.put('kv', dir, 'folder');
-    await syncFolder(true);
+    dir = await window.showDirectoryPicker({ id: 'onda-musica', mode: folderPerm(), startIn: 'music' });
   } catch (e) {
     if (e.name !== 'AbortError') toast('No se ha podido vincular la carpeta');
+    return;
   }
+  await useFolder(dir);
+}
+async function useFolder(dir) {
+  const Folder = await loadFolder();
+  if (F.run) await F.run;
+  const same = !!S.folder && await S.folder.isSameEntry(dir).catch(() => false);
+  const old = F.ix;
+  F.stop?.();
+  Object.assign(F, { stop: null, linked: true, asked: true, state: '', keep: 0, others: [], ix: same && old ? old : { ...Folder.newIndex(dir.name), drop: old?.drop || {} } });
+  S.folder = dir;
+  await DB.put('kv', dir, 'folder');
+  await saveFolder();
+  if (topEntry().v !== 'folder') go({ v: 'folder', path: '' }); else { topEntry().path = ''; render(); }
+  watchFolder();
+  await syncFolder({ manual: true });
+}
+
+async function unlinkFolder() {
+  F.stop?.();
+  const Folder = await loadFolder();
+  Object.assign(F, { ix: null, state: '', keep: 0, others: [], stop: null, linked: false });
+  S.folder = null;
+  await Folder.forget();
+}
+
+// ─── De dónde sale el audio ───
+
+// El audio de una canción: la copia de Onda o, si se guarda solo en la carpeta, el propio archivo.
+// ask: se puede pedir permiso (hay un toque de por medio).
+async function audioOf(t, { ask = false } = {}) {
+  const v = await DB.get('files', t.id);
+  if (!v || v instanceof Blob) return v || null;
+  if ((await v.queryPermission({ mode: 'read' })) !== 'granted') {
+    const ok = ask && (S.folder && F.state !== 'lost' ? await askFolder() : (await v.requestPermission({ mode: 'read' })) === 'granted');
+    if (!ok) throw Object.assign(new Error('Sin permiso'), { code: 'locked' });
+  }
+  return v.getFile();
+}
+
+// Cambia dónde se guardan las canciones de la carpeta. Devuelve false si no se ha podido.
+async function setFolderMode(mode) {
+  const old = S.settings.folderMode;
+  if (mode === old || !S.folder) return;
+  const mine = [...S.tracks.values()].filter((t) => t.src === 'dir');
+  const ix = await folderIndex();
+  const paths = Object.entries(ix.files).filter(([, f]) => f.id && !f.gone && S.tracks.has(f.id));
+  const bytes = (l) => l.reduce((n, t) => n + (t.size || 0), 0);
+  if (mode === 'dir') {
+    const both = paths.map(([, f]) => S.tracks.get(f.id)).filter((t) => t.src !== 'dir');
+    const ok = !both.length || await confirmSheet({
+      title: '¿Dejar las canciones solo en la carpeta?',
+      text: `Se borrará la copia que guarda Onda de ${plural(both.length, 'canción', 'canciones')} y quedarán libres ${fmtBytes(bytes(both))}. Seguirán sonando desde la carpeta, así que no la muevas ni la borres.${IS_ANDROID ? ' En Android tendrás que dar permiso cada vez que abras la app para poder escucharlas.' : ''}`,
+      yes: 'Solo en la carpeta',
+      danger: false,
+    });
+    if (!ok) return;
+  } else if (mine.length) {
+    const est = await navigator.storage?.estimate?.().catch(() => null);
+    if (est && est.quota - est.usage < bytes(mine) * 1.05) { toast(`No hay sitio: hacen falta ${fmtBytes(bytes(mine))}`, { ms: 4000 }); return; }
+  }
+  if (mode === 'move') {
+    const ok = await confirmSheet({ title: '¿Guardar las canciones solo en Onda?', text: `Los archivos de «${S.folder.name}» que ya estén en Onda se borrarán de la carpeta, y también los que vayas añadiendo. El navegador te pedirá permiso para editarla.`, yes: 'Borrar de la carpeta' });
+    if (!ok) return;
+    const p = await S.folder.requestPermission({ mode: 'readwrite' }).catch(() => 'denied');
+    if (p !== 'granted') { toast('Sin permiso, Onda no puede borrar en esa carpeta', { ms: 3500 }); return; }
+  }
+  S.settings.folderMode = mode;
+  saveSettings();
+  folderChanged();
+  if (mode === 'dir') await inTurn(() => leaveInFolder(paths));
+  else if (mine.length) await inTurn(() => bringToOnda(mine));
+  folderChanged();
+  syncFolder({ manual: mode === 'move' });
+}
+
+// Cambia la copia del audio por una referencia al archivo de la carpeta, comprobando antes que es el mismo.
+async function leaveInFolder(paths) {
+  const Folder = await loadFolder();
+  let n = 0;
+  let freed = 0;
+  for (const [i, [path, f]] of paths.entries()) {
+    const t = S.tracks.get(f.id);
+    if (!t || t.src === 'dir') continue;
+    if (i % 5 === 0 && paths.length > 8) toast(`Liberando espacio: ${nf.format(i)} de ${nf.format(paths.length)}`, { ms: 60000, progress: i / paths.length });
+    try {
+      const handle = await Folder.handleAt(S.folder, path);
+      if ((await handle.getFile()).size !== t.size) continue;
+      t.src = 'dir';
+      await DB.batch(['tracks', 'files'], (s) => { s('tracks').put(t); s('files').put(handle, t.id); });
+      n++;
+      freed += t.size || 0;
+    } catch (e) { t.src = undefined; console.warn('Se queda la copia de', path, e); }
+  }
+  if (n) toast(`${fmtBytes(freed)} liberados`, { ms: 3000 });
+}
+
+async function bringToOnda(tracks) {
+  let n = 0;
+  let missing = 0;
+  for (const [i, t] of tracks.entries()) {
+    toast(`Copiando a Onda: ${nf.format(i)} de ${nf.format(tracks.length)}`, { ms: 60000, progress: i / tracks.length });
+    try {
+      const file = await audioOf(t);
+      const { src, ...rest } = t;
+      await DB.batch(['tracks', 'files'], (s) => { s('tracks').put(rest); s('files').put(file.type === t.type ? file : new Blob([file], { type: t.type }), t.id); });
+      delete t.src;
+      n++;
+    } catch (e) {
+      if (isFullError(e)) { toast('No queda espacio en este dispositivo', { ms: 4000 }); return; }
+      missing++;
+    }
+  }
+  toast(`${plural(n, 'canción copiada', 'canciones copiadas')} a Onda${missing ? `. ${plural(missing, 'no se ha encontrado', 'no se han encontrado')}` : ''}`, { ms: 3500 });
 }
 
 // ═════════════════════════ Borrar los originales (iPhone, con Atajos) ═════════════════════════
@@ -736,7 +1221,7 @@ function offerCleanup(names) {
 
 async function importFromPicker(files, fromFolder) {
   const names = [];
-  await importFiles(files, { fromFolder, onSafe: (f) => names.push(relName(f)) });
+  await importFiles(files, { fromFolder, onFile: (f, st) => { if (st === 'new' || st === 'known') names.push(relName(f)); } });
   if (names.length) offerCleanup(names);
 }
 
@@ -763,13 +1248,12 @@ async function syncDropbox(interactive = false) {
   dropboxBusy = true;
   const added = [];
   if (interactive) toast('Buscando canciones nuevas en Dropbox…', { ms: 60000 });
-  importing = true;
   try {
     const Dropbox = await loadDropbox();
     const r = await Dropbox.sync({
       isAudioName: (name) => AUDIO_EXT.test(name),
       isKnown: (name, size) => S.keys.has(`${name}|${size}`),
-      importFile: async (file) => {
+      importFile: (file) => inTurn(async () => {
         const key = `${file.name}|${file.size}`;
         if (S.keys.has(key)) return 'duplicate';
         let ok = false;
@@ -778,7 +1262,7 @@ async function syncDropbox(interactive = false) {
         if (!ok) throw new Error('No se ha podido leer');
         liveRefresh();
         return 'added';
-      },
+      }),
       onProgress: (i, n) => {
         if (n > 3) stayAwake(true);
         toast(n > 1 ? `Dropbox: añadiendo ${i} de ${n}` : 'Dropbox: añadiendo una canción nueva…', { ms: 120000, progress: n > 1 ? (i - 1) / n : null });
@@ -801,7 +1285,6 @@ async function syncDropbox(interactive = false) {
     console.warn('Dropbox:', e);
     if (interactive || e.code === 'revoked' || e.code === 'missing_scope') toast(e.message || 'No se ha podido conectar con Dropbox', { ms: 6000 });
   } finally {
-    importing = false;
     dropboxBusy = false;
     stayAwake(false);
     if (topEntry().v === 'settings' && !sheet) whenFree(render);
@@ -810,10 +1293,9 @@ async function syncDropbox(interactive = false) {
 
 // Al abrir la app (o volver a ella) se revisan la carpeta vinculada y Dropbox.
 function autoImport(force = false) {
-  if (!force && Date.now() - lastAutoImport < 60000) return;
+  if (importing || (!force && Date.now() - lastAutoImport < 30000)) return;
   lastAutoImport = Date.now();
-  if (importing) return;
-  checkFolder();
+  checkFolder().catch((e) => console.warn('Carpeta:', e));
   if (dbx) syncDropbox(false);
 }
 
@@ -839,10 +1321,12 @@ function unlockAudio() {
     audio.play().catch(() => {});
     return;
   }
-  // Ya hay una canción cargada (sesión anterior): basta con llamar a play() dentro del toque.
+  // Ya hay una canción cargada (sesión anterior): basta con llamar a play() dentro del toque. Se para enseguida,
+  // salvo que para entonces ya esté puesta la que se ha tocado.
+  const url = curURL;
   const wasMuted = audio.muted;
   audio.muted = true;
-  audio.play().then(() => audio.pause()).catch(() => {}).finally(() => { audio.muted = wasMuted; });
+  audio.play().then(() => { if (curURL === url) audio.pause(); }).catch(() => {}).finally(() => { audio.muted = wasMuted; });
 }
 
 const curTrack = () => (P.cur ? S.tracks.get(P.cur) : null);
@@ -905,9 +1389,9 @@ function prepareNext() {
     const id = peekNext();
     if (!id || id === P.cur) return;
     const t = S.tracks.get(id);
-    if (t?.artId) loadArt(t.artId).then((a) => a && warmCover(a)); // carátula ya descodificada para el cambio
-    if (prepared && prepared.id === id) return;
-    const blob = await DB.get('files', id).catch(() => null);
+    if (t?.artId) loadArt(t.artId, 'full').then((a) => a && warmCover(a)); // carátula ya descodificada para el cambio
+    if (!t || (prepared && prepared.id === id)) return;
+    const blob = await audioOf(t).catch(() => null);
     if (!blob || peekNext() !== id) return;
     if (prepared) URL.revokeObjectURL(prepared.url);
     prepared = { id, url: URL.createObjectURL(blob) };
@@ -933,9 +1417,11 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1 } = {}) {
     url = prepared.url;
     prepared = null;
   } else {
-    const blob = await DB.get('files', id).catch(() => null);
+    let blob = null;
+    let why = null;
+    try { blob = await audioOf(t, { ask: autoplay && navigator.userActivation?.isActive !== false }); } catch (e) { why = e; }
     if (token !== loadToken) return; // ya se ha pedido otra
-    if (!blob) { switching = false; toast(`Falta el archivo de «${t.title}»`); return; }
+    if (!blob) { cantPlay(t, why, autoplay); return; }
     url = URL.createObjectURL(blob);
   }
   const old = curURL;
@@ -949,6 +1435,23 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1 } = {}) {
     audio.load();
     onPlayState();
   }
+}
+
+// El audio no está o no se puede leer: se para lo que sonaba (si no, seguiría con el título cambiado) y se pasa a la siguiente.
+function cantPlay(t, e, autoplay) {
+  switching = false;
+  audio.pause();
+  audio.removeAttribute('src');
+  if (curURL) { URL.revokeObjectURL(curURL); curURL = null; }
+  onPlayState();
+  if (!autoplay) return; // al abrir la app no se dice nada: ya se verá al pulsar
+  if (e?.code === 'locked') {
+    toast(`Para escuchar «${t.title}», Onda necesita permiso para leer su carpeta`, { ms: 9000, action: { label: 'Dar permiso', fn: () => loadAndPlay(t.id) } });
+    return;
+  }
+  errorStreak++;
+  toast(e?.name === 'NotFoundError' ? `«${t.title}» ya no está en la carpeta` : `No se puede leer «${t.title}»`, { ms: 3500 });
+  if (errorStreak < 4 && (P.upNext.length || P.idx + 1 < P.ctx.length)) setTimeout(() => { if (P.cur === t.id) next(); }, 900);
 }
 
 function next(auto = false) {
@@ -1123,6 +1626,7 @@ function onTrackChange(t, dir = 1) {
   saveQueueSoon();
   NAV.stacks.home[0].stale = true; // «Escuchado hace poco» ha cambiado
   if (playerOpen && lyricsMode) renderLyrics();
+  if (sheet?.kind === 'queue') queueSheet(); // la cola abierta enseña siempre lo que suena
 }
 
 // Marca en las listas la canción que suena.
@@ -1148,11 +1652,11 @@ function setMediaSession(t) {
   set([{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }]);
   if (!t.artId) return;
   const load = async () => {
-    const a = await loadArt(t.artId);
+    const a = await loadArt(t.artId, 'full');
     if (!a || P.cur !== t.id) return;
-    const src = await blobToDataURL(a.fullBlob);
+    const src = await blobToDataURL(a.blob('full'));
     artDataURLs.set(t.artId, src);
-    if (artDataURLs.size > 12) artDataURLs.delete(artDataURLs.keys().next().value);
+    if (artDataURLs.size > 3) artDataURLs.delete(artDataURLs.keys().next().value);
     if (P.cur === t.id) set([{ src, sizes: '900x900', type: 'image/jpeg' }]);
   };
   // Con la app a la vista se deja para cuando terminen las animaciones.
@@ -1245,7 +1749,7 @@ let aiBusy = false;
 async function getLyricsRec(id) {
   if (lyricsMem.has(id)) return lyricsMem.get(id);
   const r = (await DB.get('lyrics', id).catch(() => null)) || null;
-  if (lyricsMem.size > 200) lyricsMem.delete(lyricsMem.keys().next().value);
+  if (lyricsMem.size > 30) lyricsMem.delete(lyricsMem.keys().next().value);
   lyricsMem.set(id, r);
   return r;
 }
@@ -1264,7 +1768,7 @@ async function setLyricsRec(id, rec) {
     lyricsMem.set(id, null);
     t.lyrics = 'none';
   }
-  if (threads[0]) background().call('ly-set', { track: id, rec }).catch(() => {}); // para encontrarla al buscar
+  tellLyrics(id, rec); // para encontrarla al buscar
   await DB.put('tracks', t);
   emitLyrics(id);
 }
@@ -1376,8 +1880,8 @@ async function pumpAI() {
       const id = aiQueue.shift();
       const t = S.tracks.get(id);
       if (!t) continue;
-      const blob = await DB.get('files', id).catch(() => null);
-      if (!blob) continue;
+      const blob = await audioOf(t).catch(() => null);
+      if (!blob) { toast(`No se puede leer «${t.title}»`); continue; }
       jobs.set(id, { kind: 'ai', phase: 'decode' });
       emitLyrics(id);
       try {
@@ -1439,6 +1943,7 @@ function syncHistory() {
 }
 function alignHistory() {
   const want = layers();
+  document.documentElement.classList.toggle('deep', want > 0);
   while (hDepth < want) history.pushState({ onda: ++hDepth }, '');
   if (hDepth > want) {
     hBusy = true;
@@ -1462,11 +1967,22 @@ window.addEventListener('popstate', (ev) => {
 
 // ─── Abrir y cerrar pantallas ───
 
+// Suelta el contenido de una pantalla guardada. Si se vuelve a ella, se pinta de nuevo en el mismo punto.
+function dropPage(st, i) {
+  const e = st[i];
+  if (!e?.el || e === shown || e.el.isConnected) return;
+  e.el = null;
+  e.scrollers = null;
+  if (st[i + 1]) st[i + 1].origin = null;
+}
+
 function go(entry, el = null) {
   const from = topEntry();
   const art = el && (el.matches('.art') ? el : el.querySelector('.art'));
   if (art) entry.origin = art;
-  NAV.stacks[NAV.tab].push(entry);
+  const st = NAV.stacks[NAV.tab];
+  st.push(entry);
+  for (let i = 0; i < st.length - 3; i++) dropPage(st, i); // de las que quedan muy atrás basta con recordar dónde estaban
   show(entry, { kind: playerOpen || playerMoving ? 'none' : 'push', from });
   syncHistory();
 }
@@ -1542,9 +2058,12 @@ function paintPage(e) {
   AFTER[e.v]?.(e);
 }
 
+// Todas las pantallas guardadas se volverán a pintar cuando se abran.
+function staleAll() { for (const st of Object.values(NAV.stacks)) for (const e of st) e.stale = true; }
+
 // Vuelve a pintar lo que se ve. Con el reproductor delante o en plena animación, espera.
 function render() {
-  for (const st of Object.values(NAV.stacks)) for (const e of st) e.stale = true;
+  staleAll();
   if (!shown) { show(topEntry()); return; }
   if (playerOpen) { viewDirty = true; return; }
   if (isBusy()) { whenFree(render); return; }
@@ -1694,7 +2213,7 @@ function coverOut(e, a, cover, o, clean) {
 // ─── Barra superior ───
 
 const bar = { el: $('#topbar'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, on: null, titled: null, at: 36 };
-const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more' };
+const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more' };
 const BAR_LABEL = { add: 'Añadir canciones', settings: 'Ajustes' };
 const BAR_ACT = { add: 'add-music', settings: 'open-settings' };
 
@@ -1802,19 +2321,18 @@ function emptyLibrary() {
 }
 
 function banners() {
-  let html = '';
-  if (S.folder && S.folderNeedsPermission) {
-    html += `<div class="banner">${icon('folder')}<span class="grow">Tu carpeta de música está vinculada.</span><button data-act="sync-folder">Buscar nuevas</button></div>`;
-  }
+  let html = folderBanner();
   if (IS_IOS && !IS_STANDALONE && !S.settings.iosTipDismissed && S.tracks.size) {
     html += `<div class="banner">${icon('plus')}<span class="grow">Para que iOS no borre tu música, añade Onda a la pantalla de inicio: Compartir › Añadir a pantalla de inicio.</span><button data-act="dismiss-ios-tip" aria-label="Cerrar aviso">${icon('close')}</button></div>`;
   }
   return html;
 }
 
+// Si la clave cambió al editar los datos, se busca por el nombre.
+const byKeyOrName = (map, r) => map.get(r.key) || [...map.values()].find((x) => x.name === r.name);
 function resolveRecent(r) {
-  if (r.type === 'album') { const a = S.albums.get(r.key); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-album" data-key="${esc(a.key)}"` }; }
-  if (r.type === 'artist') { const a = S.artists.get(r.key); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-artist" data-key="${esc(a.key)}"` }; }
+  if (r.type === 'album') { const a = byKeyOrName(S.albums, r); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-album" data-key="${esc(a.key)}"` }; }
+  if (r.type === 'artist') { const a = byKeyOrName(S.artists, r); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-artist" data-key="${esc(a.key)}"` }; }
   if (r.type === 'playlist') { const p = S.playlists.get(r.key); return p && { label: p.name, art: playlistArt(p, ''), act: `data-act="open-playlist" data-id="${esc(p.id)}"` }; }
   if (r.type === 'genre') { const g = S.genres.get(r.key); return g && { label: g.name, art: `<span class="art ph" style="--h:${hue(g.name)}">${icon('note')}</span>`, act: `data-act="open-genre" data-key="${esc(g.key)}"` }; }
   return null;
@@ -1871,7 +2389,7 @@ VIEWS.search = (e) => ({
 
 const searchText = memo((id) => {
   const t = S.tracks.get(id);
-  return t ? fold(`${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre}`) : '';
+  return t ? plainFold(`${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre}`) : '';
 });
 const trackSearchText = (t) => searchText(t.id);
 
@@ -1887,7 +2405,7 @@ function explore() {
   return `<div data-k="explore"><div class="section-head"><h2>Explorar</h2></div><div class="genres">${tiles.join('')}</div></div>`;
 }
 
-// e.q: lo escrito. e.inLyrics: coincidencias dentro de las letras (llegan un instante después, desde el otro hilo).
+// e.q: lo escrito. e.inLyrics: coincidencias dentro de las letras (llegan un instante después).
 function searchResults(e) {
   const qRaw = e.q || '';
   const q = fold(qRaw).trim();
@@ -1907,7 +2425,7 @@ function searchResults(e) {
   const albums = [...S.albums.values()].filter((a) => has(fold(`${a.name} ${a.artist}`))).slice(0, 10);
   const lists = [...S.playlists.values()].filter((p) => fold(p.name).includes(q));
   const lyr = (e.inLyrics?.q === qRaw ? e.inLyrics.found : e.inLyrics?.found || []).map(([id, s]) => [S.tracks.get(id), s]).filter(([t]) => t);
-  const waiting = normC(qRaw).length >= 3 && e.inLyrics?.q !== qRaw;
+  const waiting = flat(qRaw).length >= 3 && e.inLyrics?.q !== qRaw;
   if (!songs.length && !artists.length && !albums.length && !lists.length && !lyr.length) {
     if (waiting) return '';
     return `<div class="empty"><h2>Sin resultados para «${esc(qRaw.trim())}»</h2><p>Prueba con otra palabra o escribe una frase de la letra.</p></div>`;
@@ -1925,7 +2443,7 @@ function searchResults(e) {
   return html;
 }
 
-// Mientras escribes: las canciones salen al momento y las letras se buscan en el otro hilo.
+// Mientras escribes: las canciones salen al momento y las letras, un instante después.
 let searchTimer = 0;
 function paintSearch(e) {
   const box = $('#results', e.el);
@@ -1937,8 +2455,8 @@ function paintSearch(e) {
 }
 async function searchLyricsText(e) {
   const q = e.q || '';
-  if (normC(q).length < 3) { e.inLyrics = null; return; }
-  const { found } = await background().call('ly-search', { q }).catch(() => ({ found: [] }));
+  if (flat(q).length < 3) { e.inLyrics = null; return; }
+  const found = await findInLyrics(flat(q)).catch(() => []);
   if (e.q !== q) return;
   e.inLyrics = { q, found };
   if (shown === e && !playerOpen) paintSearch(e); else e.stale = true;
@@ -2120,29 +2638,166 @@ VIEWS.list = (e) => {
   };
 };
 
+// ─── Carpeta vinculada: lo que hay dentro ───
+
+function folderStatus() {
+  if (F.state === 'busy') return F.pending.size ? 'Añadiendo canciones nuevas…' : F.note ? `Revisando: ${F.note}` : 'Revisando la carpeta…';
+  if (F.state === 'locked') return 'Falta permiso para mirarla';
+  if (F.state === 'lost') return 'No se encuentra. Puede que la hayas movido o borrado';
+  if (F.state === 'error') return 'No se ha podido revisar';
+  return F.ix?.checkedAt ? `Al día. Revisada ${fmtAgo(F.ix.checkedAt)}` : 'Sin revisar todavía';
+}
+
+function folderBanner() {
+  if (!S.folder) return '';
+  const box = (text, act, label) => `<div class="banner" data-k="folder">${icon('folder')}<span class="grow">${text}</span><button data-act="${act}">${label}</button></div>`;
+  if (F.state === 'lost') return box(`No se encuentra la carpeta «${esc(S.folder.name)}».`, 'open-folder', 'Ver');
+  if (F.state === 'locked' && (F.asked || F.ix?.no >= 2)) return box(`Onda no puede mirar la carpeta «${esc(S.folder.name)}».`, 'ask-folder', 'Dar permiso');
+  return '';
+}
+
+// Convierte la lista de rutas en carpetas: ruta → { dirs: nombre → canciones que contiene, files: [{ path, name, f, other, size }] }
+let treeVer = -1;
+let tree = null;
+function folderTree() {
+  if (tree && treeVer === F.ver) return tree;
+  treeVer = F.ver;
+  tree = new Map([['', { dirs: new Map(), files: [] }]]);
+  const node = (path) => {
+    let x = tree.get(path);
+    if (!x) {
+      x = { dirs: new Map(), files: [] };
+      tree.set(path, x);
+      const up = path.slice(0, path.lastIndexOf('/', path.length - 2) + 1);
+      node(up).dirs.set(path.slice(up.length, -1), 0);
+    }
+    return x;
+  };
+  const add = (path, item) => {
+    const i = path.lastIndexOf('/') + 1;
+    node(path.slice(0, i)).files.push({ path, name: path.slice(i), ...item });
+    if (item.other) return;
+    for (let dir = path.slice(0, i); dir;) {
+      const up = dir.slice(0, dir.lastIndexOf('/', dir.length - 2) + 1);
+      const name = dir.slice(up.length, -1);
+      const dirs = node(up).dirs;
+      dirs.set(name, (dirs.get(name) || 0) + 1);
+      dir = up;
+    }
+  };
+  for (const [path, f] of Object.entries(F.ix?.files || {})) add(path, { f });
+  for (const [path, size] of F.pending) if (!F.ix.files[path]) add(path, { size });
+  for (const path of F.others) add(path, { other: true });
+  for (const x of tree.values()) x.files.sort((a, b) => collator.compare(a.name, b.name));
+  return tree;
+}
+
+function fileRow(x, i) {
+  const t = x.f?.id && S.tracks.get(x.f.id);
+  const size = x.f?.s ?? x.size;
+  const bytes = size ? `, ${fmtBytes(size)}` : '';
+  if (t) {
+    const sub = x.f.gone ? 'Ya no está en la carpeta' : `${t.src === 'dir' ? 'Suena desde la carpeta' : 'En Onda'}${bytes}`;
+    return `<div class="row track file${P.cur === t.id ? ' playing' : ''}" data-act="play" data-list="dir" data-i="${i}" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1">${EQ}<span>${esc(x.name)}</span></div><div class="t2 st ${x.f.gone ? 'bad' : 'ok'}">${icon(x.f.gone ? 'close' : 'check')}<span>${sub}</span></div></div><button class="icon-btn more" data-act="track-menu" data-id="${t.id}" data-list="dir" aria-label="Opciones de ${esc(t.title)}">${icon('more')}</button></div>`;
+  }
+  const [cls, ic, text, btn] = x.other ? ['off', 'text', 'No es una canción', '']
+    : !x.f ? ['wait', 'clock', `Por añadir${bytes}`, '']
+      : x.f.st === 'video' ? ['off', 'minus', `Es un vídeo${bytes}`, 'Añadir']
+        : x.f.st === 'bad' ? ['bad', 'close', `No se puede leer${bytes}`, 'Reintentar']
+          : ['off', 'minus', `La quitaste de Onda${bytes}`, 'Añadir'];
+  return `<div class="row file ${x.other ? 'dim' : ''}" data-k="f-${esc(x.path)}"><span class="art ph" style="--h:220">${icon(x.other ? 'text' : 'note')}</span><div class="meta"><div class="t1"><span>${esc(x.name)}</span></div><div class="t2 st ${cls}">${icon(ic)}<span>${text}</span></div></div>${btn ? `<button class="btn small" data-act="folder-add" data-path="${esc(x.path)}">${btn}</button>` : ''}</div>`;
+}
+
+const FOLDER_MODES = {
+  copy: ['En Onda y en la carpeta', 'Suenan siempre, aunque borres la carpeta. Ocupan el doble.'],
+  dir: ['Solo en la carpeta', 'Onda las lee de ahí y no gasta espacio. La carpeta tiene que seguir en su sitio.'],
+  move: ['Solo en Onda', 'Cada archivo se borra de la carpeta en cuanto Onda lo ha guardado.'],
+};
+
+VIEWS.folder = (e) => {
+  if (!S.folder) {
+    return { title: 'Carpeta', html: `<h1 class="large-title">Carpeta</h1><div class="empty"><h2>Ninguna carpeta vinculada</h2><p>Vincula la carpeta donde guardas tu música y Onda la revisará sola cada vez que la abras.</p><button class="btn primary" data-act="link-folder">${icon('folder')}Vincular una carpeta</button></div>` };
+  }
+  if (!F.ix) folderIndex().then(folderChanged);
+  const path = e.path || '';
+  const here = folderTree().get(path) || { dirs: new Map(), files: [] };
+  const title = path ? path.slice(path.lastIndexOf('/', path.length - 2) + 1, -1) : S.folder.name;
+  const dirs = [...here.dirs].sort((a, b) => collator.compare(a[0], b[0]));
+  const songs = here.files.filter((x) => x.f?.id && S.tracks.has(x.f.id));
+  registerList('dir', songs.map((x) => x.f.id), title, null);
+  const at = new Map(songs.map((x, i) => [x, i]));
+  const rows = [
+    ...dirs.map(([name, n]) => () => `<div class="row" data-act="open-folder" data-path="${esc(`${path}${name}/`)}" data-k="d-${esc(name)}"><span class="art ph dir">${icon('folder')}</span><div class="meta"><div class="t1"><span>${esc(name)}</span></div><div class="t2">${n ? plural(n, 'canción', 'canciones') : 'Sin canciones'}</div></div>${icon('back', 'chev')}</div>`),
+    ...here.files.map((x) => () => fileRow(x, at.get(x))),
+  ];
+  const list = !rows.length ? `<p class="note">${F.state === 'busy' ? 'Mirando qué hay dentro…' : F.ix?.checkedAt ? 'Aquí no hay nada todavía. Lo que guardes en esta carpeta entrará solo en Onda.' : 'Cuando se revise la carpeta verás aquí lo que hay dentro.'}</p>`
+    : rows.length <= 30 ? `<div class="list">${rows.map((r) => r()).join('')}</div>` : longList({ count: rows.length, h: ROW, row: (i) => rows[i]() });
+  if (path) return { title, html: `<h1 class="large-title">${esc(title)}</h1>${songs.length ? playButtons('dir') : ''}${list}` };
+
+  // Resumen de toda la carpeta
+  const all = Object.entries(F.ix?.files || {});
+  const inside = all.filter(([, f]) => f.id && S.tracks.has(f.id)).length;
+  const count = (fn) => all.filter(([, f]) => fn(f)).length;
+  const off = count((f) => !f.st && !(f.id && S.tracks.has(f.id)));
+  const bad = count((f) => f.st === 'bad');
+  const facts = [
+    plural(inside, 'canción en Onda', 'canciones en Onda'),
+    F.pending.size ? plural(F.pending.size, 'por añadir', 'por añadir') : '',
+    off ? plural(off, 'quitada', 'quitadas') : '',
+    bad ? plural(bad, 'no se puede leer', 'no se pueden leer') : '',
+    F.keep ? `${plural(F.keep, 'por borrar de la carpeta', 'por borrar de la carpeta')} (falta permiso)` : '',
+    F.others.length ? plural(F.others.length, 'archivo que no es música', 'archivos que no son música') : '',
+  ].filter(Boolean).join(', ');
+  const st = F.state === 'busy' ? 'busy' : F.state === 'ok' || !F.state ? 'ok' : 'bad';
+  const main = F.state === 'locked' || (F.keep && F.state !== 'busy') ? `<button class="btn primary" data-act="ask-folder">Dar permiso</button>`
+    : F.state === 'lost' ? `<button class="btn primary" data-act="link-folder">Elegirla otra vez</button>`
+      : `<button class="btn" data-act="sync-folder"${F.state === 'busy' ? ' disabled' : ''}>Revisar ahora</button>`;
+  const access = F.state === 'locked' || F.state === 'lost' ? '' : IS_ANDROID
+    ? 'Android olvida el permiso al cerrar la app: al volver a abrirla, toca «Permitir» y se revisará sola.'
+    : F.ix?.always ? 'Tiene permiso permanente: se revisa sola al abrir Onda y en cuanto añades algo.'
+      : 'Al volver a abrir Onda, el navegador pedirá permiso. Si aparece «Permitir en todas las visitas», elígelo y no volverá a preguntar.';
+  const html = `<h1 class="large-title">${esc(title)}</h1>
+    <div class="folder-box">
+      <div class="folder-state ${st}" id="folder-state"><i></i><span>${folderStatus()}</span></div>
+      <p>${facts}</p>
+      <div class="btn-row one">${main}</div>
+    </div>
+    <div class="group">
+      <label class="cell"><span class="grow">Revisarla sola<small>${access || 'Al abrir Onda y al volver a ella.'}</small></span><span class="switch"><input type="checkbox" switch data-setting="folderAuto"${S.settings.folderAuto ? ' checked' : ''}><span></span></span></label>
+      <button class="cell action" data-act="folder-modes"><span class="grow">Dónde se guardan las canciones<small>${FOLDER_MODES[S.settings.folderMode][0]}</small></span></button>
+    </div>
+    <div class="section-head"><h2>Contenido</h2>${songs.length ? '<button data-act="play-all" data-list="dir">Reproducir</button>' : ''}</div>
+    ${list}`;
+  return { title, html, actions: [['folder-menu', '']] };
+};
+
+function folderModesSheet() {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Dónde se guardan las canciones</h3><p>De la carpeta «${esc(S.folder.name)}»</p></div></div><div class="sheet-body">
+    ${Object.entries(FOLDER_MODES).map(([k, [label, sub]]) => sheetItem(S.settings.folderMode === k ? 'check' : 'folder', label, 'folder-mode', { mode: k }, '', sub)).join('')}
+  </div>`);
+}
+
 VIEWS.settings = () => {
   const st = S.settings;
   const tracks = allTracks();
-  const size = tracks.reduce((n, t) => n + (t.size || 0), 0);
+  const size = tracks.reduce((n, t) => n + (t.src === 'dir' ? 0 : t.size || 0), 0);
+  const away = tracks.filter((t) => t.src === 'dir');
   const missing = tracks.filter((t) => t.lyrics === 'none').length;
   const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${(key === 'lite' ? isLite() : st[key]) ? ' checked' : ''}><span></span></span></label>`;
   const langs = [['auto', 'Detectar'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán']];
   const folderCell = !CAN_LINK_FOLDER ? '' : S.folder
-    ? `<button class="cell action" data-act="sync-folder">${icon('folder')}<span class="grow">Buscar canciones nuevas<small>Carpeta vinculada: ${esc(S.folder.name)}</small></span></button>
-       <button class="cell danger" data-act="unlink-folder"><span class="grow">Desvincular la carpeta</span></button>`
-    : `<button class="cell action" data-act="link-folder">${icon('folder')}<span class="grow">Vincular una carpeta<small>Al abrir la app se añaden solas las canciones nuevas de esa carpeta.</small></span></button>`;
+    ? `<button class="cell action" data-act="open-folder">${icon('folder')}<span class="grow">Carpeta «${esc(S.folder.name)}»<small>${folderStatus()}</small></span>${icon('back', 'chev')}</button>`
+    : `<button class="cell action" data-act="link-folder">${icon('folder')}<span class="grow">Vincular una carpeta<small>Onda la revisa sola cada vez que la abres y añade lo nuevo.</small></span></button>`;
   const html = `<h1 class="large-title">Ajustes</h1>
     <div class="group-title">Música</div>
     <div class="group">
       <button class="cell action" data-act="pick-files">${icon('plus')}<span class="grow">Elegir canciones</span></button>
       ${CAN_PICK_DIR ? `<button class="cell action" data-act="pick-folder">${icon('folder')}<span class="grow">Elegir una carpeta entera<small>Solo se añaden las canciones nuevas.</small></span></button>` : ''}
       ${folderCell}
-      ${CAN_LINK_FOLDER
-        ? (S.folder ? `<label class="cell"><span class="grow">Borrar de la carpeta las canciones ya añadidas<small>Onda te pedirá permiso para modificar la carpeta vinculada.</small></span><span class="switch"><input type="checkbox" switch data-setting="folderCleanup"${st.folderCleanup ? ' checked' : ''}><span></span></span></label>` : '')
-        : `<label class="cell"><span class="grow">Borrar los originales al importar<small>Con un atajo del iPhone. Solo se borran los archivos que ya están en Onda.</small></span><select data-setting="cleanup">${[['off', 'No'], ['ask', 'Preguntar'], ['auto', 'Siempre']].map(([k, l]) => `<option value="${k}"${st.cleanup === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${CAN_LINK_FOLDER ? '' : `<label class="cell"><span class="grow">Borrar los originales al importar<small>Con un atajo del iPhone. Solo se borran los archivos que ya están en Onda.</small></span><select data-setting="cleanup">${[['off', 'No'], ['ask', 'Preguntar'], ['auto', 'Siempre']].map(([k, l]) => `<option value="${k}"${st.cleanup === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
            <button class="cell action" data-act="cleanup-help"><span class="grow">Crear el atajo para borrar</span></button>`}
     </div>
-    <p class="note" style="margin:6px 32px 0">${IS_IOS ? 'En iPhone, las canciones y carpetas se eligen desde la app Archivos.' : IS_ANDROID ? 'Con la app instalada, también puedes compartir canciones con Onda desde otras apps. Android no deja vincular la carpeta Descargas entera: usa una subcarpeta o Música.' : 'Puedes arrastrar archivos de audio a esta ventana.'}</p>
+    <p class="note" style="margin:6px 32px 0">${IS_IOS ? 'En iPhone, las canciones y carpetas se eligen desde la app Archivos.' : IS_ANDROID ? 'Con la app instalada, también puedes compartir canciones con Onda desde otras apps. Android no deja vincular la carpeta Descargas entera: usa una subcarpeta o Música.' : CAN_LINK_FOLDER ? 'Puedes arrastrar a esta ventana archivos de audio, o una carpeta para vincularla.' : 'Puedes arrastrar a esta ventana archivos de audio o una carpeta entera.'}</p>
 
     <div class="group-title">Importación automática</div>
     ${dbx ? `<div class="group">
@@ -2174,9 +2829,11 @@ VIEWS.settings = () => {
 
     <div class="group-title">Almacenamiento</div>
     <div class="group">
-      <div class="cell"><span class="grow">Canciones</span><span class="val">${plural(tracks.length, 'canción', 'canciones')}, ${fmtBytes(size)}</span></div>
+      <div class="cell"><span class="grow">Canciones guardadas en Onda</span><span class="val">${nf.format(tracks.length - away.length)}, ${fmtBytes(size)}</span></div>
+      ${away.length ? `<div class="cell"><span class="grow">Canciones que suenan desde la carpeta<small>No gastan espacio en Onda.</small></span><span class="val">${nf.format(away.length)}, ${fmtBytes(away.reduce((n, t) => n + (t.size || 0), 0))}</span></div>` : ''}
       <div class="cell"><span class="grow">Espacio del dispositivo</span><span class="val" id="storage-est">${disk.used}</span></div>
       ${navigator.storage?.persisted ? `<div class="cell" id="persist-cell"><span class="grow">Protección contra borrado</span><span class="val">${disk.safe}</span></div>` : ''}
+      <button class="cell action" id="ai-cell" data-act="ai-free"${disk.ai ? '' : ' hidden'}><span class="grow">Borrar el modelo de IA descargado<small>Si vuelves a generar una letra, se descargará otra vez.</small></span><span class="val">${disk.ai > 1 ? fmtBytes(disk.ai) : ''}</span></button>
     </div>
 
     <div class="group-title">Copia de seguridad</div>
@@ -2189,7 +2846,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.0. Tus canciones se guardan solo en este dispositivo y no se suben a ningún sitio. Las letras vienen de LRCLIB (lrclib.net) o las genera la IA en el propio dispositivo.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.1. Tus canciones se guardan solo en este dispositivo y no se suben a ningún sitio. Las letras vienen de LRCLIB (lrclib.net) o las genera la IA en el propio dispositivo.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -2208,11 +2865,24 @@ const MOUNT = {
   },
 };
 
-const disk = { used: '…', safe: '…' };
+const disk = { used: '…', safe: '…', ai: 0 };
+
+// Lo que ocupa la IA de las letras: el modelo y el motor que lo ejecuta se descargan la primera vez y se quedan guardados.
+async function aiFiles() {
+  if (!self.caches || !(await caches.has('transformers-cache'))) return { keys: [], bytes: 0 };
+  const cache = await caches.open('transformers-cache');
+  const keys = (await cache.keys()).filter((r) => /\/onnx-community\/whisper-|\/ort-wasm/.test(r.url));
+  let bytes = 0;
+  for (const r of keys) bytes += Number((await cache.match(r))?.headers.get('content-length')) || 0;
+  return { cache, keys, bytes };
+}
 
 // Cada vez que se pinta.
 const AFTER = {
-  search(e) { if (e.q && e.inLyrics?.q !== e.q) searchLyricsText(e); },
+  search(e) {
+    if (e.q && e.inLyrics?.q !== e.q) searchLyricsText(e);
+    else if (S.tracks.size && !document.hidden) whenIdle(() => { if (shown === e && NAV.tab === 'search') lyricIndex().catch(() => {}); });
+  },
   async settings(e) {
     // Se guarda lo último que se supo para no volver a enseñar «…» cada vez que se pinta la pantalla.
     const put = (sel, key, html) => {
@@ -2223,6 +2893,10 @@ const AFTER = {
     const [est, ok] = await Promise.all([navigator.storage?.estimate?.().catch(() => null), navigator.storage?.persisted?.().catch(() => false)]);
     put('#storage-est', 'used', est ? `${fmtBytes(est.usage || 0)} usados de ${fmtBytes(est.quota || 0)}` : 'No disponible');
     if (navigator.storage?.persisted) put('#persist-cell .val', 'safe', ok ? 'Activada' : '<button class="btn small" data-act="persist">Activar</button>');
+    const ai = await aiFiles().catch(() => null);
+    disk.ai = ai?.keys.length ? ai.bytes || 1 : 0;
+    const cell = $('#ai-cell', e.el);
+    if (cell) { cell.hidden = !disk.ai; $('.val', cell).textContent = disk.ai > 1 ? fmtBytes(disk.ai) : ''; }
   },
 };
 
@@ -2309,7 +2983,7 @@ function updatePlayerUI(dir = 0) {
   const small = $('.p-compact-art');
   if (small.dataset.art !== (t.artId || t.id)) {
     small.dataset.art = t.artId || t.id;
-    small.innerHTML = artHTML(t, 'big');
+    small.innerHTML = artHTML(t);
     hydrateNow(small);
     if (live && lyricsMode) spring(small, { s: [0.8, 1], o: [0.3, 1] }, SPRING.snap);
   }
@@ -2363,7 +3037,7 @@ function warmCover(a) {
   im.src = src;
   im.decode?.().catch(() => {});
   warmed.set(src, im);
-  if (warmed.size > 4) warmed.delete(warmed.keys().next().value);
+  if (warmed.size > 2) warmed.delete(warmed.keys().next().value);
 }
 
 function coverCard(t) {
@@ -2426,7 +3100,7 @@ async function makeBackdrop(id) {
   if (backdrops.has(id)) return backdrops.get(id);
   const a = await loadArt(id);
   if (!a) return null;
-  const bmp = await createImageBitmap(a.rec.thumb);
+  const bmp = await createImageBitmap(a.blob('thumb'));
   const c = document.createElement('canvas');
   c.width = c.height = BG;
   const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -3162,7 +3836,7 @@ function addMusicSheet() {
   if (CAN_PICK_DIR) items.push(sheetItem('folder', 'Elegir una carpeta entera', 'pick-folder', {}, '', 'Solo se añaden las canciones nuevas'));
   if (CAN_LINK_FOLDER) {
     items.push(S.folder
-      ? sheetItem('folder', 'Buscar en la carpeta vinculada', 'sync-folder', {}, '', `Se revisa sola al abrir la app: ${S.folder.name}`)
+      ? sheetItem('folder', `Carpeta «${S.folder.name}»`, 'open-folder', {}, '', folderStatus())
       : sheetItem('folder', 'Vincular una carpeta', 'link-folder', {}, '', 'Se revisa sola cada vez que abres la app'));
   }
   if (!CAN_LINK_FOLDER && lastCleanup && S.settings.cleanup !== 'off') {
@@ -3300,13 +3974,14 @@ async function addToPlaylist(pid, ids) {
   if (!fresh.length) { toast(`Ya estaba en «${p.name}»`); return; }
   p.ids.push(...fresh);
   p.updatedAt = Date.now();
+  render();
   await DB.put('playlists', p);
   toast(fresh.length === 1 ? `Añadida a «${p.name}»` : `${plural(fresh.length, 'canción añadida', 'canciones añadidas')} a «${p.name}»`);
 }
 
-function nameSheet({ title, value = '', button, form }) {
+function nameSheet({ title, value = '', button, form, id = '' }) {
   openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(title)}</h3></div></div>
-    <form data-form="${form}" class="pad">
+    <form data-form="${form}" data-id="${esc(id)}" class="pad">
       <label class="field"><span>Nombre</span><input name="name" value="${esc(value)}" maxlength="80" autocomplete="off" required></label>
       <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">${esc(button)}</button></div>
     </form>`);
@@ -3316,6 +3991,7 @@ function nameSheet({ title, value = '', button, form }) {
 async function createPlaylist(name, ids = []) {
   const p = { id: uid(), name: name.trim() || 'Nueva lista', ids: ids.slice(), createdAt: Date.now(), updatedAt: Date.now() };
   S.playlists.set(p.id, p);
+  staleAll();
   await DB.put('playlists', p);
   return p;
 }
@@ -3513,34 +4189,53 @@ async function toggleFavorite(id) {
   await DB.put('tracks', t);
 }
 
-async function deleteTracks(ids) {
-  const wasPlaying = !audio.paused;
-  const curGone = ids.includes(P.cur);
-  const arts = new Set();
+// Carátulas que ya no usa ninguna canción.
+function forgetArts(ids) {
   for (const id of ids) {
-    const t = S.tracks.get(id);
-    if (!t) continue;
-    dropFromQueue(id);
-    await DB.batch(['tracks', 'files', 'lyrics'], (s) => { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); });
-    S.tracks.delete(id);
-    S.keys.delete(t.key);
-    lyricsMem.delete(id);
-    pendingSaves.delete(t);
-    if (threads[0]) background().call('ly-set', { track: id, rec: null }).catch(() => {});
-    for (const p of S.playlists.values()) {
-      if (p.ids.includes(id)) { p.ids = p.ids.filter((x) => x !== id); await DB.put('playlists', p); }
-    }
-    if (t.artId) arts.add(t.artId);
-  }
-  // Carátulas que ya no usa ninguna canción.
-  for (const t of S.tracks.values()) arts.delete(t.artId);
-  for (const id of arts) {
-    await DB.del('art', id).catch(() => {});
     artColors.delete(id);
     artCache.get(id)?.free();
     artCache.delete(id);
+    midQueue.delete(id);
   }
-  if (arts.size) saveArtColors();
+  saveArtColors();
+}
+
+async function deleteTracks(ids) {
+  if (S.folder) await folderIndex();
+  const wasPlaying = !audio.paused;
+  const curGone = ids.includes(P.cur);
+  const arts = new Set();
+  const gone = new Set();
+  // Primero desaparecen de la app, todas a la vez; después se borran del almacén en una sola operación.
+  for (const id of ids) {
+    const t = S.tracks.get(id);
+    if (!t) continue;
+    gone.add(id);
+    dropFromQueue(id);
+    S.tracks.delete(id);
+    if (S.keys.get(t.key) === id) S.keys.delete(t.key);
+    lyricsMem.delete(id);
+    pendingSaves.delete(t);
+    tellLyrics(id, null);
+    if (F.ix) F.ix.drop[t.key] = 1; // si el archivo sigue en la carpeta vinculada, que no vuelva a entrar solo
+    if (t.artId) arts.add(t.artId);
+  }
+  rebuild();
+  const lists = [...S.playlists.values()].filter((p) => p.ids.some((id) => gone.has(id)));
+  for (const p of lists) p.ids = p.ids.filter((id) => !gone.has(id));
+  for (const t of S.tracks.values()) arts.delete(t.artId); // carátulas que ya no usa ninguna canción
+  forgetArts(arts);
+  await DB.batch(['tracks', 'files', 'lyrics', 'playlists', 'art'], (s) => {
+    for (const id of gone) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); }
+    for (const p of lists) s('playlists').put(p);
+    for (const id of arts) { s('art').delete(id); s('art').delete(THUMB + id); }
+  });
+  if (S.folder) {
+    const ix = await folderIndex();
+    for (const f of Object.values(ix.files)) if (gone.has(f.id)) delete f.id;
+    saveFolder();
+    folderChanged();
+  }
   if (curGone) {
     const nextId = P.upNext[0] || P.ctx[P.idx + 1] || P.ctx[0];
     if (nextId && S.tracks.has(nextId)) {
@@ -3548,7 +4243,6 @@ async function deleteTracks(ids) {
       await loadAndPlay(nextId, { autoplay: wasPlaying });
     } else stopPlayer();
   }
-  rebuild();
   renderGlide(ids);
   saveQueueSoon();
 }
@@ -3556,7 +4250,7 @@ async function deleteTracks(ids) {
 // Vuelve a pintar haciendo que las filas se deslicen a su nuevo sitio (gone: las que desaparecen).
 function renderGlide(gone = []) {
   if (playerOpen || calm() || document.hidden || isBusy() || !shown?.el?.isConnected) { render(); return; }
-  for (const st of Object.values(NAV.stacks)) for (const e of st) e.stale = true;
+  staleAll();
   const rows = () => $$('.row[data-id]', shown.el).map((r) => [r, r.getBoundingClientRect()]).filter(([, b]) => b.bottom > 0 && b.top < window.innerHeight);
   const key = (r) => `${r.dataset.act}|${r.dataset.list || ''}|${r.dataset.id}`;
   const before = new Map();
@@ -3590,6 +4284,7 @@ async function saveInfo(id, data) {
   t.genre = data.genre.trim();
   t.year = parseInt(data.year, 10) || null;
   t.trackNo = parseInt(data.trackNo, 10) || null;
+  t.edited = true; // lo que escribes aquí manda sobre las etiquetas del archivo
   await DB.put('tracks', t);
   rebuild();
   toast('Información guardada');
@@ -3683,8 +4378,11 @@ async function wipeAll() {
   for (const k of ['queue', 'pos', 'recent', 'artColors']) await DB.del('kv', k).catch(() => {});
   S.tracks.clear(); S.keys.clear(); S.playlists.clear(); S.recent = [];
   for (const x of artCache.values()) x.free();
+  if (S.folder) await unlinkFolder(); // si no, al abrir la app volvería a entrar todo
+  midQueue.clear();
+  freeLyricIndex();
   artColors.clear(); artCache.clear(); lyricsMem.clear(); pendingSaves.clear();
-  if (threads[0]) background().call('ly-clear').catch(() => {});
+  threads.forEach((w) => w?.close());
   Object.assign(P, { ctx: [], orig: [], idx: -1, upNext: [], cur: null, fromQueue: false, ctxName: '', ctxRef: null });
   rebuild();
   for (const st of Object.values(NAV.stacks)) { st.length = 1; st[0].stale = true; st[0].scroll = 0; }
@@ -3697,13 +4395,13 @@ function listFrom(el) { return el.closest('.page')?._entry?.lists?.get(el.datase
 
 const ACTIONS = {
   'play'(el) {
-    unlockAudio();
     const L = listFrom(el);
     const i = Number(el.dataset.i);
     if (P.cur && L.ids[i] === P.cur && audio.src.startsWith('blob:')) {
       if (audio.paused) { unlocked = true; audio.play().catch(() => {}); } else openPlayer();
       return;
     }
+    unlockAudio();
     playContext(L.ids, i, L.name, L.ref);
   },
   'play-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: false }); },
@@ -3722,7 +4420,35 @@ const ACTIONS = {
   'pick-files'() { $('#file-input').click(); if (sheet) closeSheet(); },
   'pick-folder'() { $('#folder-input').click(); if (sheet) closeSheet(); },
   'link-folder'() { const p = linkFolder(); if (sheet) closeSheet(); return p; },
-  'sync-folder'() { const p = syncFolder(true); if (sheet) closeSheet(); return p; },
+  async 'open-folder'(el) { const path = el.dataset.path || ''; if (sheet) await closeSheet(); go({ v: 'folder', path }); },
+  'sync-folder'() { return syncFolder({ manual: true }); },
+  'ask-folder'() { return askFolder({ manual: true }); },
+  'folder-modes'() { folderModesSheet(); },
+  async 'folder-mode'(el) { const { mode } = el.dataset; await closeSheet(); await setFolderMode(mode); },
+  'folder-menu'() {
+    openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(S.folder.name)}</h3><p>Carpeta vinculada</p></div></div><div class="sheet-body">
+      ${sheetItem('folder', 'Cambiar de carpeta', 'link-folder')}
+      ${sheetItem('trash', 'Desvincular la carpeta', 'unlink-folder', {}, 'danger')}
+    </div>`);
+  },
+  // Añade un archivo concreto de la carpeta: uno que quitaste, un vídeo o uno que no se pudo leer.
+  async 'folder-add'(el) {
+    const { path } = el.dataset;
+    const ix = await folderIndex();
+    let file;
+    let handle;
+    try {
+      handle = await (await loadFolder()).handleAt(S.folder, path);
+      file = await handle.getFile();
+    } catch (e) { toast(e.name === 'NotAllowedError' ? 'Onda necesita permiso para leer la carpeta' : 'Ese archivo ya no está en la carpeta'); return; }
+    delete ix.drop[`${file.name}|${file.size}`];
+    await importFiles([file], {
+      refs: S.settings.folderMode === 'dir' ? () => handle : null,
+      onFile(f, st, id) { ix.files[path] = { s: f.size, m: f.lastModified, ...(id ? { id } : { st }) }; },
+    });
+    saveFolder();
+    folderChanged();
+  },
   async 'dbx-open'() { await openDropboxSetup(); },
   async 'dbx-sync'() { if (sheet) await closeSheet(); syncDropbox(true); },
   'dbx-help'() { dropboxHelpSheet(); },
@@ -3737,11 +4463,23 @@ const ACTIONS = {
     toast('Dropbox desconectado');
   },
   async 'unlink-folder'() {
-    S.folder = null;
-    S.folderNeedsPermission = false;
-    await DB.del('kv', 'folder').catch(() => {});
+    const away = allTracks().filter((t) => t.src === 'dir').length;
+    const ok = await confirmSheet({
+      title: `¿Desvincular «${S.folder.name}»?`,
+      text: away
+        ? `${plural(away, 'canción suena', 'canciones suenan')} desde esa carpeta y ${away === 1 ? 'dejará' : 'dejarán'} de sonar hasta que la vuelvas a vincular. Si quieres conservarlas, elige antes «En Onda y en la carpeta».`
+        : 'Las canciones ya añadidas se quedan en Onda. Lo que guardes en la carpeta dejará de entrar solo.',
+      yes: 'Desvincular',
+    });
+    if (!ok) return;
+    await unlinkFolder();
+    if (topEntry().v === 'folder') {
+      const st = NAV.stacks[NAV.tab];
+      while (st.length > 2 && st[st.length - 2].v === 'folder') st.splice(st.length - 2, 1);
+      popView();
+    }
     render();
-    toast('Carpeta desvinculada. Las canciones siguen en la app');
+    toast('Carpeta desvinculada');
   },
   'seg'(el) {
     const e = topEntry();
@@ -3777,7 +4515,7 @@ const ACTIONS = {
   },
   'pl-edit-done'() { topEntry().edit = false; render(); },
   async 'pl-next'(el) { const p = S.playlists.get(el.dataset.id); await closeSheet(); if (p) playNextIds(p.ids); },
-  'pl-rename'(el) { const p = S.playlists.get(el.dataset.id); if (p) nameSheet({ title: 'Cambiar el nombre', button: 'Guardar', form: 'rename-pl', value: p.name }); },
+  'pl-rename'(el) { const p = S.playlists.get(el.dataset.id); if (p) nameSheet({ title: 'Cambiar el nombre', button: 'Guardar', form: 'rename-pl', value: p.name, id: p.id }); },
   async 'pl-delete'(el) {
     const p = S.playlists.get(el.dataset.id);
     if (!p) return;
@@ -3787,7 +4525,7 @@ const ACTIONS = {
     await DB.del('playlists', p.id);
     S.recent = S.recent.filter((r) => !(r.type === 'playlist' && r.key === p.id));
     DB.put('kv', S.recent, 'recent').catch(() => {});
-    for (const st of Object.values(NAV.stacks)) for (const e of st) e.stale = true;
+    staleAll();
     const here = topEntry();
     if (here.v === 'playlist' && here.id === p.id) popView(); else whenFree(() => renderGlide([p.id]));
     toast('Lista eliminada');
@@ -3813,7 +4551,7 @@ const ACTIONS = {
   async 'pick-done'() {
     const ids = [...pickSel];
     await closeSheet();
-    if (ids.length && pickPid) { await addToPlaylist(pickPid, ids); render(); }
+    if (ids.length && pickPid) await addToPlaylist(pickPid, ids);
   },
   // Reproductor
   'open-player'() { openPlayer(); },
@@ -3952,10 +4690,19 @@ const ACTIONS = {
     toast(ok ? 'Protección activada' : (IS_IOS ? 'Añade Onda a la pantalla de inicio para protegerla' : 'El navegador no lo ha permitido todavía. Instala la app y vuelve a intentarlo'), { ms: 4000 });
     render();
   },
+  async 'ai-free'() {
+    if (aiBusy) { toast('La IA está trabajando. Espera a que acabe'); return; }
+    transcriber.free();
+    const { cache, keys, bytes } = await aiFiles();
+    await Promise.all(keys.map((r) => cache.delete(r)));
+    disk.ai = 0;
+    toast(bytes ? `Modelo de IA borrado: ${fmtBytes(bytes)} libres` : 'Modelo de IA borrado');
+    render();
+  },
   'export'() { exportBackup().catch(() => toast('No se ha podido exportar')); },
   'import'() { $('#backup-input').click(); },
   async 'wipe'() {
-    const ok = await confirmSheet({ title: '¿Borrar toda la música?', text: 'Se borrarán las canciones, listas y letras de este dispositivo. No se puede deshacer.', yes: 'Borrar todo' });
+    const ok = await confirmSheet({ title: '¿Borrar toda la música?', text: `Se borrarán las canciones, listas y letras de este dispositivo${S.folder ? `, y se desvinculará la carpeta «${S.folder.name}» (sus archivos no se tocan)` : ''}. No se puede deshacer.`, yes: 'Borrar todo' });
     if (ok) wipeAll();
   },
   'fetch-missing'() {
@@ -4009,7 +4756,7 @@ const FORMS = {
     render();
   },
   async 'rename-pl'(form) {
-    const p = S.playlists.get(topEntry().id);
+    const p = S.playlists.get(form.dataset.id);
     const name = form.elements.name.value.trim();
     await closeSheet();
     if (!p || !name) return;
@@ -4218,16 +4965,7 @@ function wireEvents() {
     const prev = S.settings[key];
     S.settings[key] = input.type === 'checkbox' ? input.checked : input.value;
     saveSettings();
-    if (key === 'folderCleanup' && input.checked && S.folder) {
-      // El permiso se pide dentro del toque del usuario.
-      S.folder.requestPermission({ mode: 'readwrite' }).catch(() => 'denied').then((perm) => {
-        if (perm === 'granted') { toast('Las canciones que ya estén en Onda se borrarán de la carpeta'); syncFolder(true); return; }
-        input.checked = false;
-        S.settings.folderCleanup = false;
-        saveSettings();
-        toast('Sin permiso, Onda no puede borrar en esa carpeta');
-      });
-    }
+    if (key === 'folderAuto' && input.checked) checkFolder();
     if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); }
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
     if (key === 'autoLyrics' && input.checked) ACTIONS['fetch-missing']();
@@ -4252,10 +4990,19 @@ function wireEvents() {
   });
   // Arrastrar archivos (ordenador)
   window.addEventListener('dragover', (ev) => { if ([...ev.dataTransfer.types].includes('Files')) ev.preventDefault(); });
-  window.addEventListener('drop', (ev) => {
+  window.addEventListener('drop', async (ev) => {
     if (!ev.dataTransfer.files.length) return;
     ev.preventDefault();
-    importFiles(ev.dataTransfer.files);
+    const files = [...ev.dataTransfer.files];
+    const items = [...ev.dataTransfer.items];
+    // Una carpeta suelta se vincula.
+    const one = CAN_LINK_FOLDER && items.length === 1 ? await items[0].getAsFileSystemHandle?.().catch(() => null) : null;
+    if (one?.kind !== 'directory') { importFiles(files); return; }
+    if (S.folder && !(await S.folder.isSameEntry(one).catch(() => false))) {
+      const ok = await confirmSheet({ title: `¿Vincular «${one.name}»?`, text: `Sustituirá a «${S.folder.name}». Las canciones que ya tienes en Onda se quedan.`, yes: 'Vincular', danger: false });
+      if (!ok) return;
+    }
+    await useFolder(one);
   });
   document.addEventListener('keydown', (ev) => {
     if (ev.target.closest('input, textarea, select') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -4286,7 +5033,8 @@ function wireEvents() {
   window.addEventListener('scroll', touched, { passive: true });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); reloadIfNew(); return; }
+    clearTimeout(trimTimer);
+    if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); reloadIfNew(); trimTimer = setTimeout(trimMemory, 4000); return; }
     if (wakeWanted) stayAwake(true);
     updateProgress();
     if (lyricsMode && playerOpen) { syncLyrics(true); lyricsTick(); }
@@ -4307,6 +5055,66 @@ function wireEvents() {
   });
 }
 
+// Con la app en segundo plano se suelta todo lo que se puede volver a crear. Cuanto menos ocupa, menos veces la cierra
+// el móvil mientras suena la música.
+let trimTimer = 0;
+function trimMemory() {
+  if (!document.hidden) return;
+  threads.forEach((w) => { if (w && !w.jobs.size) w.close(); });
+  transcriber.free();
+  for (const st of Object.values(NAV.stacks)) st.forEach((_, i) => dropPage(st, i));
+  trimArts(3, 60);
+  lyricsMem.clear();
+  freeLyricIndex();
+  warmed.clear();
+}
+
+// Hasta la 2.0, una canción que llegaba por dos sitios a la vez se podía añadir dos veces. Aquí se quedan en una,
+// con las listas, las favoritas y las reproducciones de las dos.
+const twice = []; // canciones cuyo archivo ya tiene otra
+function joinTwice(queue, pos) {
+  const swap = new Map();
+  const changed = new Set();
+  for (const t of twice) {
+    const k = S.tracks.get(S.keys.get(t.key));
+    if (!k || k === t) continue;
+    k.playCount = (k.playCount || 0) + (t.playCount || 0);
+    k.lastPlayedAt = Math.max(k.lastPlayedAt || 0, t.lastPlayedAt || 0);
+    k.addedAt = Math.min(k.addedAt, t.addedAt);
+    if (t.favorite && !k.favorite) { k.favorite = true; k.favAt = t.favAt; }
+    S.tracks.delete(t.id);
+    swap.set(t.id, k.id);
+    changed.add(k);
+  }
+  if (!swap.size) return;
+  const to = (id) => swap.get(id) || id;
+  const lists = [...S.playlists.values()].filter((p) => p.ids.some((id) => swap.has(id)));
+  for (const p of lists) p.ids = [...new Set(p.ids.map(to))];
+  if (queue) {
+    for (const k of ['ctx', 'orig', 'upNext']) queue[k] = [...new Set((queue[k] || []).map(to))];
+    queue.cur = to(queue.cur);
+  }
+  if (pos) pos.id = to(pos.id);
+  // Se guarda con calma, cuando ya se ve la app.
+  setTimeout(async () => {
+    const lyr = new Map();
+    for (const t of twice) {
+      const k = S.tracks.get(swap.get(t.id));
+      if (!k || k.lyrics === 'found' || t.lyrics !== 'found') continue;
+      const rec = await DB.get('lyrics', t.id).catch(() => null);
+      if (rec) { lyr.set(k.id, rec); k.lyrics = 'found'; }
+    }
+    await DB.batch(['tracks', 'files', 'lyrics', 'playlists'], (s) => {
+      for (const k of changed) s('tracks').put(k);
+      for (const p of lists) s('playlists').put(p);
+      for (const [id, rec] of lyr) s('lyrics').put(rec, id);
+      for (const id of swap.keys()) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); }
+    });
+    twice.length = 0;
+    toast(swap.size === 1 ? 'Había una canción repetida: ahora está una sola vez' : `Había ${swap.size} canciones repetidas: ahora están una sola vez`, { ms: 4000 });
+  }, 1500);
+}
+
 // Lo mínimo para enseñar la primera pantalla: ni carátulas ni letras.
 async function loadAll() {
   const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
@@ -4314,13 +5122,20 @@ async function loadAll() {
     return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox'].map((k) => kv.get(k))];
   });
   if (settings) Object.assign(S.settings, settings);
-  for (const t of tracks) { S.tracks.set(t.id, t); S.keys.add(t.key); }
+  if (S.settings.folderCleanup) { if (!settings.folderMode) S.settings.folderMode = 'move'; delete S.settings.folderCleanup; } // hasta la 2.0 era un interruptor
+  for (const t of tracks) {
+    S.tracks.set(t.id, t);
+    const same = S.tracks.get(S.keys.get(t.key));
+    if (!same) S.keys.set(t.key, t.id);
+    else if (t.key && same.size === t.size && Math.abs((same.duration || 0) - (t.duration || 0)) < 1) twice.push(t);
+  }
   for (const p of playlists) S.playlists.set(p.id, p);
   S.recent = Array.isArray(recent) ? recent : [];
   S.folder = folder || null;
   if (Array.isArray(videoKeys)) S.videoKeys = new Set(videoKeys);
   if (colors) for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
   dbx = dropbox || null;
+  joinTwice(queue, pos);
   rebuild();
   return { needColors: !colors && tracks.some((t) => t.artId), queue, pos };
 }
@@ -4329,7 +5144,7 @@ async function loadAll() {
 async function readColors() {
   let colors = null;
   try { ({ colors } = await background().call('art-colors')); } catch {
-    colors = Object.fromEntries((await DB.entries('art').catch(() => [])).map(([id, rec]) => [id, rec.color]));
+    colors = Object.fromEntries((await DB.entries('art').catch(() => [])).filter(([, rec]) => rec.color).map(([id, rec]) => [id, rec.color]));
   }
   for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
   saveArtColors();
@@ -4337,20 +5152,11 @@ async function readColors() {
   if (t) applyColors(artColors.get(t.artId) || null);
 }
 
-async function checkFolder() {
-  if (!S.folder || !CAN_LINK_FOLDER) return;
-  try {
-    const perm = await S.folder.queryPermission({ mode: 'read' });
-    if (perm === 'granted') await syncFolder(false);
-    else { S.folderNeedsPermission = true; render(); }
-  } catch { /* carpeta ya no disponible */ }
-}
-
 // Cuando hay versión nueva, se cambia al instante si acabas de abrir la app; si ya la estás usando, al dejarla.
 const opened = Date.now();
 let newVersion = false;
 function reloadIfNew() {
-  if (!newVersion || importing || !audio.paused) return;
+  if (!newVersion || importing || dropboxBusy || F.run || !audio.paused) return;
   newVersion = false;
   location.reload();
 }
@@ -4412,8 +5218,6 @@ async function init() {
   setTimeout(() => whenIdle(async () => {
     sortedSongs();
     await warmArt();
-    whenIdle(() => { for (const t of S.tracks.values()) trackSearchText(t); });
-    if (S.tracks.size) background().call('ly-index').catch(() => {});
   }), 900);
 }
 
