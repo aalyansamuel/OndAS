@@ -2,7 +2,7 @@
    Si cambias algún archivo de la app, sube el número de VERSION para que se actualice. */
 importScripts('./db-schema.js');
 
-const VERSION = 'onda-2.1.0';
+const VERSION = 'onda-2.2.0';
 const CDN_CACHE = 'onda-cdn';
 const SHELL = [
   './',

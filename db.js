@@ -32,10 +32,13 @@ const done = (req) => new Promise((resolve, reject) => {
   req.onerror = () => reject(req.error);
 });
 
+// Ya está todo pedido: se cierra sin esperar otra vuelta. Así acaba antes y, si el navegador congela la página al salir,
+// no se queda a medias bloqueando la base de datos a la siguiente.
 const finished = (tx) => new Promise((resolve, reject) => {
   tx.oncomplete = () => resolve();
   tx.onerror = () => reject(tx.error);
   tx.onabort = () => reject(tx.error || new Error('Transacción cancelada'));
+  tx.commit?.();
 });
 
 export const get = (store, key) => use((db) => done(db.transaction(store).objectStore(store).get(key)));

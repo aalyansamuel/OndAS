@@ -92,15 +92,35 @@ En la pantalla de la carpeta, **Dónde se guardan las canciones**:
 
 Puedes cambiar de opción cuando quieras; Onda copia o libera lo que haga falta.
 
-## Traer tu música desde otra app (por ejemplo, Lark Player)
+## Traer tu música de Lark Player
 
-Lark Player y la mayoría de reproductores sin conexión solo reproducen archivos que ya están en el móvil, así que basta con importar la carpeta donde están.
+Onda tiene una pantalla que te lleva paso a paso: **+ › Traer tu música de Lark Player**. También está en **Ajustes › Música**.
 
-- **Android**: en Lark Player, la sección de carpetas muestra dónde están tus canciones. En Onda, pulsa **+ › Elegir una carpeta entera** (o **Vincular una carpeta**, para que lo nuevo entre solo) y elige esa carpeta. Android no deja elegir la carpeta Descargas entera ni la raíz del almacenamiento: elige una subcarpeta, mueve antes las canciones a una con la app de archivos, o usa **Elegir canciones** y selecciónalas todas.
-- **iPhone**: en la app Archivos, mira en **En mi iPhone** si hay una carpeta de Lark Player. Si la hay, en Onda pulsa **+ › Elegir una carpeta entera** y elígela. Si no la hay, importa los archivos desde donde los descargaste (normalmente Descargas). Si ya no están ahí, conecta el iPhone a un ordenador: en el Finder (Mac) o en la app Dispositivos Apple (Windows), la pestaña **Archivos** muestra las apps que dejan sacar sus archivos.
-- Si la importación se corta, repítela: las canciones que ya estén en Onda no se duplican.
-- Las listas de reproducción de la otra app no se pueden pasar; tendrás que crearlas de nuevo en Onda.
-- Antes de borrar los archivos de la otra app, guarda una copia en otro sitio (ordenador, iCloud Drive o Dropbox). La copia de seguridad de Onda guarda listas, letras y favoritos, pero no el audio.
+### En el iPhone
+
+En iOS una app no puede leer lo que guarda otra, así que Lark Player tiene que sacar antes las canciones a la app Archivos.
+
+1. En Lark Player, mantén pulsada una canción, toca **Seleccionar**, márcalas todas y toca **Compartir**.
+2. Elige **Guardar en Archivos**. En **En mi iPhone**, crea una carpeta llamada **Onda** y toca **Guardar**.
+3. En Onda, pulsa **+ › Traer tu música de Lark Player › Elegir la carpeta**, entra en la carpeta **Onda** y toca **Abrir**.
+4. Al terminar, comprueba que suenan y borra esa carpeta en Archivos: Onda ya tiene su copia.
+
+- Hazlo con Onda abierta desde su icono, no desde Safari: cada uno guarda la música por su lado.
+- Si son muchas, guárdalas por partes en la misma carpeta y elígela cada vez. Onda se salta las que ya tiene, aunque el archivo se llame distinto.
+- Para traerte también las **listas**, guarda cada una en una carpeta con su nombre dentro de Onda. Al terminar, toca **Crear listas**.
+- Si en **En mi iPhone** ya hay una carpeta de Lark Player, elígela directamente y sáltate los dos primeros pasos.
+- Para elegir una carpeta entera hace falta iOS 18.4 o posterior. En versiones anteriores, usa el botón de elegir canciones, entra en la carpeta y selecciónalas todas.
+- Mientras lo haces, cada canción ocupa tres veces: en Lark Player, en Archivos y en Onda.
+
+### En Android
+
+Lark Player reproduce los archivos que ya están en el móvil. En su sección de carpetas verás dónde están; en Onda, elige esa carpeta o vincúlala para que lo nuevo entre solo. Android no deja elegir la carpeta Descargas entera ni la raíz del almacenamiento: usa una subcarpeta, mueve antes las canciones con la app de archivos, o usa **Elegir canciones** y selecciónalas todas.
+
+### Desde otras apps
+
+Es igual: si dejan compartir las canciones o guardarlas en Archivos, usa la misma pantalla. Si hay letras **.lrc** junto a las canciones y con el mismo nombre, también entran.
+
+Antes de borrar la otra app, guarda una copia de la música en otro sitio (ordenador, iCloud Drive o Dropbox). La copia de seguridad de Onda guarda listas, letras y favoritos, pero no el audio.
 
 ## Borrar los archivos originales tras importarlos
 
@@ -154,7 +174,7 @@ Arrastra canciones a la carpeta `Onda` de tu Dropbox en el ordenador, o súbelas
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.1.0`; por ejemplo, pásalo a `onda-2.1.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.2.0`; por ejemplo, pásalo a `onda-2.2.1`).
 
 ### Qué hay en cada archivo
 

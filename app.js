@@ -716,12 +716,22 @@ function liveRefresh() {
   }, 1100);
 }
 
+// Huella de un audio: unos bytes de cinco sitios. Con el mismo tamaño, sirve para reconocer la misma canción aunque
+// se llame distinto («Canción 2.mp3»).
+async function fingerprint(f) {
+  const n = 2048;
+  const parts = [0, 0.25, 0.5, 0.75, 1].map((k) => Math.floor(Math.max(0, f.size - n) * k)).map((at) => f.slice(at, at + n));
+  const hash = await crypto.subtle.digest('SHA-1', await new Blob(parts).arrayBuffer());
+  return String.fromCharCode(...new Uint8Array(hash));
+}
+
 // Añade archivos a la biblioteca. onFile(archivo, estado, id) cuenta qué ha pasado con cada uno:
 // 'new' añadida, 'known' ya estaba, 'video' es un vídeo, 'bad' no se puede leer (los que no caben no se avisan).
 // source: de dónde vienen («Música»). quiet: sin avisos si no hay nada nuevo. refs(archivo): para no copiar el audio.
+// inView(): si la pantalla ya enseña cómo va, el aviso flotante sobra.
 const importFiles = (list, opts) => { const files = [...list]; return inTurn(() => addFiles(files, opts)); };
 
-async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = fromFolder, source = '', refs = null, onFile = null } = {}) {
+async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = fromFolder, source = '', refs = null, onFile = null, inView = null } = {}) {
   let files = list.filter(isAudioFile);
   let videos = 0;
   if (skipVideos && files.length) {
@@ -739,14 +749,36 @@ async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = 
   }
   const added = [];
   const todo = [];
+  const again = []; // repetidas dentro de lo que se está añadiendo: se cuentan al final, cuando ya se sabe cuál es la canción
   const seen = new Set();
+  const sizes = new Map(); // tamaño → canciones de Onda ({ t }) y archivos nuevos ({ f, key }) que ocupan lo mismo, sin mirar (wait) o por su huella (by)
+  const note = (size, x) => { const g = sizes.get(size); if (g) g.wait.push(x); else sizes.set(size, { wait: [x], by: null }); };
+  const print = (x) => (x.print ??= (x.f ? fingerprint(x.f) : x.t.src === 'dir' ? Promise.resolve(null) : audioOf(x.t).then(fingerprint)).catch(() => null));
+  const twin = async (me) => {
+    const g = sizes.get(me.f.size);
+    const mine = g && (await print(me));
+    if (!mine) return null;
+    g.by ??= new Map();
+    for (const x of g.wait.splice(0)) { const p = await print(x); if (p && !g.by.has(p)) g.by.set(p, x); }
+    return g.by.get(mine) || null;
+  };
+  for (const t of S.tracks.values()) note(t.size, { t });
   const start = Date.now();
   let dup = 0;
   let failed = 0;
   for (const f of files) {
     const key = `${f.name}|${f.size}`;
-    if (S.keys.has(key) || seen.has(key)) { dup++; onFile?.(f, 'known', S.keys.get(key)); continue; }
+    if (S.keys.has(key)) { dup++; onFile?.(f, 'known', S.keys.get(key)); continue; }
+    if (seen.has(key)) { dup++; again.push([f, key]); continue; }
+    const me = { f, key };
+    const same = await twin(me);
+    if (same) {
+      dup++;
+      if (same.t) onFile?.(f, 'known', same.t.id); else again.push([f, same.key]);
+      continue;
+    }
     seen.add(key);
+    note(f.size, me);
     todo.push({ i: todo.length, file: f, key, at: start + todo.length, ref: refs?.(f) }); // at: conserva el orden aunque se procesen a la vez
   }
   const total = todo.length;
@@ -755,16 +787,21 @@ async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = 
     return [];
   }
   if (total > 3) stayAwake(true);
+  let told = false;
+  const say = (msg, o) => {
+    if (!inView?.()) { toast(msg, o); told = true; } else if (told) { toastEl.classList.remove('show'); told = false; }
+  };
   const where = source ? ` de «${source}»` : '';
   const progress = () => {
-    if (total === 1) toast(`Añadiendo una canción${where}…`, { ms: 60000 });
-    else toast(`Añadiendo canciones${where}: ${nf.format(added.length + failed)} de ${nf.format(total)}`, { ms: 60000, progress: (added.length + failed) / total });
+    if (total === 1) say(`Añadiendo una canción${where}…`, { ms: 60000 });
+    else say(`Añadiendo canciones${where}: ${nf.format(added.length + failed)} de ${nf.format(total)}`, { ms: 60000, progress: (added.length + failed) / total });
   };
   progress();
   const { full } = await addSongs(todo, {
     onSong(t, file) { added.push(t); onFile?.(file, 'new', t.id); progress(); liveRefresh(); },
     onFail(file) { failed++; onFile?.(file, 'bad'); progress(); },
   });
+  for (const [f, first] of again) { const id = S.keys.get(first); if (id || !full) onFile?.(f, id ? 'known' : 'bad', id); }
   stayAwake(false);
   clearTimeout(liveTimer);
   liveTimer = 0;
@@ -775,7 +812,7 @@ async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = 
   if (failed) msg += `. ${plural(failed, 'archivo no se ha podido leer', 'archivos no se han podido leer')}`;
   msg += videoNote;
   if (full) msg = 'No queda espacio para más canciones en este dispositivo';
-  toast(msg, { ms: 4200 });
+  say(msg, { ms: 4200 });
   if (added.length && S.settings.autoLyrics) queueLyrics(added.filter((t) => t.lyrics === 'none').map((t) => t.id));
   if (added.length && navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   return added;
@@ -1223,6 +1260,83 @@ async function importFromPicker(files, fromFolder) {
   const names = [];
   await importFiles(files, { fromFolder, onFile: (f, st) => { if (st === 'new' || st === 'known') names.push(relName(f)); } });
   if (names.length) offerCleanup(names);
+}
+
+// ═════════════════════════ Traer la música de Lark Player ═════════════════════════
+// En el iPhone una app no puede leer lo que guarda otra: Lark Player saca las canciones a la app Archivos (Compartir ›
+// Guardar en Archivos) y Onda las coge de allí. Cada subcarpeta puede convertirse en una lista.
+
+const CAN_BRING = IS_IOS || (IS_ANDROID && CAN_PICK_DIR); // un iPhone que no deje elegir carpetas puede elegir las canciones
+const ODD_MEDIA = /\.(wma|ape|mka|amr|caf|dsf|dff|mid|midi|mov|m4v|3gp|mkv|avi|wmv|flv)$/i;
+let bringing = false; // lo próximo que se elija es para esta pantalla
+let BR = null;        // lo que ha pasado con la última carpeta elegida
+
+const pathOf = (f) => (f.webkitRelativePath || f.name).split('/');
+
+async function bringSongs(files) {
+  const songs = files.filter(isAudioFile);
+  const root = files[0].webkitRelativePath ? pathOf(files[0])[0] : '';
+  const r = BR = {
+    root, state: 'busy', total: songs.length, done: 0, new: 0, known: 0, video: 0, bad: 0,
+    videos: [], broken: [], odd: files.filter((f) => !isAudioFile(f) && ODD_MEDIA.test(f.name)).length, lists: [], made: 0,
+  };
+  render();
+  const ids = new Map(); // archivo → canción
+  const onFile = (f, st, id) => {
+    r[st]++;
+    r.done++;
+    if (st === 'video') r.videos.push(f); else if (st === 'bad') r.broken.push(f.name);
+    if (id) ids.set(f, id);
+    const el = $('#bring-state');
+    if (el) el.textContent = bringStatus(r);
+  };
+  try {
+    if (songs.length) await importFiles(songs, { fromFolder: true, quiet: true, source: root, onFile, inView: () => topEntry().v === 'bring' && !playerOpen });
+    await bringLyrics(files, ids);
+  } catch (e) {
+    console.warn('Traer canciones:', e);
+    r.cut = true;
+  }
+  r.lists = listsIn(songs, ids);
+  r.state = 'done';
+  if (ids.size) { S.settings.brought = true; saveSettings(); }
+  render();
+}
+
+// Letras .lrc que estén junto a la canción y se llamen igual.
+async function bringLyrics(files, ids) {
+  const bare = (f) => pathOf(f).join('/').replace(/\.\w+$/, '').toLowerCase();
+  const at = new Map([...ids].map(([f, id]) => [bare(f), id]));
+  for (const f of files) {
+    const id = /\.lrc$/i.test(f.name) && at.get(bare(f));
+    if (!id || S.tracks.get(id)?.lyrics === 'found') continue;
+    const text = await f.text().catch(() => '');
+    const parsed = parseLRC(text);
+    if (parsed) await setLyricsRec(id, { lrc: parsed.synced ? text : null, plain: parsed.synced ? null : parsed.plain, source: 'embedded', offset: 0 });
+  }
+}
+
+// Carpetas que pueden ser listas: [[nombre, canciones]…]. Las de dentro o, si no hay, la elegida cuando tiene nombre propio.
+function listsIn(songs, ids) {
+  const lists = new Map();
+  for (const f of songs) {
+    const path = pathOf(f);
+    const id = ids.get(f);
+    if (path.length < 3 || !id) continue;
+    if (!lists.has(path[1])) lists.set(path[1], []);
+    const l = lists.get(path[1]);
+    if (!l.includes(id)) l.push(id);
+  }
+  const all = [...new Set(ids.values())];
+  const root = pathOf(songs[0] || { name: '' });
+  if (!lists.size && all.length && root.length > 1 && !/^(onda|lark ?player|descargas|downloads?|m[uú]sica|music)$/i.test(root[0])) return [[root[0], all]];
+  return [...lists].filter(([, l]) => lists.size > 1 || l.length < all.length).sort((a, b) => collator.compare(a[0], b[0]));
+}
+
+function bringStatus(r) {
+  if (r.state === 'busy') return `Añadiendo ${nf.format(r.done)} de ${nf.format(r.total)}`;
+  if (r.new) return plural(r.new, 'canción nueva en Onda', 'canciones nuevas en Onda');
+  return r.known && r.done === r.total ? 'Ya las tenías todas en Onda' : r.total ? 'No se ha podido añadir ninguna' : 'Ahí no hay canciones';
 }
 
 // ═════════════════════════ Importación automática ═════════════════════════
@@ -2317,6 +2431,7 @@ function emptyLibrary() {
     <h2>Añade tu música</h2>
     <p>Las canciones se guardan en esta app y suenan sin conexión, con su letra. ${hint} También pueden entrar solas desde una carpeta de Dropbox.</p>
     <button class="btn primary" data-act="add-music">${icon('plus')}Añadir música</button>
+    ${CAN_BRING ? '<button class="btn" data-act="bring">Traerla de Lark Player</button>' : ''}
   </div>`;
 }
 
@@ -2777,6 +2892,65 @@ function folderModesSheet() {
   </div>`);
 }
 
+VIEWS.bring = () => {
+  const r = BR;
+  const pick = (label, cls = 'primary') => `<button class="btn ${cls}" data-act="bring-pick">${icon('folder')}${label}</button>`;
+  const loose = (label, cls = '') => `<button class="btn ${cls}" data-act="bring-files">${label}</button>`;
+  let box;
+  if (!r) {
+    box = `<p>${IS_IOS ? `Toca el botón, entra en la carpeta <b>Onda</b>${CAN_PICK_DIR ? '' : ', selecciona todas las canciones'} y toca <b>Abrir</b>. Si hay muchas canciones, el iPhone tarda un poco en prepararlas.`
+      : 'Si la vinculas, además, lo que guardes ahí entrará solo cada vez que abras Onda.'}</p>
+      <div class="btn-row one">${CAN_LINK_FOLDER ? `<button class="btn primary" data-act="link-folder">${icon('folder')}Vincular la carpeta</button>` : ''}${CAN_PICK_DIR ? pick('Elegir la carpeta', CAN_LINK_FOLDER ? '' : 'primary') : loose('Elegir las canciones', 'primary')}${IS_IOS && CAN_PICK_DIR ? loose('Elegir canciones sueltas') : ''}</div>`;
+  } else if (r.state === 'busy') {
+    box = `<div class="folder-state busy"><i></i><span id="bring-state">${bringStatus(r)}</span></div><p>Deja Onda abierta hasta que termine.</p>`;
+  } else {
+    const left = r.total - r.done;
+    const facts = [
+      r.known && r.new ? plural(r.known, 'ya estaba', 'ya estaban') : '',
+      r.bad ? `${plural(r.bad, 'no se ha podido leer', 'no se han podido leer')} (${r.broken.slice(0, 3).map(esc).join(', ')}${r.bad > 3 ? '…' : ''})` : '',
+      r.odd ? plural(r.odd, 'es de un formato que Onda no puede leer', 'son de un formato que Onda no puede leer') : '',
+      r.videos.length ? plural(r.videos.length, 'vídeo sin añadir', 'vídeos sin añadir') : '',
+    ].filter(Boolean).join('. ');
+    const all = r.new + r.known > 0;
+    box = `<div class="folder-state ${all && !left ? 'ok' : 'bad'}"><i></i><span id="bring-state">${bringStatus(r)}</span></div>
+      ${facts ? `<p>${facts}.</p>` : ''}
+      ${left ? `<p>${r.cut ? `Se ha cortado y ${left === 1 ? 'falta una canción' : `faltan ${nf.format(left)} canciones`}.` : `${plural(left, 'canción no ha cabido', 'canciones no han cabido')}. Libera espacio y vuelve a intentarlo.`} Seguirá por donde iba.</p>` : ''}
+      ${r.lists.length && !left ? `<p>${r.lists.length === 1 ? 'También puedes convertir esta carpeta en una lista' : 'También puedes convertir estas carpetas en listas'}: ${r.lists.map(([n, l]) => `${esc(n)} (${l.length})`).join(', ')}.</p>` : ''}
+      ${r.made ? `<p>${plural(r.made, 'lista creada', 'listas creadas')} en tu Biblioteca.</p>` : ''}
+      ${all && !left && IS_IOS ? `<p>Comprueba que suenan. Después puedes borrar ${r.root ? `la carpeta «${esc(r.root)}»` : 'los archivos'} en la app Archivos: Onda ya tiene su copia.</p>` : ''}
+      <div class="btn-row one">
+        ${left ? (r.root ? pick('Elegir la carpeta otra vez') : loose('Elegir las canciones otra vez', 'primary')) : ''}
+        ${r.lists.length && !left ? `<button class="btn primary" data-act="bring-lists">${icon('list-plus')}${r.lists.length === 1 ? `Crear la lista «${esc(r.lists[0][0])}»` : `Crear ${r.lists.length} listas`}</button>` : ''}
+        ${r.videos.length && !left ? `<button class="btn" data-act="bring-videos">${r.videos.length === 1 ? 'Añadir también el vídeo' : `Añadir también los ${r.videos.length} vídeos`}</button>` : ''}
+        ${r.new ? '<button class="btn" data-act="open-list" data-key="added">Ver las canciones</button>' : ''}
+        ${left ? '' : CAN_PICK_DIR ? pick('Elegir otra carpeta', all ? '' : 'primary') : loose('Elegir más canciones', all ? '' : 'primary')}
+      </div>`;
+  }
+  const tip = (t, text) => `<div class="cell"><span class="grow">${t}<small>${text}</small></span></div>`;
+  const html = `<h1 class="large-title">Traer de Lark Player</h1>
+    ${IS_IOS && !IS_STANDALONE ? '<div class="banner"><span class="grow">Estás en el navegador. Abre Onda desde su icono en la pantalla de inicio: lo que añadas aquí no saldrá allí.</span></div>' : ''}
+    ${IS_IOS ? `<p class="lead">En el iPhone, una app no puede leer lo que guarda otra. Por eso Lark Player saca las canciones a la app Archivos y Onda las coge de ahí.</p>
+      <div class="section-head"><h2>Primero, en Lark Player</h2></div>
+      <ol class="steps wide">
+        <li>Mantén pulsada una canción y toca <b>Seleccionar</b>.</li>
+        <li>Márcalas todas y toca <b>Compartir</b>.</li>
+        <li>Elige <b>Guardar en Archivos</b>. En <b>En mi iPhone</b>, crea una carpeta que se llame <b>Onda</b> y toca <b>Guardar</b>.</li>
+      </ol>
+      <p class="note">Si en la app Archivos ya ves una carpeta de Lark Player, sáltate este paso y elígela abajo.</p>`
+    : `<p class="lead">Lark Player reproduce los archivos que ya están en el móvil, así que basta con elegir la carpeta donde los guardas.</p>
+      <div class="section-head"><h2>Primero, en Lark Player</h2></div>
+      <p class="lead">Abre <b>Carpetas</b> y mira en cuál están tus canciones.</p>`}
+    <div class="section-head"><h2>Después, en Onda</h2></div>
+    <div class="folder-box">${box}</div>
+    <div class="group-title">Conviene saber</div>
+    <div class="group">
+      ${tip('Si son muchas', `${IS_IOS ? 'Guárdalas por partes, siempre en la misma carpeta. ' : ''}Onda se salta las que ya tiene. Si se corta, elige la carpeta otra vez y sigue por donde iba.`)}
+      ${!CAN_PICK_DIR ? '' : tip('Tus listas', IS_IOS ? 'Al compartir solo viajan las canciones. Guarda cada lista en una carpeta con su nombre, dentro de Onda, y aquí podrás crearlas de nuevo.' : 'Si tienes las canciones de cada lista en una subcarpeta, aquí podrás crearlas con su nombre.')}
+      ${IS_IOS ? tip('Espacio', 'Mientras lo haces, cada canción ocupa tres veces: en Lark Player, en Archivos y en Onda. Al terminar, borra la carpeta de Archivos.') : ''}
+    </div>`;
+  return { title: 'Traer de Lark Player', html };
+};
+
 VIEWS.settings = () => {
   const st = S.settings;
   const tracks = allTracks();
@@ -2794,6 +2968,7 @@ VIEWS.settings = () => {
       <button class="cell action" data-act="pick-files">${icon('plus')}<span class="grow">Elegir canciones</span></button>
       ${CAN_PICK_DIR ? `<button class="cell action" data-act="pick-folder">${icon('folder')}<span class="grow">Elegir una carpeta entera<small>Solo se añaden las canciones nuevas.</small></span></button>` : ''}
       ${folderCell}
+      ${CAN_BRING ? `<button class="cell action" data-act="bring">${icon('note')}<span class="grow">Traer tu música de Lark Player<small>${IS_IOS ? 'Toda de una vez y sin ordenador.' : 'Toda de una vez.'}</small></span>${icon('back', 'chev')}</button>` : ''}
       ${CAN_LINK_FOLDER ? '' : `<label class="cell"><span class="grow">Borrar los originales al importar<small>Con un atajo del iPhone. Solo se borran los archivos que ya están en Onda.</small></span><select data-setting="cleanup">${[['off', 'No'], ['ask', 'Preguntar'], ['auto', 'Siempre']].map(([k, l]) => `<option value="${k}"${st.cleanup === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
            <button class="cell action" data-act="cleanup-help"><span class="grow">Crear el atajo para borrar</span></button>`}
     </div>
@@ -2846,7 +3021,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.1. Tus canciones se guardan solo en este dispositivo y no se suben a ningún sitio. Las letras vienen de LRCLIB (lrclib.net) o las genera la IA en el propio dispositivo.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.2. Tus canciones se guardan solo en este dispositivo y no se suben a ningún sitio. Las letras vienen de LRCLIB (lrclib.net) o las genera la IA en el propio dispositivo.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -3839,6 +4014,7 @@ function addMusicSheet() {
       ? sheetItem('folder', `Carpeta «${S.folder.name}»`, 'open-folder', {}, '', folderStatus())
       : sheetItem('folder', 'Vincular una carpeta', 'link-folder', {}, '', 'Se revisa sola cada vez que abres la app'));
   }
+  if (CAN_BRING && !S.settings.brought) items.push(sheetItem('note', 'Traer tu música de Lark Player', 'bring', {}, '', IS_IOS ? 'Toda de una vez y sin ordenador' : 'Toda de una vez'));
   if (!CAN_LINK_FOLDER && lastCleanup && S.settings.cleanup !== 'off') {
     items.push(sheetItem('trash', 'Borrar los originales de la última importación', 'cleanup-run', {}, '', plural(lastCleanup.length, 'archivo', 'archivos')));
   }
@@ -4417,8 +4593,34 @@ const ACTIONS = {
   'open-settings'() { go({ v: 'settings' }); },
   'add-music'() { addMusicSheet(); },
   // El selector de archivos tiene que abrirse dentro del mismo toque, antes de cerrar el menú.
-  'pick-files'() { $('#file-input').click(); if (sheet) closeSheet(); },
-  'pick-folder'() { $('#folder-input').click(); if (sheet) closeSheet(); },
+  'pick-files'() { bringing = false; $('#file-input').click(); if (sheet) closeSheet(); },
+  'pick-folder'() { bringing = false; $('#folder-input').click(); if (sheet) closeSheet(); },
+  async 'bring'() { if (sheet) await closeSheet(); if (BR?.state === 'done') BR = null; go({ v: 'bring' }); },
+  'bring-pick'() { bringing = true; $('#folder-input').click(); },
+  'bring-files'() { bringing = true; $('#file-input').click(); },
+  async 'bring-videos'() {
+    const r = BR;
+    const files = r.videos;
+    r.videos = [];
+    render();
+    await importFiles(files, { skipVideos: false, source: r.root, onFile: (f, st) => { if (st === 'new') r.new++; else if (st === 'known') r.known++; else { r.bad++; r.broken.push(f.name); } } });
+    render();
+  },
+  async 'bring-lists'() {
+    const r = BR;
+    const lists = r.lists;
+    r.lists = [];
+    r.made = lists.length;
+    for (const [name, ids] of lists) {
+      const p = [...S.playlists.values()].find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!p) { await createPlaylist(name, ids); continue; }
+      p.ids.push(...ids.filter((id) => !p.ids.includes(id)));
+      p.updatedAt = Date.now();
+      await DB.put('playlists', p);
+    }
+    staleAll();
+    render();
+  },
   'link-folder'() { const p = linkFolder(); if (sheet) closeSheet(); return p; },
   async 'open-folder'(el) { const path = el.dataset.path || ''; if (sheet) await closeSheet(); go({ v: 'folder', path }); },
   'sync-folder'() { return syncFolder({ manual: true }); },
@@ -4975,13 +5177,15 @@ function wireEvents() {
   $('#file-input').addEventListener('change', async (ev) => {
     const files = [...ev.target.files];
     ev.target.value = '';
-    if (files.length) await importFromPicker(files, false);
+    if (!files.length) return;
+    if (bringing) await bringSongs(files); else await importFromPicker(files, false);
   });
   $('#folder-input').addEventListener('change', async (ev) => {
     const files = [...ev.target.files];
     ev.target.value = '';
-    if (files.length) await importFromPicker(files, true);
-    else toast('Esa carpeta está vacía');
+    if (!files.length) toast('Esa carpeta está vacía');
+    else if (bringing) await bringSongs(files);
+    else await importFromPicker(files, true);
   });
   $('#backup-input').addEventListener('change', async (ev) => {
     const f = ev.target.files[0];
