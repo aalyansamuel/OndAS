@@ -9,7 +9,10 @@ const L = [
 ];
 const f = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const check = (rec, a, t) => (!rec ? (a === '-' ? 'ok-' : 'nada') : a === '-' ? 'MAL' : new RegExp(a).test(f(rec.ref?.artistName + ' ' + rec.ref?.trackName)) && new RegExp(t).test(f(rec.ref?.trackName)) ? (rec.lrc ? 'SINC' : rec.instrumental ? 'INST' : 'texto') : 'MAL');
+const real = window.fetch; let gate = Promise.resolve(); const seenAt = [];
+const paced = (u, o) => { if (!String(u).includes('lrclib')) return real(u, o); const p = gate.then(async () => { while (seenAt.length >= 8 && Date.now() - seenAt[seenAt.length - 8] < 8200) await new Promise((r) => setTimeout(r, 120)); seenAt.push(Date.now()); }); gate = p; return p.then(() => real(u, o)); };
 export default async function () {
+  window.fetch = paced;
   const only = new URLSearchParams(location.search).get('n'); const comp = !new URLSearchParams(location.search).has('solo');
   const tot = { v: {}, n: {} }; let i = 0; const out = []; let req = 0; const t0 = Date.now();
   const list = only ? only.split(',').map((k) => L[k - 1]) : L;
@@ -17,11 +20,11 @@ export default async function () {
     while (i < list.length) {
       const k = i++; const [title, artist, duration, a, t] = list[k]; const tr = { title, artist, duration };
       let o = null; if (comp) { try { o = check(await viejo.findLyrics(tr), a, t); } catch (e) { o = 'ERR'; } tot.v[o] = (tot.v[o] || 0) + 1; }
-      const steps = []; let r = null; let e2 = ''; try { r = await nuevo.findLyrics(tr, null, (s) => { steps.push(s[0]); req++; }); } catch (e) { e2 = 'ERR ' + e.message; }
+      const steps = []; let r = null; let e2 = ''; try { r = await nuevo.findLyrics(tr, { onStep: (s) => { steps.push(s[0]); req++; } }); } catch (e) { e2 = 'ERR ' + e.message; }
       const c = e2 || check(r, a, t); tot.n[c] = (tot.n[c] || 0) + 1;
       out[k] = `${k + 1}. ${o ? o + '→' : ''}${c} [${steps.join('')}] ${title.slice(0, 34)}${r ? ` = ${String(r.ref.trackName).slice(0, 26)}/${String(r.ref.artistName).slice(0, 20)}${duration ? ` ${(r.ref.duration - duration).toFixed(0)}s` : ''}${r.loose ? ' suelta' : ''}${r.guess ? ' ADIV' : ''}${r.source === 'ovh' ? ' OVH' : ''}` : ''}`;
     }
   };
-  await Promise.all([work(), work(), work()]);
+  await Promise.all([work(), work()]);
   say(out.join('\n')); say('VIEJO', tot.v, 'NUEVO', tot.n, `consultas ${req}, ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }

@@ -137,6 +137,8 @@ function byTitle(list, n, duration) {
 
 const LRCLIB = 'https://lrclib.net/api';
 const OVH = 'https://api.lyrics.ovh';
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const cancelled = () => Object.assign(new Error('Cancelado'), { name: 'AbortError', cancelled: true });
 
 async function ask(url, signal, ms = 15000) {
   const ctrl = new AbortController();
@@ -149,19 +151,57 @@ async function ask(url, signal, ms = 15000) {
     if (!res.ok) {
       const err = new Error(`${new URL(url).hostname} respondió ${res.status}`);
       err.status = res.status;
+      err.after = Number(res.headers.get('retry-after')) || 0;
       err.transient = res.status === 429 || res.status >= 500;
       throw err;
     }
     return await res.json();
   } catch (e) {
     if (e.name === 'AbortError' || e instanceof TypeError) e.transient = true;
+    if (signal?.aborted) throw cancelled();
     throw e;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
 }
-const lrclib = (path, params, signal) => ask(`${LRCLIB}/${path}?${new URLSearchParams(params)}`, signal);
+
+// LRCLIB admite unas diez consultas seguidas y después una por segundo. Si se va más deprisa, rechaza (429).
+// Cada consulta pide turno; lo que el usuario está mirando pasa delante de lo que se busca en segundo plano.
+const PACE = { max: 8, every: 1050 };
+let left = PACE.max;
+let last = 0;
+let paceTimer = 0;
+const line = [];
+function serve() {
+  clearTimeout(paceTimer);
+  paceTimer = 0;
+  const now = Date.now();
+  const add = Math.floor((now - last) / PACE.every);
+  if (add > 0) { left = Math.min(PACE.max, left + add); last = left === PACE.max ? now : last + add * PACE.every; }
+  while (line.length && left > 0) { left--; line.shift().go(); }
+  if (line.length) paceTimer = setTimeout(serve, Math.max(30, last + PACE.every - now));
+}
+const turn = (rank) => new Promise((go) => {
+  let i = line.length;
+  while (i > 0 && line[i - 1].rank < rank) i--;
+  line.splice(i, 0, { rank, go });
+  serve();
+});
+
+async function lrclib(path, params, { signal, rank = 1 } = {}) {
+  const url = `${LRCLIB}/${path}?${new URLSearchParams(params)}`;
+  for (let n = 0; ; n++) {
+    await turn(rank);
+    if (signal?.aborted) throw cancelled();
+    try { return await ask(url, signal); } catch (e) {
+      if (e.status !== 429 || n > 5) throw e;
+      left = 0;                                  // otra app o pestaña también está preguntando: se afloja
+      last = Date.now() + (e.after || 1) * 1000 * n;
+      await wait((e.after || 1) * 1000 + 150);
+    }
+  }
+}
 
 // Buscador de canciones que perdona erratas y palabras de más. Devuelve los nombres oficiales y la duración.
 async function catalog(q, signal) {
@@ -190,8 +230,8 @@ export function packResult(r, m = null, duration = 0, n = null) {
 }
 
 // Busca la letra de una canción. Devuelve el registro listo para guardar o null.
-// onStep: para medir cuántas consultas hacen falta.
-export async function findLyrics({ title, artist, fileName, duration }, signal, onStep) {
+// rank: 0 en segundo plano, 1 la canción que suena, 2 lo que se pide a mano. onStep: para medir cuántas consultas hacen falta.
+export async function findLyrics({ title, artist, fileName, duration }, { signal, rank = 1, onStep } = {}) {
   const n = readName({ title, artist, fileName });
   if (!n.known || !n.main.length) return null;
   const dur = duration >= 1 && duration <= 7200 ? duration : 0;
@@ -205,8 +245,8 @@ export async function findLyrics({ title, artist, fileName, duration }, signal, 
     return sure(best);
   };
   const done = (m) => packResult(m.r, m, dur, n);
-  const get = (p, withTime = true) => { onStep?.('get'); return lrclib('get', { track_name: p.title, artist_name: p.artist, ...(withTime && dur ? { duration: Math.round(dur) } : {}) }, signal); };
-  const search = (q) => { onStep?.('search'); return lrclib('search', { q }, signal); };
+  const get = (p, withTime = true) => { onStep?.('get'); return lrclib('get', { track_name: p.title, artist_name: p.artist, ...(withTime && dur ? { duration: Math.round(dur) } : {}) }, { signal, rank }); };
+  const search = (q) => { onStep?.('search'); return lrclib('search', { q }, { signal, rank }); };
 
   // 1. La ficha exacta: rápido y gasta pocos datos.
   for (const p of n.pairs.filter((x) => x.artist).slice(0, 3)) {
@@ -264,7 +304,7 @@ export async function findLyrics({ title, artist, fileName, duration }, signal, 
 // Búsqueda manual (el usuario elige el resultado).
 export async function searchLyrics(q, signal) {
   const n = readName({ title: q });
-  const ask1 = async (x) => (await lrclib('search', { q: x }, signal) || []).filter(hasLyrics);
+  const ask1 = async (x) => (await lrclib('search', { q: x }, { signal, rank: 2 }) || []).filter(hasLyrics);
   let list = await ask1(q);
   const clean = n.main.join(' ');
   if (!list.length && clean && clean !== flat(q)) list = await ask1(clean);
