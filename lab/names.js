@@ -72,6 +72,10 @@ export function cleanArtist(s) {
   return NOBODY.test(flat(a)) ? '' : a;
 }
 
+// ¿Parece un canal que sube música y no un artista? («1sickgts», «Letras de canciones», «Música 2017»)
+const CHANNEL = /\b(lyrics?|letras?|musica?|musik|radio|tv|canal|channel|hits?|mix|records?|videos?|officials?|nation|sounds?|audios?|songs?|cancion(es)?|clips?|karaoke|exitos|temazos|playlist|top|viejitas?|clasic[oa]s|classics|vault|beats|hd|hq)\b/;
+export const channelLike = (a) => { const t = String(a || '').trim(); const n = flat(t); return !n || CHANNEL.test(n) || /^[a-z0-9._-]+$/.test(t) || (/[a-z]\d|\d[a-z]/i.test(n) && !n.includes(' ')) || /\b(19|20)\d\d\b/.test(n); };
+
 // Todo lo que se puede saber por el nombre:
 //   pairs: parejas { title, artist } por probar, de más a menos probable
 //   main / bag: palabras del título / todas las que pueden explicar un resultado
@@ -113,8 +117,11 @@ export function readName({ title = '', artist = '', fileName = '' } = {}) {
     if (who) add(t, who);
     if (asides.length && who) add(`${t} (${asides[0]})`, who);
     if (by) add(by[1], by[2]);
+    for (const x of asides) if (/[&,]|\s(y|x|and)\s/i.test(x)) add(t, x);   // «Danza Kuduro (Lucenzo & Don Omar)»
     if (!who) add(t, '');
   }
+  // El artista, si se sabe cuál de las partes es: la que coincide con la etiqueta o el canal.
+  const mineAt = who && parts.length > 1 ? parts.findIndex((p) => people(p).some((x) => same(x, who))) : -1;
   const main = words(parts.join(' '));
   const known = !/^(track|pista|audio|cancion|song|grabacion|recording|aud|ptt|whatsapp|voice|sin titulo|untitled)?[\s\d]*(wa\d+)?$/.test(main.join(' ')) || (who && /^\d+$/.test(main.join('')));
   const extra = [...segs.slice(1), ...feats, ...asides].flatMap(words);
@@ -126,6 +133,8 @@ export function readName({ title = '', artist = '', fileName = '' } = {}) {
     versions,
     known,   // false: el nombre no dice qué canción es («Track 05»)
     whoWords: words(who),
+    channel: channelLike(artist),
+    artistSet: mineAt >= 0 ? new Set([...words(parts[mineAt]), ...feats.flatMap(words), ...words(who)]) : null,
     bag: new Set([...main, ...extra, ...words(who), ...words(artist)]),
   };
 }

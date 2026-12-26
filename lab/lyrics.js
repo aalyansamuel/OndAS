@@ -88,7 +88,10 @@ export function judge(r, n, duration = 0) {
   if (!title.length) return null;
   const t = covered(title, n.bag);
   if (t < (title.length > 3 ? 0.75 : 0.99)) return null;
-  const artist = Math.max(0, ...people(r.artistName).map((p) => covered(words(bare(p)), n.bag)));
+  const names = people(r.artistName).map((p) => words(bare(p))).filter((p) => p.length);
+  let artist = Math.max(0, ...names.map((p) => covered(p, n.bag)));
+  // «Despacito», de «Despacito»: repetir el título no es acertar el artista.
+  if (artist && names.length && names[0].every((w) => title.includes(w)) && !(n.whoWords.length && covered(names[0], new Set(n.whoWords)) === 1)) artist = 0;
   const found = new Set([...words(name), ...words(r.artistName)]);
   const key = n.main.filter((w) => !FILLER.test(w));
   const left = key.length ? 1 - covered(key, found) : 0;   // palabras nuestras que el resultado no explica
@@ -102,6 +105,7 @@ export function judge(r, n, duration = 0) {
   const ours = n.versions.join(' ');
   if (!theirs !== !ours) s -= 0.05;
   if (/remix|rmx/.test(ours) !== /remix|rmx/.test(theirs)) s -= 0.05;
+  if (n.artistSet && names.length && Math.max(...names.map((p) => covered(p, n.artistSet))) < 0.5) s -= 0.3; // ficha con el título y el artista cambiados
   if (/karaoke|instrumental|cover/.test(theirs) && !/karaoke|instrumental|cover/.test(ours)) s -= 0.12;
   return { r, s, t, artist, left, gap, d };
 }
@@ -122,7 +126,7 @@ export function chooseBest(list, n, duration) {
 // Sin un artista fiable (canales de letras, «Música 2017»): solo vale si el título es el mismo, dura lo mismo
 // y casi todos los que cumplen eso son del mismo artista.
 function byTitle(list, n, duration) {
-  if (!duration || n.parts.length > 1) return null;
+  if (!duration || n.parts.length > 1 || !n.channel) return null;
   const ok = (list || []).filter((r) => r.syncedLyrics || r.plainLyrics).map((r) => judge(r, n, duration)).filter((m) => m && m.left === 0 && m.d != null && m.d <= 2.5);
   const by = new Map();
   for (const m of ok) { const k = words(people(m.r.artistName)[1] || m.r.artistName).join(' '); by.set(k, [...(by.get(k) || []), m]); }
@@ -275,7 +279,7 @@ export async function findLyrics({ title, artist, fileName, duration }, { signal
   for (const q of new Set(asked)) {
     onStep?.('catalog');
     const list = await catalog(q, signal);
-    const good = list.map((r) => judge({ ...r, plainLyrics: 1 }, n, dur)).filter((m) => m && m.left <= 0.34 && (m.artist >= 0.6 || (m.left === 0 && m.d != null && m.d <= 3 && n.parts.length < 2)));
+    const good = list.map((r) => judge({ ...r, plainLyrics: 1 }, n, dur)).filter((m) => m && m.left <= 0.34 && (m.artist >= 0.6 || (n.channel && m.left === 0 && m.d != null && m.d <= 3 && n.parts.length < 2)));
     const names = new Map();
     for (const m of good) { const k = `${flat(bare(m.r.trackName))}|${flat(m.r.artistName)}`; if (!names.has(k)) names.set(k, m); }
     for (const m of [...names.values()].slice(0, 2)) {
@@ -319,12 +323,13 @@ export async function searchLyrics(q, signal) {
 
 // ───────────────────────── Limpieza de transcripciones de IA ─────────────────────────
 
+// Frases que Whisper aprendió de los subtítulos de YouTube y suelta cuando no oye a nadie.
 const HALLUCINATIONS = [
   /amara\.org/i,
-  /subt[ií]tulos? (realizados|por|hechos|creados)/i,
-  /^(gracias por ver|thanks for watching|thank you for watching)/i,
-  /suscr[ií]bete|subscribe/i,
-  /^(m[uú]sica|music|instrumental|aplausos|applause|risas|laughter|silencio|silence|outro|intro)$/i,
+  /subt[ií]tulos? (realizados|por|hechos|creados|de)|sous-titr|untertitel|legendas? (por|pela)|sottotitoli/i,
+  /^[¡!]*\s*(gracias por ver|muchas gracias por ver|gracias por su atenci[oó]n|hasta la pr[oó]xima|nos vemos en el pr[oó]ximo|thanks for watching|thank you for watching|see you (next time|in the next))/i,
+  /suscr[ií]b(ete|anse|irte)|subscribe|dale (a )?like|like and share/i,
+  /^[\s¡!.]*(m[uú]sica|music|instrumental|aplausos|applause|risas|laughter|silencio|silence|outro|intro|fin|the end)[\s!.]*$/i,
   /^[[(*].*[\])*]$/,
   /\bwww\.|\.com\b/i,
 ];
@@ -351,6 +356,7 @@ export function segmentsToLines(segments) {
     if (HALLUCINATIONS.some((re) => re.test(text))) continue;
     const start = Number(seg.start) || 0;
     const end = Number.isFinite(seg.end) && seg.end > start ? seg.end : start + 3;
+    text = text.replace(/^[-–—]\s*/, '');
     const parts = splitLong(text);
     const total = parts.reduce((n, p) => n + p.length, 0) || 1;
     let t = start;
@@ -408,9 +414,11 @@ function resample(x, from, to) {
 // ───────────────────────── Transcriptor (usa un worker) ─────────────────────────
 
 export const AI_MODELS = {
-  tiny: { id: 'onnx-community/whisper-tiny', label: 'Rápido', size: '≈ 41 MB' },
-  base: { id: 'onnx-community/whisper-base', label: 'Más preciso', size: '≈ 77 MB' },
+  base: { id: 'onnx-community/whisper-base', label: 'Rápida', size: '≈ 77 MB' },
+  small: { id: 'onnx-community/whisper-small', label: 'Precisa', size: '≈ 250 MB' },
+  cloud: { label: 'Máxima, por internet', size: '' },
 };
+export const aiModel = (k) => (AI_MODELS[k] ? k : 'small'); // «tiny» ya no está: cantando fallaba casi todas las palabras
 
 export class Transcriber {
   constructor() {
@@ -445,7 +453,7 @@ export class Transcriber {
     const job = this.jobs.get(msg.id);
     if (!job) return;
     if (msg.type === 'progress') job.onProgress?.(msg);
-    else if (msg.type === 'result') { this.jobs.delete(msg.id); job.resolve(msg.segments); this._scheduleIdle(); }
+    else if (msg.type === 'result') { this.jobs.delete(msg.id); job.resolve(msg); this._scheduleIdle(); }
     else if (msg.type === 'error') { this.jobs.delete(msg.id); job.reject(new Error(msg.message)); this._scheduleIdle(); }
   }
 
@@ -460,7 +468,8 @@ export class Transcriber {
     if (!this.jobs.size && this.worker) { this.worker.terminate(); this.worker = null; }
   }
 
-  async transcribe(blob, { model = 'tiny', language = 'auto', onProgress } = {}) {
+  // Devuelve { lines: [{ t, text }], lang, sure }: sure es la confianza media de la IA (0 perfecta, -1 mala).
+  async transcribe(blob, { model = 'small', language = 'auto', onProgress } = {}) {
     onProgress?.({ phase: 'decode' });
     const { turn } = this;
     clearTimeout(this.idleTimer); // entre una canción y la siguiente, el modelo se queda cargado
@@ -469,15 +478,15 @@ export class Transcriber {
     if (turn !== this.turn) throw Object.assign(new Error('Cancelado'), { cancelled: true });
     const id = ++this.seq;
     const worker = this._worker();
-    const segments = await new Promise((resolve, reject) => {
+    const r = await new Promise((resolve, reject) => {
       this.jobs.set(id, { resolve, reject, onProgress });
       worker.postMessage({
         type: 'transcribe', id, audio,
-        model: (AI_MODELS[model] || AI_MODELS.tiny).id,
+        model: AI_MODELS[model].id || AI_MODELS.small.id,
         language: language === 'auto' ? null : language,
       }, [audio.buffer]);
     });
-    return segmentsToLines(segments);
+    return { lines: segmentsToLines(r.segments), lang: r.lang, sure: r.sure };
   }
 
   cancel() {
