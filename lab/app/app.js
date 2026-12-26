@@ -1,0 +1,5921 @@
+// Onda — reproductor de música personal (PWA). Todo se guarda en este dispositivo.
+import * as DB from './db.js';
+import {
+  parseLRC, toLRC, findLyrics, searchLyrics, packResult, flat, plainOf, lyricTexts, snippet, timeLines, Transcriber, AI_MODELS, aiModel, SEARCH_V,
+} from './lyrics.js';
+import { readName, betterName } from './names.js';
+import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
+import {
+  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, pressFeedback,
+} from './motion.js';
+
+// Lo que no hace falta para arrancar se carga cuando se usa.
+const loadDropbox = () => import('./dropbox.js');
+const loadTags = () => import('./tags.js');
+const loadMedia = () => import('./media.js');
+const loadFolder = () => import('./folder.js');
+
+// ═════════════════════════ Utilidades ═════════════════════════
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => { s = String(s ?? ''); return /[&<>"']/.test(s) ? s.replace(/[&<>"']/g, (c) => ESC[c]) : s; };
+const icon = (id, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} aria-hidden="true"><use href="#i-${id}"/></svg>`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const collator = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
+const nf = new Intl.NumberFormat('es-ES');
+const nf1 = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1 });
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
+// Recuerda el resultado de funciones de texto que se repiten miles de veces.
+const cached = (fn, max = 12000) => {
+  const m = new Map();
+  return (k) => {
+    let v = m.get(k);
+    if (v === undefined) { if (m.size > max) m.clear(); v = fn(k); m.set(k, v); }
+    return v;
+  };
+};
+const plainFold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const fold = cached(plainFold);
+const flatC = cached(flat);
+const plural = (n, one, many) => `${nf.format(n)} ${n === 1 ? one : many}`;
+const hue = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const shuffled = (a) => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+
+function fmtTime(s) {
+  if (!Number.isFinite(s) || s < 0) s = 0;
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+function fmtTotal(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+function fmtBytes(n) {
+  if (n >= 1e9) return `${nf1.format(n / 1e9)} GB`;
+  if (n >= 1e6) return `${nf1.format(n / 1e6)} MB`;
+  return `${nf.format(Math.round(n / 1e3))} kB`;
+}
+function greeting() {
+  const h = new Date().getHours();
+  return h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+}
+const splitArtists = cached((s) => String(s || '')
+  .split(/\s*(?:,|;|\/|\s&\s|\sx\s|\s(?:feat|ft|featuring)\.?\s)\s*/i)
+  .map((x) => x.trim())
+  .filter(Boolean));
+const primaryArtist = (s) => splitArtists(s)[0] || '';
+
+const UA = navigator.userAgent;
+const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_ANDROID = /Android/i.test(UA);
+const IS_STANDALONE = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const CAN_LINK_FOLDER = 'showDirectoryPicker' in window;
+const CAN_PICK_DIR = 'webkitdirectory' in document.createElement('input');
+const SILENCE = 'data:audio/wav;base64,UklGRqQCAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YYACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+// ═════════════════════════ Estado ═════════════════════════
+
+const S = {
+  tracks: new Map(),
+  keys: new Map(),        // «nombre|tamaño» del archivo → id de la canción
+  videoKeys: new Set(),   // .mp4/.webm de carpetas que resultaron ser vídeos
+  playlists: new Map(),
+  albums: new Map(),
+  artists: new Map(),
+  genres: new Map(),
+  recent: [],
+  folder: null,           // carpeta vinculada
+  ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
+  settings: {
+    autoLyrics: true,
+    autoAI: false,
+    aiModel: 'small',
+    aiLang: 'auto',
+    theme: 'auto',
+    songSort: 'added',
+    iosTipDismissed: false,
+    lite: null,                           // reducir efectos (null: según el dispositivo)
+    cleanup: 'off',                       // iPhone: borrar originales con un atajo (off | ask | auto)
+    cleanupName: 'Borrar originales Onda',
+    folderMode: 'copy',                   // carpeta vinculada: 'copy' (en los dos sitios), 'dir' (solo en la carpeta) o 'move' (solo en Onda)
+    folderAuto: true,                     // revisarla sola al abrir la app
+  },
+};
+const artColors = new Map();   // id de carátula → color dominante
+const lyricsMem = new Map();   // id → registro de letra (o null)
+const jobs = new Map();        // id → tarea de letra en curso
+let groqKey = '';              // clave de la IA por internet (se guarda aparte: nunca sale en la copia de seguridad)
+
+const pendingSaves = new Set();
+let saveTimer = 0;
+function saveSoon(t) {
+  pendingSaves.add(t);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSaves, 1200);
+}
+function flushSaves() {
+  const list = [...pendingSaves];
+  pendingSaves.clear();
+  if (list.length) DB.batch(['tracks'], (s) => list.forEach((t) => s('tracks').put(t))).catch(() => {});
+}
+const saveSettings = () => DB.put('kv', S.settings, 'settings').catch(() => {});
+
+const artistKeyOf = (name) => flatC(name) || fold(name);
+const albumKeyOf = (t) => (t.album ? `${flatC(t.albumArtist || primaryArtist(t.artist))}|${flatC(t.album) || fold(t.album)}` : null);
+
+// Añade una canción a los índices de álbumes, artistas y géneros.
+function indexTrack(t) {
+  if (t.album) {
+    const key = albumKeyOf(t);
+    let a = S.albums.get(key);
+    if (!a) { a = { key, name: t.album, artist: t.albumArtist || primaryArtist(t.artist), ids: [], artId: null, year: null, added: 0 }; S.albums.set(key, a); }
+    a.ids.push(t.id);
+    a.sorted = false;
+    if (!a.artId && t.artId) a.artId = t.artId;
+    if (!a.year && t.year) a.year = t.year;
+    a.added = Math.max(a.added, t.addedAt);
+  }
+  for (const name of splitArtists(t.artist)) {
+    const key = artistKeyOf(name);
+    let ar = S.artists.get(key);
+    if (!ar) { ar = { key, name, ids: [], artId: null, plays: 0 }; S.artists.set(key, ar); }
+    ar.ids.push(t.id);
+    ar.plays += t.playCount || 0;
+    if (!ar.artId && t.artId) ar.artId = t.artId;
+  }
+  if (t.genre) {
+    const g = t.genre.trim();
+    const key = fold(g);
+    let ge = S.genres.get(key);
+    if (!ge) { ge = { key, name: g, ids: [] }; S.genres.set(key, ge); }
+    ge.ids.push(t.id);
+  }
+}
+
+function rebuild() {
+  S.ver++;
+  S.albums.clear();
+  S.artists.clear();
+  S.genres.clear();
+  for (const t of S.tracks.values()) indexTrack(t);
+  // index.html lo mira al abrir, antes de que cargue nada, para dibujar la pantalla que toca.
+  try { localStorage.setItem('onda-n', S.tracks.size); } catch { /* sin localStorage */ }
+}
+
+function albumIds(a) {
+  if (!a.sorted) {
+    a.ids.sort((x, y) => {
+      const A = S.tracks.get(x);
+      const B = S.tracks.get(y);
+      return (A.discNo || 1) - (B.discNo || 1) || (A.trackNo || 999) - (B.trackNo || 999) || collator.compare(A.title, B.title);
+    });
+    a.sorted = true;
+  }
+  return a.ids;
+}
+
+// Guarda un resultado mientras la biblioteca no cambie.
+const memo = (fn) => {
+  const m = new Map();
+  let ver = -1;
+  return (k = '') => {
+    if (ver !== S.ver) { m.clear(); ver = S.ver; }
+    if (!m.has(k)) m.set(k, fn(k));
+    return m.get(k);
+  };
+};
+
+const allTracks = () => [...S.tracks.values()];
+const byAdded = (a, b) => b.addedAt - a.addedAt;
+const COMPARE = {
+  added: byAdded,
+  title: (a, b) => collator.compare(a.title, b.title),
+  artist: (a, b) => collator.compare(a.artist || '~', b.artist || '~') || collator.compare(a.album || '', b.album || '') || (a.trackNo || 0) - (b.trackNo || 0),
+  album: (a, b) => collator.compare(a.album || '~', b.album || '~') || (a.trackNo || 0) - (b.trackNo || 0),
+  plays: (a, b) => (b.playCount || 0) - (a.playCount || 0) || byAdded(a, b),
+};
+const sortedBy = memo((sort) => allTracks().sort(COMPARE[sort] || byAdded));
+const sortedSongs = (sort = S.settings.songSort) => sortedBy(sort);
+const sortedAlbums = memo(() => [...S.albums.values()].sort((a, b) => collator.compare(a.name, b.name)));
+const sortedArtists = memo(() => [...S.artists.values()].sort((a, b) => collator.compare(a.name, b.name)));
+const SORTS = { added: 'Añadidas recientemente', title: 'Título', artist: 'Artista', album: 'Álbum', plays: 'Más escuchadas' };
+
+// ═════════════════════════ Trabajo en segundo plano ═════════════════════════
+// Importar canciones, leer todas las letras o encoger portadas se hace en otro hilo para que la app no se pare.
+// Cada hilo se crea cuando hace falta y se cierra al rato de no usarse: parado ocupa decenas de megas.
+
+let noThreads = false; // el navegador no los admite: se trabaja en la propia página
+class Background {
+  constructor(i) {
+    this.i = i;
+    this.seq = 0;
+    this.jobs = new Map();
+    this.timer = 0;
+    this.dead = noThreads;
+    this.ready = new Promise((res) => { this.isReady = res; });
+    if (this.dead) { this.isReady({ draw: false }); return; }
+    try {
+      this.w = new Worker(new URL('./bg-worker.js', import.meta.url), { type: 'module' });
+      this.w.onmessage = ({ data }) => this.receive(data);
+      this.w.onerror = (e) => { e.preventDefault?.(); this.fail(); };
+      setTimeout(() => { if (!this.started) this.fail(); }, 15000);
+    } catch { this.fail(); }
+  }
+
+  fail() {
+    if (this.dead) return;
+    if (!this.started) noThreads = true;
+    this.close();
+  }
+
+  // Lo que estuviera a medias falla y quien lo pidió lo hace de otra manera. El siguiente trabajo abre un hilo nuevo.
+  close() {
+    if (this.dead) return;
+    this.dead = true;
+    clearTimeout(this.timer);
+    this.isReady({ draw: false });
+    this.w?.terminate();
+    for (const j of this.jobs.values()) j.reject(new Error('bg'));
+    this.jobs.clear();
+    if (threads[this.i] === this) threads[this.i] = null;
+  }
+
+  rest(ms = 12000) {
+    clearTimeout(this.timer);
+    if (!this.jobs.size) this.timer = setTimeout(() => this.close(), ms);
+  }
+
+  receive(m) {
+    if (m.ready) { this.started = true; this.isReady({ draw: m.draw }); return; }
+    const j = this.jobs.get(m.id);
+    if (!j) return;
+    if (m.part) { j.onPart?.(m.part); return; }
+    this.jobs.delete(m.id);
+    this.rest();
+    if (m.error) j.reject(new Error(m.error)); else j.resolve(m.result);
+  }
+
+  call(type, data = {}, onPart = null) {
+    if (this.dead) return Promise.reject(new Error('bg'));
+    clearTimeout(this.timer);
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.jobs.set(id, { resolve, reject, onPart });
+      this.w.postMessage({ ...data, id, type });
+    });
+  }
+}
+const threads = [];
+const background = (i = 0) => { if (!threads[i] || threads[i].dead) threads[i] = new Background(i); return threads[i]; };
+
+// ─── Buscar dentro de las letras ───
+// Al entrar en Buscar, el otro hilo lee las letras, manda solo el texto (sin acentos, signos ni tiempos) y se cierra.
+
+let lyText = null;   // id → texto
+let lyLoad = null;   // lectura en marcha
+let lyLate = null;   // letras que cambian mientras se leen
+
+function lyricIndex() {
+  if (lyLoad) return lyLoad;
+  const map = new Map();
+  const late = lyLate = new Map();
+  const add = (part) => { for (const [id, text] of part) map.set(id, text); };
+  const w = background();
+  lyLoad = w.call('ly-texts', {}, add)
+    .then(() => w.rest(800))
+    .catch(() => lyricTexts(DB, add))
+    .then(() => {
+      for (const [id, text] of late) if (text) map.set(id, text); else map.delete(id);
+      if (lyLate === late) { lyText = map; lyLate = null; }
+      return map;
+    });
+  lyLoad.catch(() => freeLyricIndex());
+  return lyLoad;
+}
+function freeLyricIndex() { lyText = lyLoad = lyLate = null; }
+
+// Una letra ha cambiado: que se encuentre al buscar.
+function tellLyrics(id, rec) {
+  const text = (lyText || lyLate) && flat(plainOf(rec));
+  if (lyLate) lyLate.set(id, text); else if (text) lyText.set(id, text); else lyText?.delete(id);
+}
+
+// Canciones cuya letra contiene q (ya pasado por flat), con el trozo donde sale.
+async function findInLyrics(q, max = 25) {
+  const ids = [];
+  for (const [id, text] of await lyricIndex()) if (text.includes(q) && S.tracks.has(id) && ids.push(id) >= max) break;
+  const recs = ids.length ? await DB.getMany('lyrics', ids) : [];
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    out.push([ids[i], snippet(plainOf(recs[i]), q)]);
+    if (i % 6 === 5) await new Promise((r) => setTimeout(r, 0)); // que se pueda seguir escribiendo
+  }
+  return out;
+}
+
+// ═════════════════════════ Carátulas y color ═════════════════════════
+
+// Las miniaturas (unos 5 kB) se tienen a mano. Las portadas medianas y grandes se leen al usarlas y se sueltan cuando hace
+// rato que no se ven: lo que ya está en pantalla no lo nota.
+
+const THUMB = 't:';          // clave de cada miniatura en el almacén de carátulas
+const BIG_MAX = 80;          // portadas medianas o grandes que se conservan
+const URL_MAX = 400;         // miniaturas con dirección propia
+const bigArts = new Set();   // en orden de uso
+const thumbUrls = new Set();
+
+class Art {
+  constructor(id) { this.id = id; this.data = {}; this.urls = {}; }
+
+  has(size) { return !!this.data[size]; }
+
+  blob(size) { const d = this.data[size]; return d instanceof Blob ? d : new Blob([d], { type: 'image/jpeg' }); }
+
+  url(size) {
+    if (size === 'thumb') { thumbUrls.delete(this); thumbUrls.add(this); } else { bigArts.delete(this); bigArts.add(this); }
+    if (!this.urls[size]) this.urls[size] = URL.createObjectURL(this.blob(size));
+    if (thumbUrls.size > URL_MAX * 1.5) trimSoon();
+    return this.urls[size];
+  }
+
+  drop(size) { if (this.urls[size]) { URL.revokeObjectURL(this.urls[size]); delete this.urls[size]; } }
+
+  slim() { for (const k of ['mid', 'full']) { this.drop(k); delete this.data[k]; } bigArts.delete(this); }
+
+  free() { this.slim(); this.drop('thumb'); thumbUrls.delete(this); }
+}
+
+const artCache = new Map();  // id → Art
+const artOf = (id) => { let a = artCache.get(id); if (!a) { a = new Art(id); artCache.set(id, a); } return a; };
+const artWait = new Map();
+const artQueue = { thumb: null, big: null };
+
+// Se queda con lo más reciente. La portada de la canción que suena no se suelta nunca.
+function trimArts(big = BIG_MAX, urls = URL_MAX) {
+  const now = curTrack()?.artId;
+  for (const a of bigArts) { if (bigArts.size <= big) break; if (a.id !== now) a.slim(); }
+  for (const a of thumbUrls) { if (thumbUrls.size <= urls) break; a.drop('thumb'); thumbUrls.delete(a); }
+}
+
+let trimming = false;
+function trimSoon() { if (!trimming) { trimming = true; whenIdle(() => { trimming = false; trimArts(); }); } }
+
+// Pide una carátula en el tamaño que haga falta (thumb, mid o full). Las que se piden a la vez se leen juntas.
+function loadArt(id, size = 'thumb') {
+  const a = artCache.get(id);
+  if (a?.has(size)) return Promise.resolve(a);
+  const kind = size === 'thumb' ? 'thumb' : 'big';
+  const key = kind + id;
+  if (artWait.has(key)) return artWait.get(key);
+  if (!artQueue[kind]) { artQueue[kind] = []; queueMicrotask(kind === 'thumb' ? readThumbs : readBig); }
+  const p = new Promise((res) => artQueue[kind].push([id, (ok) => { artWait.delete(key); res(ok ? artCache.get(id) : null); }]));
+  artWait.set(key, p);
+  return p;
+}
+
+async function readThumbs() {
+  const batch = artQueue.thumb;
+  artQueue.thumb = null;
+  const ids = batch.map((b) => b[0]);
+  const found = await DB.getMany('art', ids.map((id) => THUMB + id)).catch(() => []);
+  // Canciones añadidas con versiones anteriores: la miniatura estaba dentro de la carátula. Se saca una vez y se guarda aparte.
+  const old = ids.filter((id, i) => !found[i]);
+  const fresh = new Map();
+  if (old.length) {
+    const recs = await DB.getMany('art', old).catch(() => []);
+    await Promise.all(old.map(async (id, i) => {
+      const b = recs[i]?.thumb || recs[i]?.mid || recs[i]?.full;
+      if (b) fresh.set(id, new Uint8Array(await b.arrayBuffer()));
+    })).catch(() => {});
+    if (fresh.size) DB.batch(['art'], (s) => fresh.forEach((v, id) => s('art').put(v, THUMB + id))).catch(() => {});
+  }
+  batch.forEach(([id, res], i) => {
+    const d = found[i] || fresh.get(id);
+    if (d) artOf(id).data.thumb = d;
+    res(!!d);
+  });
+}
+
+async function readBig() {
+  const batch = artQueue.big;
+  artQueue.big = null;
+  const recs = await DB.getMany('art', batch.map((b) => b[0])).catch(() => []);
+  batch.forEach(([id, res], i) => {
+    const r = recs[i];
+    if (!r) { res(false); return; }
+    const a = artOf(id);
+    a.data.full = r.full || r.mid || r.thumb;
+    a.data.mid = r.mid || r.thumb || r.full;
+    if (!r.mid) wantMid(id);
+    bigArts.delete(a);
+    bigArts.add(a);
+    res(true);
+  });
+  trimArts();
+}
+
+const artSize = (cls) => (/\bbig\b/.test(cls) ? 'full' : /\bmid\b/.test(cls) ? 'mid' : 'thumb');
+
+// Si la carátula ya está cargada sale pintada desde el primer fotograma; si no, aparece con un fundido.
+function artHTML(item, cls = '', seed = '') {
+  if (item && item.artId) {
+    const a = artCache.get(item.artId);
+    const size = artSize(cls);
+    if (size === 'full') {
+      // Mientras llega la grande se ve la que haya.
+      const under = a?.has('mid') ? 'mid' : a?.has('thumb') ? 'thumb' : '';
+      const src = a?.has('full') ? ` src="${a.url('full')}"` : '';
+      return `<img class="art ${cls}${under ? ' ready' : ''}" data-art="${item.artId}"${src}${under ? ` style="background-image:url(${a.url(under)})"` : ''} alt="" decoding="async">`;
+    }
+    if (!a?.has(size)) return `<img class="art ${cls}" data-art="${item.artId}" alt="" decoding="async">`;
+    return `<img class="art ${cls} ready" data-art="${item.artId}" src="${a.url(size)}" alt="" decoding="${size === 'thumb' ? 'sync' : 'async'}">`;
+  }
+  return `<span class="art ph ${cls}" style="--h:${hue(seed || item?.album || item?.title || item?.name || '')}">${icon('note')}</span>`;
+}
+
+const near = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    near.unobserve(e.target);
+    if (e.target.tagName === 'IMG') { loadImg(e.target); continue; }
+    // En una estantería, primero las portadas que se ven; las demás, en cuanto haya un hueco.
+    const imgs = [...e.target.querySelectorAll('img[data-art]:not([src])')];
+    imgs.splice(0, 4).forEach(loadImg);
+    const rest = () => { imgs.splice(0, 3).forEach(loadImg); if (imgs.length) whenIdle(rest); };
+    if (imgs.length) whenIdle(rest);
+  }
+}, { rootMargin: '500px' });
+
+function loadImg(img) {
+  const id = img.dataset.art;
+  const size = artSize(img.className);
+  loadArt(id, size).then((a) => {
+    if (img.dataset.art !== id) return;
+    if (!a) {
+      const ph = document.createElement('span');
+      ph.className = `${img.className} ph`;
+      ph.innerHTML = icon('note');
+      img.replaceWith(ph);
+      return;
+    }
+    if (size === 'full' && !img.style.backgroundImage) img.style.backgroundImage = `url(${a.url('mid')})`;
+    img.onload = () => { img.onload = null; img.classList.add('ready'); };
+    img.src = a.url(size);
+  });
+}
+
+// Pone las carátulas que falten dentro de root. now: sin esperar a que se acerquen a la pantalla.
+function hydrate(root, now = false) {
+  for (const img of root.querySelectorAll('img[data-art]:not([src])')) {
+    if (now) { loadImg(img); continue; }
+    near.observe(img.closest('.shelf') || img);
+  }
+}
+const hydrateNow = (root) => hydrate(root, true);
+
+// Portadas medianas para canciones importadas con versiones anteriores: se crean con calma en segundo plano.
+const midQueue = new Set();
+let midTimer = 0;
+function wantMid(id) {
+  midQueue.add(id);
+  clearTimeout(midTimer);
+  midTimer = setTimeout(makeMids, 1800);
+}
+async function makeMids() {
+  if (importing || document.hidden) { midTimer = setTimeout(makeMids, 5000); return; }
+  const ids = [...midQueue].slice(0, 8);
+  if (!ids.length) return;
+  const { done = [] } = await background().call('art-mid', { ids }).catch(() => ({}));
+  for (const id of ids) midQueue.delete(id);
+  const recs = done.length ? await DB.getMany('art', done).catch(() => []) : [];
+  done.forEach((id, i) => {
+    const a = artCache.get(id);
+    if (!a?.has('mid') || !recs[i]?.mid) return;
+    a.drop('mid');
+    a.data.mid = recs[i].mid;
+    for (const img of $$(`img.mid[src][data-art="${id}"]`)) img.src = a.url('mid');
+  });
+  if (midQueue.size) midTimer = setTimeout(makeMids, 400);
+}
+
+// Deja a mano las miniaturas de la biblioteca para que las listas salgan completas al deslizar.
+const THUMBS_MAX = 6e6; // en bytes: más de mil carátulas
+async function warmArt() {
+  let room = THUMBS_MAX;
+  const PART = 100;
+  for (let after = THUMB, part; room > 0; after = part[part.length - 1][0]) {
+    if (document.hidden) return;
+    await new Promise((res) => whenIdle(res));
+    part = await DB.page('art', after, PART, `${THUMB}\uffff`);
+    for (const [k, bytes] of part) { artOf(k.slice(THUMB.length)).data.thumb ||= bytes; room -= bytes.length; }
+    if (part.length < PART) break;
+  }
+  // Las de versiones anteriores, que aún no están aparte.
+  const old = room > 0 ? [...new Set(allTracks().map((t) => t.artId).filter(Boolean))].filter((id) => !artCache.get(id)?.has('thumb')) : [];
+  for (let i = 0; i < old.length && !document.hidden; i += 20) {
+    await new Promise((res) => whenIdle(res));
+    await Promise.all(old.slice(i, i + 20).map((id) => loadArt(id)));
+  }
+}
+
+let colorsTimer = 0;
+function saveArtColors() {
+  clearTimeout(colorsTimer);
+  colorsTimer = setTimeout(() => DB.put('kv', Object.fromEntries(artColors), 'artColors').catch(() => {}), 900);
+}
+
+function hexToHsl(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = ((n >> 16) & 255) / 255; const g = ((n >> 8) & 255) / 255; const b = (n & 255) / 255;
+  const max = Math.max(r, g, b); const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  let h = 0; let s = 0;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60;
+  }
+  return [Math.round(h), Math.round(s * 100), Math.round(l * 100)];
+}
+
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => S.settings.theme === 'dark' || (S.settings.theme === 'auto' && darkMQ.matches);
+let currentColor = null;
+let playerTint = '#3a2a33';
+
+// La app se tiñe del color de la carátula que suena.
+function applyColors(color) {
+  currentColor = color || null;
+  const root = document.documentElement.style;
+  const player = $('#player').style;
+  const [h, s, l] = color ? hexToHsl(color) : [336, 0, 30];
+  const grey = !color || s < 14;
+  playerTint = `hsl(${h} ${grey ? Math.min(s, 8) : Math.min(60, s * 0.85 + 8)}% ${Math.max(19, Math.min(31, l * 0.6))}%)`;
+  player.setProperty('--p1', playerTint);
+  player.setProperty('--p2', `hsl(${h} ${grey ? Math.min(s, 6) : Math.min(48, s * 0.65)}% 7%)`);
+  if (grey) {
+    root.removeProperty('--accent');
+    root.removeProperty('--accent-ink');
+  } else {
+    const sat = Math.max(46, Math.min(82, s));
+    const yellowish = h > 38 && h < 190;
+    root.setProperty('--accent', `hsl(${h} ${sat}% ${yellowish ? 35 : 47}%)`);
+    root.setProperty('--accent-ink', isDark() ? `hsl(${h} ${sat}% ${yellowish ? 56 : 68}%)` : `hsl(${h} ${sat}% ${yellowish ? 29 : 41}%)`);
+  }
+  updateThemeColor();
+}
+
+function updateThemeColor() {
+  const c = playerOpen ? playerTint : (isDark() ? '#000000' : '#ffffff');
+  for (const m of $$('meta[name="theme-color"]')) m.setAttribute('content', c);
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = S.settings.theme;
+  try { localStorage.setItem('onda-theme', JSON.stringify(S.settings.theme)); } catch { /* sin almacenamiento */ }
+  applyColors(currentColor);
+}
+
+// Menos desenfoque y movimiento: a mano en Ajustes, o solo en móviles con poca memoria.
+const isLite = () => S.settings.lite ?? (navigator.deviceMemory > 0 && navigator.deviceMemory <= 3);
+function applyLite() {
+  const on = isLite();
+  document.documentElement.classList.toggle('lite', on);
+  setLite(on);
+}
+
+// ═════════════════════════ Importar canciones ═════════════════════════
+
+const AUDIO_EXT = /\.(mp3|m4a|m4b|aac|flac|ogg|oga|opus|wav|aif|aiff|webm|mp4)$/i;
+const isAudioFile = (f) => (f.type && f.type.startsWith('audio/')) || AUDIO_EXT.test(f.name || '');
+let importing = false;
+
+// Las importaciones van de una en una, vengan de donde vengan (selector, carpeta, Dropbox, compartidas):
+// así una canción que llega por dos sitios a la vez no se añade dos veces.
+let inLine = 0;
+let lastTurn = Promise.resolve();
+function inTurn(fn) {
+  inLine++;
+  importing = true;
+  const p = lastTurn.then(fn).finally(() => { if (!--inLine) importing = false; });
+  lastTurn = p.catch(() => {});
+  return p;
+}
+
+// Con la pantalla bloqueada el móvil pausa la app, así que no se deja apagar mientras se importa mucho.
+let wakeLock = null;
+let wakeWanted = false;
+let wakePending = false;
+async function stayAwake(on) {
+  wakeWanted = on;
+  try {
+    if (on) {
+      if (wakeLock || wakePending || !navigator.wakeLock || document.visibilityState !== 'visible') return;
+      wakePending = true;
+      const w = await navigator.wakeLock.request('screen').finally(() => { wakePending = false; });
+      if (!wakeWanted) { w.release().catch(() => {}); return; }
+      wakeLock = w;
+      w.addEventListener('release', () => { if (wakeLock === w) wakeLock = null; });
+    } else if (wakeLock) {
+      const w = wakeLock;
+      wakeLock = null;
+      await w.release();
+    }
+  } catch { /* sin bloqueo de pantalla, se sigue igual */ }
+}
+
+const saveVideoKeys = () => DB.put('kv', [...S.videoKeys].slice(-3000), 'videoKeys').catch(() => {});
+
+// Al importar carpetas enteras, los .mp4 y .webm que son vídeos se saltan.
+async function withoutVideos(files) {
+  const keep = [];
+  const videos = [];
+  for (const f of files) {
+    const key = `${f.name}|${f.size}`;
+    if (!/\.(mp4|webm)$/i.test(f.name) || S.keys.has(key)) { keep.push(f); continue; }
+    if (S.videoKeys.has(key) || (await (await loadTags()).isVideo(f).catch(() => false))) {
+      videos.push(f);
+      if (!S.videoKeys.has(key)) { S.videoKeys.add(key); saveVideoKeys(); }
+    } else keep.push(f);
+  }
+  return { keep, videos };
+}
+
+// Una canción ya guardada entra en la biblioteca que se ve.
+function adopt({ t, lyr, art }) {
+  S.tracks.set(t.id, t);
+  S.keys.set(t.key, t.id);
+  if (F.ix) delete F.ix.drop[t.key]; // si se había quitado y se vuelve a añadir, ya no está quitada
+  if (art && !artColors.has(art.id)) { artColors.set(art.id, art.color); saveArtColors(); }
+  if (lyr) tellLyrics(t.id, lyr);
+  indexTrack(t);
+  S.ver++;
+  return t;
+}
+
+const isFullError = (e) => !!e && (e.name === 'QuotaExceededError' || /quota|space/i.test(e.message || ''));
+
+// Procesa y guarda archivos en segundo plano, con dos hilos si son muchos.
+// todo: [{ i, file, key, at, ref }]. onSong(t, file) y onFail(file) avisan según van terminando.
+// ref: el archivo de la carpeta vinculada, si la canción se va a quedar solo allí.
+async function addSongs(todo, { onSong, onFail }) {
+  let next = 0;
+  let full = false;
+  const many = todo.length > 12;
+  const lane = async (k) => {
+    const w = background(k);
+    clearTimeout(w.timer);
+    let inPage = !(await w.ready).draw; // iPhone con iOS 16.3 o anterior
+    if (!inPage) await w.call('import-init', { arts: [...artColors.keys()] }).catch(() => { inPage = true; });
+    while (next < todo.length && !full) {
+      const part = todo.slice(next, next + (many ? 4 : 1));
+      next += part.length;
+      const done = new Set();
+      if (!inPage) {
+        try {
+          const r = await w.call('import', { files: part }, (p) => {
+            const item = part.find((x) => x.i === p.i);
+            done.add(p.i);
+            if (p.error) { console.warn('No se pudo añadir', item.file.name, p.error); onFail(item.file); } else onSong(adopt(p), item.file);
+          });
+          if (r.full) full = true;
+          continue;
+        } catch { inPage = true; }
+      }
+      const media = await loadMedia();
+      const known = new Set(artColors.keys());
+      for (const item of part) {
+        if (done.has(item.i) || full) continue;
+        try {
+          const r = await media.processFile(item.file, item.key, known, item.at);
+          await media.store(DB, [{ ...r, ref: item.ref }]);
+          onSong(adopt({ t: r.t, lyr: r.lyr, art: r.art }), item.file);
+        } catch (e) {
+          console.warn('No se pudo añadir', item.file.name, e);
+          if (isFullError(e)) { full = true; break; }
+          onFail(item.file);
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: many ? 2 : 1 }, (_, k) => lane(k)));
+  return { full };
+}
+
+// Mientras se importa, las canciones van apareciendo sin molestar.
+let liveTimer = 0;
+function liveRefresh() {
+  if (liveTimer) return;
+  liveTimer = setTimeout(() => {
+    liveTimer = 0;
+    if (sheet || playerOpen || document.hidden || Date.now() - lastTouch < 900) { if (importing) liveRefresh(); return; }
+    whenFree(render);
+  }, 1100);
+}
+
+// Huella de un audio: unos bytes de cinco sitios. Con el mismo tamaño, sirve para reconocer la misma canción aunque
+// se llame distinto («Canción 2.mp3»).
+async function fingerprint(f) {
+  const n = 2048;
+  const parts = [0, 0.25, 0.5, 0.75, 1].map((k) => Math.floor(Math.max(0, f.size - n) * k)).map((at) => f.slice(at, at + n));
+  const hash = await crypto.subtle.digest('SHA-1', await new Blob(parts).arrayBuffer());
+  return String.fromCharCode(...new Uint8Array(hash));
+}
+
+// Añade archivos a la biblioteca. onFile(archivo, estado, id) cuenta qué ha pasado con cada uno:
+// 'new' añadida, 'known' ya estaba, 'video' es un vídeo, 'bad' no se puede leer (los que no caben no se avisan).
+// source: de dónde vienen («Música»). quiet: sin avisos si no hay nada nuevo. refs(archivo): para no copiar el audio.
+// inView(): si la pantalla ya enseña cómo va, el aviso flotante sobra.
+const importFiles = (list, opts) => { const files = [...list]; return inTurn(() => addFiles(files, opts)); };
+
+async function addFiles(list, { quiet = false, fromFolder = false, skipVideos = fromFolder, source = '', refs = null, onFile = null, inView = null } = {}) {
+  let files = list.filter(isAudioFile);
+  let videos = 0;
+  if (skipVideos && files.length) {
+    const r = await withoutVideos(files);
+    files = r.keep;
+    videos = r.videos.length;
+    r.videos.forEach((f) => onFile?.(f, 'video'));
+  }
+  const videoNote = videos ? `. ${plural(videos, 'vídeo no se ha añadido', 'vídeos no se han añadido')}` : '';
+  if (!files.length) {
+    if (!quiet) {
+      toast(videos ? `No hay canciones nuevas en esa carpeta${videoNote}` : fromFolder ? 'No hay canciones en esa carpeta' : 'No hay archivos de audio en lo que has elegido', { ms: videos ? 4200 : 2600 });
+    }
+    return [];
+  }
+  const added = [];
+  const todo = [];
+  const again = []; // repetidas dentro de lo que se está añadiendo: se cuentan al final, cuando ya se sabe cuál es la canción
+  const seen = new Set();
+  const sizes = new Map(); // tamaño → canciones de Onda ({ t }) y archivos nuevos ({ f, key }) que ocupan lo mismo, sin mirar (wait) o por su huella (by)
+  const note = (size, x) => { const g = sizes.get(size); if (g) g.wait.push(x); else sizes.set(size, { wait: [x], by: null }); };
+  const print = (x) => (x.print ??= (x.f ? fingerprint(x.f) : x.t.src === 'dir' ? Promise.resolve(null) : audioOf(x.t).then(fingerprint)).catch(() => null));
+  const twin = async (me) => {
+    const g = sizes.get(me.f.size);
+    const mine = g && (await print(me));
+    if (!mine) return null;
+    g.by ??= new Map();
+    for (const x of g.wait.splice(0)) { const p = await print(x); if (p && !g.by.has(p)) g.by.set(p, x); }
+    return g.by.get(mine) || null;
+  };
+  for (const t of S.tracks.values()) note(t.size, { t });
+  const start = Date.now();
+  let dup = 0;
+  let failed = 0;
+  for (const f of files) {
+    const key = `${f.name}|${f.size}`;
+    if (S.keys.has(key)) { dup++; onFile?.(f, 'known', S.keys.get(key)); continue; }
+    if (seen.has(key)) { dup++; again.push([f, key]); continue; }
+    const me = { f, key };
+    const same = await twin(me);
+    if (same) {
+      dup++;
+      if (same.t) onFile?.(f, 'known', same.t.id); else again.push([f, same.key]);
+      continue;
+    }
+    seen.add(key);
+    note(f.size, me);
+    todo.push({ i: todo.length, file: f, key, at: start + todo.length, ref: refs?.(f) }); // at: conserva el orden aunque se procesen a la vez
+  }
+  const total = todo.length;
+  if (!total) {
+    if (!quiet) toast(fromFolder ? `No hay canciones nuevas en esa carpeta${videoNote}` : dup === 1 ? 'Esa canción ya está en tu biblioteca' : 'Esas canciones ya están en tu biblioteca');
+    return [];
+  }
+  if (total > 3) stayAwake(true);
+  let told = false;
+  const say = (msg, o) => {
+    if (!inView?.()) { toast(msg, o); told = true; } else if (told) { toastEl.classList.remove('show'); told = false; }
+  };
+  const where = source ? ` de «${source}»` : '';
+  const progress = () => {
+    if (total === 1) say(`Añadiendo una canción${where}…`, { ms: 60000 });
+    else say(`Añadiendo canciones${where}: ${nf.format(added.length + failed)} de ${nf.format(total)}`, { ms: 60000, progress: (added.length + failed) / total });
+  };
+  progress();
+  const { full } = await addSongs(todo, {
+    onSong(t, file) { added.push(t); onFile?.(file, 'new', t.id); progress(); liveRefresh(); },
+    onFail(file) { failed++; onFile?.(file, 'bad'); progress(); },
+  });
+  for (const [f, first] of again) { const id = S.keys.get(first); if (id || !full) onFile?.(f, id ? 'known' : 'bad', id); }
+  stayAwake(false);
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  rebuild();
+  whenFree(render);
+  let msg = added.length ? (added.length === 1 ? `«${added[0].title}» añadida${source ? ` desde «${source}»` : ''}` : `${plural(added.length, source ? 'canción nueva' : 'canción añadida', source ? 'canciones nuevas' : 'canciones añadidas')}${where}`) : 'No se ha añadido ninguna canción';
+  if (dup && !fromFolder) msg += `. ${dup === 1 ? 'Una ya estaba' : `${dup} ya estaban`} en tu biblioteca`;
+  if (failed) msg += `. ${plural(failed, 'archivo no se ha podido leer', 'archivos no se han podido leer')}`;
+  msg += videoNote;
+  if (full) msg = 'No queda espacio para más canciones en este dispositivo';
+  say(msg, { ms: 4200 });
+  if (added.length && S.settings.autoLyrics) queueLyrics(added.filter((t) => t.lyrics === 'none').map((t) => t.id));
+  if (added.length && navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  return added;
+}
+
+async function processInbox() {
+  let items;
+  try { items = await DB.entries('inbox'); } catch { return; }
+  if (!items.length) return;
+  const files = items.map(([, v]) => {
+    const b = v.blob;
+    if (typeof File !== 'undefined' && b instanceof File && b.name) return b;
+    return new File([b], v.name || 'Canción', { type: v.type || b.type || '' });
+  });
+  await importFiles(files);
+  for (const [k] of items) await DB.del('inbox', k).catch(() => {});
+}
+
+// ═════════════════════════ Carpeta vinculada ═════════════════════════
+// Onda recuerda lo que ha visto en la carpeta (folder.js) y solo añade lo nuevo. Se revisa sola al abrir la app, al volver
+// a ella y, en el ordenador, en cuanto cambia algo dentro.
+// Permiso: en el ordenador, Chrome puede recordarlo para siempre; en Android lo olvida al cerrar la app.
+
+const F = {
+  ix: null,          // lo que se sabe de la carpeta (ver folder.js)
+  state: '',         // '' sin mirar | 'busy' | 'ok' | 'locked' falta permiso | 'lost' no se encuentra | 'error'
+  run: null,         // comprobación en marcha
+  pending: new Map(), // ruta → archivo que se está añadiendo
+  keep: 0,           // archivos que habría que borrar de la carpeta y falta permiso
+  others: [],        // archivos que no son canciones
+  asked: false,      // ya se ha pedido permiso desde que se abrió la app
+  linked: false,     // vinculada desde que se abrió la app
+  note: '',          // avance de la comprobación
+  banner: '',
+  stop: null,        // para dejar de vigilarla
+  ver: 0,
+};
+const isSongName = (name) => AUDIO_EXT.test(name);
+const folderIndex = async () => F.ix || (F.ix = await (await loadFolder()).readIndex(S.folder.name));
+const saveFolder = async () => { if (F.ix && S.folder) await (await loadFolder()).saveIndex(F.ix); };
+
+// Vuelve a pintar lo que dependa de la carpeta, si está a la vista.
+function folderChanged() {
+  F.ver++;
+  for (const st of Object.values(NAV.stacks)) for (const e of st) if (e.v === 'folder' || e.v === 'settings') e.stale = true;
+  const b = folderBanner();
+  if (b !== F.banner) { F.banner = b; render(); return; }
+  if (shown?.stale) { if (playerOpen) viewDirty = true; else whenFree(() => { if (shown?.stale) refresh(); }); }
+}
+let folderTimer = 0;
+const folderSoon = () => { if (!folderTimer) folderTimer = setTimeout(() => { folderTimer = 0; folderChanged(); }, 700); };
+
+// manual: la ha pedido el usuario (se comprueba todo y se dice cómo está, aunque no haya nada nuevo).
+function syncFolder({ manual = false } = {}) {
+  if (!S.folder) return Promise.resolve();
+  if (!F.run) {
+    F.run = lookFolder(manual)
+      .catch((e) => { console.warn('Carpeta:', e); F.state = 'error'; if (manual) toast('No se ha podido revisar la carpeta'); })
+      .finally(() => { F.run = null; F.note = ''; F.pending.clear(); folderChanged(); });
+  } else if (manual) toast(`Ya se está revisando «${S.folder.name}»`, { ms: 1600 });
+  return F.run;
+}
+
+async function lookFolder(manual) {
+  const dir = S.folder;
+  const Folder = await loadFolder();
+  const ix = await folderIndex();
+  F.state = 'busy';
+  F.note = '';
+  folderChanged();
+  let r;
+  try {
+    r = await Folder.scan(dir, ix, {
+      isAudio: isSongName,
+      light: IS_ANDROID,
+      full: manual,
+      onTick: (n, of) => { F.note = of ? `${nf.format(n)} de ${nf.format(of)}` : `${nf.format(n)} archivos`; const el = $('#folder-state span'); if (el) el.textContent = folderStatus(); },
+    });
+  } catch (e) {
+    F.state = e.name === 'NotAllowedError' ? 'locked' : e.name === 'NotFoundError' ? 'lost' : 'error';
+    if (manual) toast(F.state === 'lost' ? `No se encuentra la carpeta «${dir.name}»` : F.state === 'locked' ? 'Onda necesita permiso para mirar la carpeta' : 'No se ha podido revisar la carpeta', { ms: 4000 });
+    return;
+  }
+  if (S.folder !== dir) return; // se ha cambiado de carpeta mientras tanto
+  F.others = r.others;
+  const before = Object.keys(ix.files).length;
+  const info = (x) => ({ s: x.file.size, m: x.file.lastModified });
+
+  // Movidos de sitio o con otro nombre: siguen siendo la misma canción.
+  for (const x of r.moved) {
+    const old = ix.files[x.from];
+    const wasKey = `${x.from.slice(x.from.lastIndexOf('/') + 1)}|${old.s}`;
+    const key = `${x.name}|${x.file.size}`;
+    delete ix.files[x.from];
+    ix.files[x.path] = { ...old, ...info(x), gone: undefined };
+    if (ix.drop[wasKey]) ix.drop[key] = 1;
+    const t = S.tracks.get(old.id);
+    if (!t) continue;
+    if (S.keys.get(t.key) === t.id) S.keys.delete(t.key);
+    Object.assign(t, { key, fileName: x.name });
+    S.keys.set(key, t.id);
+    await DB.batch(['tracks', 'files'], (s) => { s('tracks').put(t); if (t.src === 'dir') s('files').put(x.handle, t.id); });
+  }
+
+  // Los que ya no están. Una canción que solo vivía en la carpeta se queda en la biblioteca, marcada, por si vuelve.
+  for (const p of r.gone) {
+    if (S.tracks.get(ix.files[p].id)?.src === 'dir') ix.files[p].gone = 1; else delete ix.files[p];
+  }
+  for (const p of r.back) delete ix.files[p].gone;
+
+  // Nuevos: los que ya estaban en Onda solo se apuntan; los que quitaste de Onda no vuelven a entrar solos.
+  const todo = [];
+  for (const x of r.fresh) {
+    const key = `${x.name}|${x.file.size}`;
+    const id = S.keys.get(key);
+    if (id) {
+      ix.files[x.path] = { ...info(x), id };
+      if (S.tracks.get(id)?.src === 'dir') await DB.put('files', x.handle, id).catch(() => {}); // vuelve a estar accesible
+    } else if (ix.drop[key]) ix.files[x.path] = info(x);
+    else todo.push(x);
+  }
+  for (const x of r.changed) if (!ix.files[x.path].id && !ix.drop[`${x.name}|${x.file.size}`]) todo.push(x);
+  const updated = r.changed.filter((x) => S.tracks.has(ix.files[x.path].id));
+
+  let added = 0;
+  if (todo.length) {
+    F.pending = new Map(todo.map((x) => [x.path, x.file.size]));
+    folderChanged();
+    const byFile = new Map(todo.map((x) => [x.file, x]));
+    await importFiles(todo.map((x) => x.file), {
+      fromFolder: true,
+      quiet: true,
+      source: dir.name,
+      refs: S.settings.folderMode === 'dir' ? (f) => byFile.get(f).handle : null,
+      onFile(f, st, id) {
+        const x = byFile.get(f);
+        ix.files[x.path] = id ? { ...info(x), id } : { ...info(x), st };
+        F.pending.delete(x.path);
+        if (st === 'new') added++;
+        folderSoon();
+      },
+    });
+  }
+  if (updated.length) await inTurn(() => updateSongs(updated, ix));
+  if (S.folder !== dir) return;
+
+  let removed = 0;
+  F.keep = 0;
+  if (S.settings.folderMode === 'move') removed = await clearOriginals(dir, ix, Folder);
+  if (removed) toast(`${added ? `${plural(added, 'canción añadida', 'canciones añadidas')} y ${plural(removed, 'archivo borrado', 'archivos borrados')} de la carpeta` : `${plural(removed, 'archivo borrado', 'archivos borrados')} de la carpeta: ya estaban en Onda`}`, { ms: 4000 });
+  else if (manual && !added && !updated.length && !todo.length) toast(`«${dir.name}» está al día`, { ms: 1800 });
+
+  // De lo quitado solo se recuerda lo que sigue en la carpeta.
+  const keys = new Set(Object.entries(ix.files).map(([p, f]) => `${p.slice(p.lastIndexOf('/') + 1)}|${f.s}`));
+  for (const k of Object.keys(ix.drop)) if (!keys.has(k)) delete ix.drop[k];
+  ix.checkedAt = Date.now();
+  F.state = 'ok';
+  if (manual || before !== Object.keys(ix.files).length || r.fresh.length || r.moved.length || r.gone.length || r.changed.length || removed) await Folder.saveIndex(ix);
+  if (r.later) setTimeout(() => { if (S.folder === dir) syncFolder(); }, 4000);
+}
+
+// Archivos que has cambiado por fuera (etiquetas, otra versión del audio): la canción es la misma y conserva listas y favoritas.
+async function updateSongs(list, ix) {
+  const media = await loadMedia();
+  const known = new Set(artColors.keys());
+  let n = 0;
+  for (const x of list) {
+    const t = S.tracks.get(ix.files[x.path].id);
+    if (!t) continue;
+    if (list.length > 3) toast(`Actualizando canciones: ${nf.format(n)} de ${nf.format(list.length)}`, { ms: 60000, progress: n / list.length });
+    try {
+      const key = `${x.name}|${x.file.size}`;
+      const r = await media.processFile(x.file, key, known, t.addedAt);
+      if (S.keys.get(t.key) === t.id) S.keys.delete(t.key);
+      const over = ['key', 'fileName', 'size', 'type', ...(t.edited ? [] : ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo'])];
+      for (const k of over) t[k] = r.t[k];
+      if (r.t.duration) t.duration = r.t.duration;
+      const oldArt = t.artId;
+      if (r.t.artId) t.artId = r.t.artId;
+      const lyr = t.lyrics === 'found' ? null : r.lyr;
+      if (lyr) t.lyrics = 'found';
+      await media.store(DB, [{ t, blob: r.blob, art: r.art, lyr, ref: t.src === 'dir' ? x.handle : null }]);
+      if (r.art) { artColors.set(r.art.id, r.art.color); saveArtColors(); }
+      if (oldArt && oldArt !== t.artId && !allTracks().some((o) => o.artId === oldArt)) {
+        forgetArts([oldArt]);
+        await DB.batch(['art'], (s) => { s('art').delete(oldArt); s('art').delete(THUMB + oldArt); });
+      }
+      if (lyr) { lyricsMem.delete(t.id); tellLyrics(t.id, lyr); }
+      S.keys.set(key, t.id);
+      ix.files[x.path] = { ...ix.files[x.path], s: x.file.size, m: x.file.lastModified };
+      n++;
+    } catch (e) { console.warn('No se pudo actualizar', x.path, e); if (isFullError(e)) break; }
+  }
+  if (!n) return;
+  rebuild();
+  whenFree(render);
+  if (curTrack()) { updateMini(); updatePlayerUI(); }
+  toast(n === 1 ? 'Una canción actualizada desde la carpeta' : `${plural(n, 'canción actualizada', 'canciones actualizadas')} desde la carpeta`);
+}
+
+// Modo «Solo en Onda»: borra de la carpeta los archivos cuya copia está entera dentro de Onda.
+async function clearOriginals(dir, ix, Folder) {
+  const can = (await dir.queryPermission({ mode: 'readwrite' }).catch(() => 'denied')) === 'granted';
+  let n = 0;
+  for (const [path, f] of Object.entries(ix.files)) {
+    const t = f.id && S.tracks.get(f.id);
+    if (!t || t.src === 'dir') continue;
+    if (!can) { F.keep++; continue; }
+    const copy = await DB.get('files', t.id).catch(() => null);
+    if (!(copy instanceof Blob) || copy.size !== f.s) continue;
+    try { await Folder.remove(dir, path); delete ix.files[path]; n++; } catch (e) { console.warn('No se pudo borrar', path, e); }
+  }
+  return n;
+}
+
+// ─── Permiso ───
+
+const folderPerm = () => (S.settings.folderMode === 'move' ? 'readwrite' : 'read');
+
+// Al abrir la app o volver a ella. Si el navegador recuerda el permiso, se revisa sin molestar;
+// si no, se pide en cuanto toques la app (el navegador no deja pedirlo antes).
+async function checkFolder() {
+  if (!S.folder || !CAN_LINK_FOLDER || !S.settings.folderAuto) return;
+  const ix = await folderIndex();
+  const p = await S.folder.queryPermission({ mode: 'read' }).catch(() => 'denied');
+  if (p === 'granted') {
+    // Al recargar, o al venir de otra página del mismo sitio, sigue valiendo el permiso de esta vez: eso no es tenerlo para siempre.
+    const again = performance.getEntriesByType?.('navigation')[0]?.type !== 'navigate' || document.referrer.startsWith(location.origin);
+    if (!F.asked && !F.linked && !again && !ix.always) { ix.always = true; saveFolder(); }
+    watchFolder();
+    await syncFolder();
+    return;
+  }
+  if (ix.always) { ix.always = false; saveFolder(); }
+  F.state = 'locked';
+  folderChanged();
+  if (!F.asked && (ix.no || 0) < 2) armFolder();
+}
+
+let armed = false;
+function armFolder() {
+  if (armed) return;
+  armed = true;
+  const off = () => { armed = false; document.removeEventListener('click', ask); };
+  const ask = (ev) => {
+    if (!S.folder || F.asked || F.state !== 'locked') { off(); return; }
+    // Lo que abre un selector o el teclado necesita el toque para sí.
+    if (ev.target.closest?.('input, textarea, select, label, a[href], form, [data-act^="pick-"], [data-act="link-folder"], [data-act="ask-folder"]')) return;
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    off();
+    askFolder();
+  };
+  document.addEventListener('click', ask);
+}
+
+// Pide permiso para la carpeta y, si se da, la revisa. Tiene que llamarse dentro de un toque.
+async function askFolder({ manual = false } = {}) {
+  const dir = S.folder;
+  F.asked = true;
+  const wait = dir.requestPermission({ mode: folderPerm() });
+  // En el ordenador, Chrome ofrece recordar el permiso si ya se lo diste en la visita anterior.
+  const tip = !IS_ANDROID ? 'Si aparece «Permitir en todas las visitas», elígelo y no volverá a preguntar'
+    : F.ix?.tip ? '' : 'Android pide este permiso cada vez que abres la app desde cero';
+  const tipTimer = tip && setTimeout(() => toast(tip, { ms: 30000 }), 150); // solo si el navegador llega a preguntar
+  let p = await wait.catch(() => 'denied');
+  if (p !== 'granted' && folderPerm() !== 'read') p = await dir.queryPermission({ mode: 'read' }).catch(() => 'denied'); // sin permiso para borrar, al menos se puede mirar
+  clearTimeout(tipTimer);
+  if (tip && toastText.textContent === tip) toastEl.classList.remove('show');
+  const ix = await folderIndex();
+  ix.tip = 1;
+  ix.no = p === 'granted' ? 0 : (ix.no || 0) + 1;
+  saveFolder();
+  if (p !== 'granted') { F.state = 'locked'; folderChanged(); return false; }
+  watchFolder();
+  syncFolder({ manual });
+  return true;
+}
+
+async function watchFolder() {
+  if (F.stop || !S.folder) return;
+  const Folder = await loadFolder();
+  if (!F.stop) F.stop = Folder.watch(S.folder, () => { if (S.settings.folderAuto) syncFolder(); }) || null;
+}
+
+// ─── Vincular y desvincular ───
+
+async function linkFolder() {
+  let dir;
+  try {
+    dir = await window.showDirectoryPicker({ id: 'onda-musica', mode: folderPerm(), startIn: 'music' });
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('No se ha podido vincular la carpeta');
+    return;
+  }
+  await useFolder(dir);
+}
+async function useFolder(dir) {
+  const Folder = await loadFolder();
+  if (F.run) await F.run;
+  const same = !!S.folder && await S.folder.isSameEntry(dir).catch(() => false);
+  const old = F.ix;
+  F.stop?.();
+  Object.assign(F, { stop: null, linked: true, asked: true, state: '', keep: 0, others: [], ix: same && old ? old : { ...Folder.newIndex(dir.name), drop: old?.drop || {} } });
+  S.folder = dir;
+  await DB.put('kv', dir, 'folder');
+  await saveFolder();
+  if (topEntry().v !== 'folder') go({ v: 'folder', path: '' }); else { topEntry().path = ''; render(); }
+  watchFolder();
+  await syncFolder({ manual: true });
+}
+
+async function unlinkFolder() {
+  F.stop?.();
+  const Folder = await loadFolder();
+  Object.assign(F, { ix: null, state: '', keep: 0, others: [], stop: null, linked: false });
+  S.folder = null;
+  await Folder.forget();
+}
+
+// ─── De dónde sale el audio ───
+
+// El audio de una canción: la copia de Onda o, si se guarda solo en la carpeta, el propio archivo.
+// ask: se puede pedir permiso (hay un toque de por medio).
+async function audioOf(t, { ask = false } = {}) {
+  const v = await DB.get('files', t.id);
+  if (!v || v instanceof Blob) return v || null;
+  if ((await v.queryPermission({ mode: 'read' })) !== 'granted') {
+    const ok = ask && (S.folder && F.state !== 'lost' ? await askFolder() : (await v.requestPermission({ mode: 'read' })) === 'granted');
+    if (!ok) throw Object.assign(new Error('Sin permiso'), { code: 'locked' });
+  }
+  return v.getFile();
+}
+
+// Cambia dónde se guardan las canciones de la carpeta. Devuelve false si no se ha podido.
+async function setFolderMode(mode) {
+  const old = S.settings.folderMode;
+  if (mode === old || !S.folder) return;
+  const mine = [...S.tracks.values()].filter((t) => t.src === 'dir');
+  const ix = await folderIndex();
+  const paths = Object.entries(ix.files).filter(([, f]) => f.id && !f.gone && S.tracks.has(f.id));
+  const bytes = (l) => l.reduce((n, t) => n + (t.size || 0), 0);
+  if (mode === 'dir') {
+    const both = paths.map(([, f]) => S.tracks.get(f.id)).filter((t) => t.src !== 'dir');
+    const ok = !both.length || await confirmSheet({
+      title: '¿Dejar las canciones solo en la carpeta?',
+      text: `Se borrará la copia que guarda Onda de ${plural(both.length, 'canción', 'canciones')} y quedarán libres ${fmtBytes(bytes(both))}. Seguirán sonando desde la carpeta, así que no la muevas ni la borres.${IS_ANDROID ? ' En Android tendrás que dar permiso cada vez que abras la app para poder escucharlas.' : ''}`,
+      yes: 'Solo en la carpeta',
+      danger: false,
+    });
+    if (!ok) return;
+  } else if (mine.length) {
+    const est = await navigator.storage?.estimate?.().catch(() => null);
+    if (est && est.quota - est.usage < bytes(mine) * 1.05) { toast(`No hay sitio: hacen falta ${fmtBytes(bytes(mine))}`, { ms: 4000 }); return; }
+  }
+  if (mode === 'move') {
+    const ok = await confirmSheet({ title: '¿Guardar las canciones solo en Onda?', text: `Los archivos de «${S.folder.name}» que ya estén en Onda se borrarán de la carpeta, y también los que vayas añadiendo. El navegador te pedirá permiso para editarla.`, yes: 'Borrar de la carpeta' });
+    if (!ok) return;
+    const p = await S.folder.requestPermission({ mode: 'readwrite' }).catch(() => 'denied');
+    if (p !== 'granted') { toast('Sin permiso, Onda no puede borrar en esa carpeta', { ms: 3500 }); return; }
+  }
+  S.settings.folderMode = mode;
+  saveSettings();
+  folderChanged();
+  if (mode === 'dir') await inTurn(() => leaveInFolder(paths));
+  else if (mine.length) await inTurn(() => bringToOnda(mine));
+  folderChanged();
+  syncFolder({ manual: mode === 'move' });
+}
+
+// Cambia la copia del audio por una referencia al archivo de la carpeta, comprobando antes que es el mismo.
+async function leaveInFolder(paths) {
+  const Folder = await loadFolder();
+  let n = 0;
+  let freed = 0;
+  for (const [i, [path, f]] of paths.entries()) {
+    const t = S.tracks.get(f.id);
+    if (!t || t.src === 'dir') continue;
+    if (i % 5 === 0 && paths.length > 8) toast(`Liberando espacio: ${nf.format(i)} de ${nf.format(paths.length)}`, { ms: 60000, progress: i / paths.length });
+    try {
+      const handle = await Folder.handleAt(S.folder, path);
+      if ((await handle.getFile()).size !== t.size) continue;
+      t.src = 'dir';
+      await DB.batch(['tracks', 'files'], (s) => { s('tracks').put(t); s('files').put(handle, t.id); });
+      n++;
+      freed += t.size || 0;
+    } catch (e) { t.src = undefined; console.warn('Se queda la copia de', path, e); }
+  }
+  if (n) toast(`${fmtBytes(freed)} liberados`, { ms: 3000 });
+}
+
+async function bringToOnda(tracks) {
+  let n = 0;
+  let missing = 0;
+  for (const [i, t] of tracks.entries()) {
+    toast(`Copiando a Onda: ${nf.format(i)} de ${nf.format(tracks.length)}`, { ms: 60000, progress: i / tracks.length });
+    try {
+      const file = await audioOf(t);
+      const { src, ...rest } = t;
+      await DB.batch(['tracks', 'files'], (s) => { s('tracks').put(rest); s('files').put(file.type === t.type ? file : new Blob([file], { type: t.type }), t.id); });
+      delete t.src;
+      n++;
+    } catch (e) {
+      if (isFullError(e)) { toast('No queda espacio en este dispositivo', { ms: 4000 }); return; }
+      missing++;
+    }
+  }
+  toast(`${plural(n, 'canción copiada', 'canciones copiadas')} a Onda${missing ? `. ${plural(missing, 'no se ha encontrado', 'no se han encontrado')}` : ''}`, { ms: 3500 });
+}
+
+// ═════════════════════════ Borrar los originales (iPhone, con Atajos) ═════════════════════════
+// Una web no puede borrar archivos de la app Archivos. Onda le pasa a un atajo la lista exacta
+// de archivos que ya ha guardado, y es el atajo quien los borra.
+
+let lastCleanup = null;
+const relName = (f) => {
+  const r = f.webkitRelativePath || '';
+  return r.includes('/') ? r.split('/').slice(1).join('/') : f.name;
+};
+const openURL = (u) => (window.__ondaOpenURL ? window.__ondaOpenURL(u) : (location.href = u));
+
+function cleanupURL(names) {
+  const name = (S.settings.cleanupName || 'Borrar originales Onda').trim();
+  return `shortcuts://run-shortcut?name=${encodeURIComponent(name)}&input=text&text=${encodeURIComponent(names.join('\n'))}`;
+}
+
+function runCleanup() {
+  if (lastCleanup && lastCleanup.length) openURL(cleanupURL(lastCleanup));
+}
+
+function offerCleanup(names) {
+  const mode = S.settings.cleanup;
+  if (!mode || mode === 'off' || !names.length) return;
+  lastCleanup = names;
+  const ask = () => toast(`¿Borrar ${names.length === 1 ? 'el original' : `los ${names.length} originales`} de Archivos?`, { ms: 10000, action: { label: 'Borrar', fn: runCleanup } });
+  if (mode !== 'auto') { setTimeout(ask, 1800); return; }
+  // Automático: se abre el atajo. Si el navegador no lo deja, queda el botón.
+  let left = false;
+  const onHide = () => { if (document.visibilityState === 'hidden') left = true; };
+  document.addEventListener('visibilitychange', onHide);
+  setTimeout(runCleanup, 1200);
+  setTimeout(() => { document.removeEventListener('visibilitychange', onHide); if (!left) ask(); }, 4000);
+}
+
+async function importFromPicker(files, fromFolder) {
+  const names = [];
+  await importFiles(files, { fromFolder, onFile: (f, st) => { if (st === 'new' || st === 'known') names.push(relName(f)); } });
+  if (names.length) offerCleanup(names);
+}
+
+// ═════════════════════════ Traer la música de Lark Player ═════════════════════════
+// En el iPhone una app no puede leer lo que guarda otra: Lark Player saca las canciones a la app Archivos (Compartir ›
+// Guardar en Archivos) y Onda las coge de allí. Cada subcarpeta puede convertirse en una lista.
+
+const CAN_BRING = IS_IOS || (IS_ANDROID && CAN_PICK_DIR); // un iPhone que no deje elegir carpetas puede elegir las canciones
+const ODD_MEDIA = /\.(wma|ape|mka|amr|caf|dsf|dff|mid|midi|mov|m4v|3gp|mkv|avi|wmv|flv)$/i;
+let bringing = false; // lo próximo que se elija es para esta pantalla
+let BR = null;        // lo que ha pasado con la última carpeta elegida
+
+const pathOf = (f) => (f.webkitRelativePath || f.name).split('/');
+
+async function bringSongs(files) {
+  const songs = files.filter(isAudioFile);
+  const root = files[0].webkitRelativePath ? pathOf(files[0])[0] : '';
+  const r = BR = {
+    root, state: 'busy', total: songs.length, done: 0, new: 0, known: 0, video: 0, bad: 0,
+    videos: [], broken: [], odd: files.filter((f) => !isAudioFile(f) && ODD_MEDIA.test(f.name)).length, lists: [], made: 0,
+  };
+  render();
+  const ids = new Map(); // archivo → canción
+  const onFile = (f, st, id) => {
+    r[st]++;
+    r.done++;
+    if (st === 'video') r.videos.push(f); else if (st === 'bad') r.broken.push(f.name);
+    if (id) ids.set(f, id);
+    const el = $('#bring-state');
+    if (el) el.textContent = bringStatus(r);
+  };
+  try {
+    if (songs.length) await importFiles(songs, { fromFolder: true, quiet: true, source: root, onFile, inView: () => topEntry().v === 'bring' && !playerOpen });
+    await bringLyrics(files, ids);
+  } catch (e) {
+    console.warn('Traer canciones:', e);
+    r.cut = true;
+  }
+  r.lists = listsIn(songs, ids);
+  r.state = 'done';
+  if (ids.size) { S.settings.brought = true; saveSettings(); }
+  render();
+}
+
+// Letras .lrc que estén junto a la canción y se llamen igual.
+async function bringLyrics(files, ids) {
+  const bare = (f) => pathOf(f).join('/').replace(/\.\w+$/, '').toLowerCase();
+  const at = new Map([...ids].map(([f, id]) => [bare(f), id]));
+  for (const f of files) {
+    const id = /\.lrc$/i.test(f.name) && at.get(bare(f));
+    if (!id || S.tracks.get(id)?.lyrics === 'found') continue;
+    const text = await f.text().catch(() => '');
+    const parsed = parseLRC(text);
+    if (parsed) await setLyricsRec(id, { lrc: parsed.synced ? text : null, plain: parsed.synced ? null : parsed.plain, source: 'embedded', offset: 0 });
+  }
+}
+
+// Carpetas que pueden ser listas: [[nombre, canciones]…]. Las de dentro o, si no hay, la elegida cuando tiene nombre propio.
+function listsIn(songs, ids) {
+  const lists = new Map();
+  for (const f of songs) {
+    const path = pathOf(f);
+    const id = ids.get(f);
+    if (path.length < 3 || !id) continue;
+    if (!lists.has(path[1])) lists.set(path[1], []);
+    const l = lists.get(path[1]);
+    if (!l.includes(id)) l.push(id);
+  }
+  const all = [...new Set(ids.values())];
+  const root = pathOf(songs[0] || { name: '' });
+  if (!lists.size && all.length && root.length > 1 && !/^(onda|lark ?player|descargas|downloads?|m[uú]sica|music)$/i.test(root[0])) return [[root[0], all]];
+  return [...lists].filter(([, l]) => lists.size > 1 || l.length < all.length).sort((a, b) => collator.compare(a[0], b[0]));
+}
+
+function bringStatus(r) {
+  if (r.state === 'busy') return `Añadiendo ${nf.format(r.done)} de ${nf.format(r.total)}`;
+  if (r.new) return plural(r.new, 'canción nueva en Onda', 'canciones nuevas en Onda');
+  return r.known && r.done === r.total ? 'Ya las tenías todas en Onda' : r.total ? 'No se ha podido añadir ninguna' : 'Ahí no hay canciones';
+}
+
+// ═════════════════════════ Importación automática ═════════════════════════
+
+let dbx = null; // configuración de Dropbox (null si no está conectado)
+let dropboxBusy = false;
+let lastAutoImport = 0;
+
+const rtf = new Intl.RelativeTimeFormat('es', { numeric: 'auto' });
+function fmtAgo(ts) {
+  if (!ts) return 'todavía no';
+  const s = Math.round((ts - Date.now()) / 1000);
+  if (s > -60) return 'hace un momento';
+  if (s > -3600) return rtf.format(Math.round(s / 60), 'minute');
+  if (s > -86400) return rtf.format(Math.round(s / 3600), 'hour');
+  return rtf.format(Math.round(s / 86400), 'day');
+}
+
+async function syncDropbox(interactive = false) {
+  if (!dbx) { if (interactive) openDropboxSetup(); return; }
+  if (navigator.onLine === false) { if (interactive) toast('Sin conexión: no se puede mirar Dropbox'); return; }
+  if (dropboxBusy) { if (interactive) toast('Ya se está mirando Dropbox…'); return; }
+  dropboxBusy = true;
+  const added = [];
+  if (interactive) toast('Buscando canciones nuevas en Dropbox…', { ms: 60000 });
+  try {
+    const Dropbox = await loadDropbox();
+    const r = await Dropbox.sync({
+      isAudioName: (name) => AUDIO_EXT.test(name),
+      isKnown: (name, size) => S.keys.has(`${name}|${size}`),
+      importFile: (file) => inTurn(async () => {
+        const key = `${file.name}|${file.size}`;
+        if (S.keys.has(key)) return 'duplicate';
+        let ok = false;
+        const { full } = await addSongs([{ i: 0, file, key }], { onSong(t) { added.push(t); ok = true; }, onFail() {} });
+        if (full) throw Object.assign(new Error('quota'), { name: 'QuotaExceededError' });
+        if (!ok) throw new Error('No se ha podido leer');
+        liveRefresh();
+        return 'added';
+      }),
+      onProgress: (i, n) => {
+        if (n > 3) stayAwake(true);
+        toast(n > 1 ? `Dropbox: añadiendo ${i} de ${n}` : 'Dropbox: añadiendo una canción nueva…', { ms: 120000, progress: n > 1 ? (i - 1) / n : null });
+      },
+    });
+    dbx = await Dropbox.getConfig();
+    if (added.length) {
+      rebuild();
+      whenFree(render);
+      if (S.settings.autoLyrics) queueLyrics(added.filter((t) => t.lyrics === 'none').map((t) => t.id));
+      if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    }
+    let msg = '';
+    if (r.full) msg = 'No queda espacio para más canciones en este dispositivo';
+    else if (added.length) msg = added.length === 1 ? `«${added[0].title}» añadida desde Dropbox` : `${plural(added.length, 'canción nueva', 'canciones nuevas')} desde Dropbox`;
+    else if (interactive) msg = 'No hay canciones nuevas en Dropbox';
+    if (r.failed) msg = `${msg ? `${msg}. ` : ''}${plural(r.failed, 'archivo no se ha podido descargar', 'archivos no se han podido descargar')}`;
+    if (msg) toast(msg, { ms: 4200 });
+  } catch (e) {
+    console.warn('Dropbox:', e);
+    if (interactive || e.code === 'revoked' || e.code === 'missing_scope') toast(e.message || 'No se ha podido conectar con Dropbox', { ms: 6000 });
+  } finally {
+    dropboxBusy = false;
+    stayAwake(false);
+    if (topEntry().v === 'settings' && !sheet) whenFree(render);
+  }
+}
+
+// Al abrir la app (o volver a ella) se revisan la carpeta vinculada y Dropbox.
+function autoImport(force = false) {
+  if (importing || (!force && Date.now() - lastAutoImport < 30000)) return;
+  lastAutoImport = Date.now();
+  checkFolder().catch((e) => console.warn('Carpeta:', e));
+  if (dbx) syncDropbox(false);
+}
+
+// ═════════════════════════ Reproductor ═════════════════════════
+
+const audio = $('#audio');
+const P = { ctx: [], orig: [], idx: -1, upNext: [], cur: null, fromQueue: false, ctxName: '', ctxRef: null, shuffle: false, repeat: 'off' };
+let curURL = null;
+let prepared = null;
+let pendingSeek = 0;
+let counted = false;
+let errorStreak = 0;
+let unlocked = false;
+let loadToken = 0;
+let switching = false;   // ya se ve la canción nueva, pero su audio aún se está leyendo
+
+// En iPhone, la primera reproducción tiene que empezar dentro del toque del usuario.
+function unlockAudio() {
+  if (unlocked) return;
+  unlocked = true;
+  if (!P.cur || !audio.src.startsWith('blob:')) {
+    audio.src = SILENCE;
+    audio.play().catch(() => {});
+    return;
+  }
+  // Ya hay una canción cargada (sesión anterior): basta con llamar a play() dentro del toque. Se para enseguida,
+  // salvo que para entonces ya esté puesta la que se ha tocado.
+  const url = curURL;
+  const wasMuted = audio.muted;
+  audio.muted = true;
+  audio.play().then(() => { if (curURL === url) audio.pause(); }).catch(() => {}).finally(() => { audio.muted = wasMuted; });
+}
+
+const curTrack = () => (P.cur ? S.tracks.get(P.cur) : null);
+const curTime = () => (switching ? pendingSeek : pendingSeek || audio.currentTime || 0);
+function curDuration() {
+  if (!switching && Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+  return curTrack()?.duration || 0;
+}
+
+function pushRecent(ref, name) {
+  if (!ref || !ref.type) return;
+  const id = `${ref.type}:${ref.key || ''}`;
+  S.recent = [{ ...ref, name, id, at: Date.now() }, ...S.recent.filter((r) => r.id !== id)].slice(0, 12);
+  DB.put('kv', S.recent, 'recent').catch(() => {});
+}
+
+function playContext(ids, start = 0, name = '', ref = null, { shuffle = null } = {}) {
+  ids = ids.filter((id) => S.tracks.has(id));
+  if (!ids.length) return;
+  start = Math.max(0, Math.min(start, ids.length - 1));
+  if (shuffle === true) { P.shuffle = true; start = Math.floor(Math.random() * ids.length); }
+  else if (shuffle === false) P.shuffle = false;
+  P.orig = ids.slice();
+  P.ctxName = name;
+  P.ctxRef = ref;
+  P.fromQueue = false;
+  if (P.shuffle) {
+    P.ctx = [ids[start], ...shuffled(ids.filter((_, i) => i !== start))];
+    P.idx = 0;
+  } else {
+    P.ctx = ids.slice();
+    P.idx = start;
+  }
+  pushRecent(ref, name);
+  loadAndPlay(P.ctx[P.idx]);
+}
+
+function peekNext() {
+  if (P.repeat === 'one') return P.cur;
+  return peekSkip();
+}
+// La que sonaría al pulsar «Siguiente» (aunque se esté repitiendo una).
+function peekSkip() {
+  if (P.upNext.length) return P.upNext[0];
+  if (P.idx + 1 < P.ctx.length) return P.ctx[P.idx + 1];
+  if (P.repeat === 'all' && !P.shuffle && P.ctx.length) return P.ctx[0];
+  return null;
+}
+function peekPrev() {
+  if (P.fromQueue && P.idx >= 0) return P.ctx[P.idx];
+  if (P.idx > 0) return P.ctx[P.idx - 1];
+  if (P.repeat === 'all' && P.ctx.length > 1) return P.ctx[P.ctx.length - 1];
+  return null;
+}
+
+let prepareTimer = 0;
+function prepareNext() {
+  clearTimeout(prepareTimer);
+  prepareTimer = setTimeout(async () => {
+    const id = peekNext();
+    if (!id || id === P.cur) return;
+    const t = S.tracks.get(id);
+    if (t?.artId) loadArt(t.artId, 'full').then((a) => a && warmCover(a)); // carátula ya descodificada para el cambio
+    if (!t || (prepared && prepared.id === id)) return;
+    const blob = await audioOf(t).catch(() => null);
+    if (!blob || peekNext() !== id) return;
+    if (prepared) URL.revokeObjectURL(prepared.url);
+    prepared = { id, url: URL.createObjectURL(blob) };
+  }, 1500);
+}
+
+async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1 } = {}) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const token = ++loadToken;
+  P.cur = id;
+  counted = false;
+  pendingSeek = at > 1 ? at : 0;
+  switching = true;
+  if (autoplay) {
+    t.lastPlayedAt = Date.now();
+    saveSoon(t);
+    lyricsOnPlay(t);
+  }
+  onTrackChange(t, dir); // primero lo que se ve; el audio llega unos milisegundos después
+  let url;
+  if (prepared && prepared.id === id) {
+    url = prepared.url;
+    prepared = null;
+  } else {
+    let blob = null;
+    let why = null;
+    try { blob = await audioOf(t, { ask: autoplay && navigator.userActivation?.isActive !== false }); } catch (e) { why = e; }
+    if (token !== loadToken) return; // ya se ha pedido otra
+    if (!blob) { cantPlay(t, why, autoplay); return; }
+    url = URL.createObjectURL(blob);
+  }
+  const old = curURL;
+  curURL = url;
+  audio.src = url;
+  switching = false;
+  if (old && old !== url) URL.revokeObjectURL(old);
+  if (autoplay) audio.play().catch((e) => { if (e.name !== 'AbortError') console.warn(e); });
+  else {
+    audio.pause();
+    audio.load();
+    onPlayState();
+  }
+}
+
+// El audio no está o no se puede leer: se para lo que sonaba (si no, seguiría con el título cambiado) y se pasa a la siguiente.
+function cantPlay(t, e, autoplay) {
+  switching = false;
+  audio.pause();
+  audio.removeAttribute('src');
+  if (curURL) { URL.revokeObjectURL(curURL); curURL = null; }
+  onPlayState();
+  if (!autoplay) return; // al abrir la app no se dice nada: ya se verá al pulsar
+  if (e?.code === 'locked') {
+    toast(`Para escuchar «${t.title}», Onda necesita permiso para leer su carpeta`, { ms: 9000, action: { label: 'Dar permiso', fn: () => loadAndPlay(t.id) } });
+    return;
+  }
+  errorStreak++;
+  toast(e?.name === 'NotFoundError' ? `«${t.title}» ya no está en la carpeta` : `No se puede leer «${t.title}»`, { ms: 3500 });
+  if (errorStreak < 4 && (P.upNext.length || P.idx + 1 < P.ctx.length)) setTimeout(() => { if (P.cur === t.id) next(); }, 900);
+}
+
+function next(auto = false) {
+  if (auto && P.repeat === 'one' && P.cur) {
+    audio.currentTime = 0;
+    audio.play().catch(() => {});
+    return;
+  }
+  if (P.upNext.length) { P.fromQueue = true; loadAndPlay(P.upNext.shift()); return; }
+  if (P.idx + 1 < P.ctx.length) { P.idx++; P.fromQueue = false; loadAndPlay(P.ctx[P.idx]); return; }
+  if (P.ctx.length && P.repeat === 'all') {
+    if (P.shuffle) P.ctx = shuffled(P.orig);
+    P.idx = 0;
+    P.fromQueue = false;
+    loadAndPlay(P.ctx[0]);
+    return;
+  }
+  if (P.ctx.length) { P.idx = 0; P.fromQueue = false; loadAndPlay(P.ctx[0], { autoplay: false }); }
+}
+
+// skip: va directa a la anterior; si no, primero vuelve al principio de la canción.
+function prev({ skip = false } = {}) {
+  if (!P.cur) return;
+  if (!skip && curTime() > 3) { seekTo(0); return; }
+  if (P.fromQueue && P.idx >= 0) { P.fromQueue = false; loadAndPlay(P.ctx[P.idx], { dir: -1 }); return; }
+  if (P.idx > 0) { P.idx--; loadAndPlay(P.ctx[P.idx], { dir: -1 }); return; }
+  if (P.repeat === 'all' && P.ctx.length) { P.idx = P.ctx.length - 1; loadAndPlay(P.ctx[P.idx], { dir: -1 }); return; }
+  seekTo(0);
+}
+
+function seekTo(t) {
+  if (switching || (pendingSeek && !(audio.duration > 0))) { pendingSeek = t; updateProgress(); return; }
+  try { audio.currentTime = t; } catch { /* aún sin cargar */ }
+  updateProgress();
+}
+
+function togglePlay() {
+  if (!P.cur) {
+    unlockAudio();
+    const ids = sortedSongs('added').map((t) => t.id);
+    if (ids.length) playContext(ids, 0, 'Toda tu música', { type: 'songs' }, { shuffle: true });
+    return;
+  }
+  if (!audio.src.startsWith('blob:')) { // recién abierta: el audio de la última canción aún se está leyendo
+    unlockAudio();
+    loadAndPlay(P.cur, { at: pendingSeek });
+    return;
+  }
+  unlocked = true;
+  if (audio.paused) audio.play().catch(() => {});
+  else audio.pause();
+}
+
+function toggleShuffle() {
+  P.shuffle = !P.shuffle;
+  if (P.ctx.length) {
+    const last = P.idx >= 0 ? P.ctx[P.idx] : null;
+    if (P.shuffle) {
+      const rest = P.orig.slice();
+      if (last != null) {
+        const i = rest.indexOf(last);
+        if (i >= 0) rest.splice(i, 1);
+        P.ctx = [last, ...shuffled(rest)];
+        P.idx = 0;
+      } else {
+        P.ctx = shuffled(rest);
+        P.idx = -1;
+      }
+    } else {
+      P.ctx = P.orig.slice();
+      P.idx = last != null ? Math.max(0, P.orig.indexOf(last)) : -1;
+    }
+  }
+  toast(P.shuffle ? 'Aleatorio activado' : 'Aleatorio desactivado', { ms: 1400 });
+  prepareNext();
+  saveQueueSoon();
+  updateControls();
+}
+
+function cycleRepeat() {
+  P.repeat = P.repeat === 'off' ? 'all' : P.repeat === 'all' ? 'one' : 'off';
+  toast({ off: 'Repetir desactivado', all: 'Repetir la lista', one: 'Repetir esta canción' }[P.repeat], { ms: 1400 });
+  prepareNext();
+  saveQueueSoon();
+  updateControls();
+}
+
+function playNextIds(ids) {
+  ids = ids.filter((id) => S.tracks.has(id));
+  if (!ids.length) return;
+  if (!P.cur) { playContext(ids, 0, 'Tu cola'); return; }
+  P.upNext.unshift(...ids);
+  prepareNext();
+  saveQueueSoon();
+  toast(ids.length === 1 ? 'Sonará a continuación' : `${plural(ids.length, 'canción sonará', 'canciones sonarán')} a continuación`);
+}
+
+function addToQueue(ids) {
+  ids = ids.filter((id) => S.tracks.has(id));
+  if (!ids.length) return;
+  if (!P.cur) { playContext(ids, 0, 'Tu cola'); return; }
+  P.upNext.push(...ids);
+  prepareNext();
+  saveQueueSoon();
+  toast(ids.length === 1 ? 'Añadida a la cola' : `${plural(ids.length, 'canción añadida', 'canciones añadidas')} a la cola`);
+}
+
+function dropFromQueue(id) {
+  P.upNext = P.upNext.filter((x) => x !== id);
+  const before = P.ctx.slice(0, P.idx + 1).filter((x) => x === id).length;
+  P.ctx = P.ctx.filter((x) => x !== id);
+  P.idx = Math.min(P.idx - before, P.ctx.length - 1);
+  P.orig = P.orig.filter((x) => x !== id);
+  if (prepared && prepared.id === id) { URL.revokeObjectURL(prepared.url); prepared = null; }
+}
+
+function stopPlayer() {
+  loadToken++;
+  switching = false;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  if (curURL) URL.revokeObjectURL(curURL);
+  curURL = null;
+  P.cur = null;
+  if (playerOpen) closePlayer();
+  updateMini();
+  applyColors(null);
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+}
+
+// La cola solo se guarda cuando cambia; la posición, que cambia siempre, va aparte y ocupa muy poco.
+let saveQTimer = 0;
+let queueDirty = false;
+function saveQueueSoon() { queueDirty = true; clearTimeout(saveQTimer); saveQTimer = setTimeout(saveQueue, 700); }
+function saveQueue() {
+  const pos = { id: P.cur, at: curTime() };
+  if (!queueDirty) return DB.put('kv', pos, 'pos').catch(() => {});
+  queueDirty = false;
+  const q = {
+    ctx: P.ctx, orig: P.orig, idx: P.idx, upNext: P.upNext, cur: P.cur, fromQueue: P.fromQueue,
+    ctxName: P.ctxName, ctxRef: P.ctxRef, shuffle: P.shuffle, repeat: P.repeat, pos: pos.at,
+  };
+  return DB.batch(['kv'], (s) => { s('kv').put(q, 'queue'); s('kv').put(pos, 'pos'); }).catch(() => {});
+}
+
+// Recupera la última cola. Devuelve la canción que sonaba y por dónde iba.
+function restoreQueue(q, pos) {
+  if (!q) return null;
+  const ok = (id) => S.tracks.has(id);
+  P.shuffle = !!q.shuffle;
+  P.repeat = q.repeat || 'off';
+  if (!q.cur || !ok(q.cur)) return null;
+  P.ctx = (q.ctx || []).filter(ok);
+  P.orig = (q.orig || []).filter(ok);
+  P.upNext = (q.upNext || []).filter(ok);
+  P.idx = Math.min(P.ctx.indexOf(q.cur) >= 0 && !q.fromQueue ? P.ctx.indexOf(q.cur) : q.idx, P.ctx.length - 1);
+  P.fromQueue = !!q.fromQueue;
+  P.ctxName = q.ctxName || '';
+  P.ctxRef = q.ctxRef || null;
+  P.cur = q.cur;
+  return { id: q.cur, at: (pos && pos.id === q.cur ? pos.at : q.pos) || 0 };
+}
+
+function onTrackChange(t, dir = 1) {
+  applyColors(t.artId ? artColors.get(t.artId) || null : null);
+  markPlaying();
+  updateMini(dir);
+  updatePlayerUI(dir);
+  setMediaSession(t);
+  prepareNext();
+  saveQueueSoon();
+  NAV.stacks.home[0].stale = true; // «Escuchado hace poco» ha cambiado
+  if (playerOpen && lyricsMode) renderLyrics();
+  if (sheet?.kind === 'queue') queueSheet(); // la cola abierta enseña siempre lo que suena
+}
+
+// Marca en las listas la canción que suena.
+function markPlaying(root = document) {
+  for (const row of root.querySelectorAll('.row.track.playing')) if (row.dataset.id !== P.cur) row.classList.remove('playing');
+  if (P.cur) for (const row of root.querySelectorAll(`.row.track[data-id="${CSS.escape(P.cur)}"]`)) row.classList.add('playing');
+}
+
+// Pantalla de bloqueo, auriculares y mandos.
+const artDataURLs = new Map();
+function blobToDataURL(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+}
+// El sistema enseña la carátula entera: las miniaturas de vídeo salían con franjas negras a los lados. Se recorta al cuadrado
+// del centro y, si es un vídeo apaisado metido en una foto 4:3, también se quitan las franjas de arriba y abajo.
+async function squareArt(blob) {
+  if (typeof createImageBitmap !== 'function') return blobToDataURL(blob);
+  const bmp = await createImageBitmap(blob);
+  const { width: w, height: h } = bmp;
+  let side = Math.min(w, h);
+  if (Math.abs(w / h - 4 / 3) < 0.02) {
+    const c = document.createElement('canvas');
+    c.width = 24;
+    c.height = 48;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0, 24, 48);
+    const dark = (from, to) => { const d = g.getImageData(0, from, 24, to - from).data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, d[i], d[i + 1], d[i + 2]); return m < 26; };
+    if (dark(0, 5) && dark(43, 48) && !dark(8, 40)) side = Math.round(h * 0.75);
+  }
+  if (side === w && side === h) { bmp.close?.(); return blobToDataURL(blob); }
+  const c = document.createElement('canvas');
+  c.width = side;
+  c.height = side;
+  c.getContext('2d', { alpha: false }).drawImage(bmp, (w - side) / 2, (h - side) / 2, side, side, 0, 0, side, side);
+  bmp.close?.();
+  return c.toDataURL('image/jpeg', 0.9);
+}
+function setMediaSession(t) {
+  if (!('mediaSession' in navigator)) return;
+  const set = (artwork) => {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist || '', album: t.album || '', artwork });
+    } catch { /* navegador sin soporte completo */ }
+  };
+  const ready = t.artId && artDataURLs.get(t.artId);
+  if (ready) { set([{ src: ready, sizes: '900x900', type: 'image/jpeg' }]); return; }
+  set([{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }]);
+  if (!t.artId) return;
+  const load = async () => {
+    const a = await loadArt(t.artId, 'full');
+    if (!a || P.cur !== t.id) return;
+    const src = await squareArt(a.blob('full'));
+    artDataURLs.set(t.artId, src);
+    if (artDataURLs.size > 3) artDataURLs.delete(artDataURLs.keys().next().value);
+    if (P.cur === t.id) set([{ src, sizes: '900x900', type: 'image/jpeg' }]);
+  };
+  // Con la app a la vista se deja para cuando terminen las animaciones.
+  if (document.hidden) load().catch(() => {}); else whenIdle(() => load().catch(() => {}));
+}
+function updatePositionState() {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  const d = audio.duration;
+  if (!Number.isFinite(d) || d <= 0) return;
+  try { navigator.mediaSession.setPositionState({ duration: d, playbackRate: audio.playbackRate || 1, position: Math.min(audio.currentTime, d) }); } catch { /* nada */ }
+}
+if ('mediaSession' in navigator) {
+  const h = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch { /* acción no soportada */ } };
+  h('play', () => { if (P.cur && audio.src.startsWith('blob:')) audio.play().catch(() => {}); else togglePlay(); });
+  h('pause', () => audio.pause());
+  h('previoustrack', () => prev());
+  h('nexttrack', () => next());
+  h('seekto', (d) => { if (d.seekTime != null) seekTo(d.seekTime); });
+}
+
+audio.addEventListener('play', onPlayState);
+audio.addEventListener('pause', () => { onPlayState(); if (!switching) saveQueue(); });
+audio.addEventListener('playing', () => { errorStreak = 0; updatePositionState(); });
+audio.addEventListener('loadedmetadata', () => {
+  if (!audio.src.startsWith('blob:')) return;
+  if (pendingSeek) {
+    const t = pendingSeek;
+    pendingSeek = 0;
+    try { audio.currentTime = t; } catch { /* nada */ }
+  }
+  const t = curTrack();
+  if (t && Number.isFinite(audio.duration) && audio.duration > 0 && Math.abs((t.duration || 0) - audio.duration) > 1.5) {
+    t.duration = Math.round(audio.duration * 100) / 100;
+    saveSoon(t);
+  }
+  updatePositionState();
+  updateProgress();
+});
+audio.addEventListener('seeked', () => { updatePositionState(); lyricsTick(); });
+audio.addEventListener('ended', () => {
+  if (!audio.src.startsWith('blob:') || switching) return;
+  countPlay();
+  next(true);
+});
+audio.addEventListener('error', () => {
+  if (!P.cur || switching || !audio.src.startsWith('blob:')) return;
+  const t = curTrack();
+  errorStreak++;
+  toast(`No se puede reproducir «${t ? t.title : 'esta canción'}» en este dispositivo`, { ms: 3500 });
+  if (errorStreak < 3 && (P.upNext.length || P.idx + 1 < P.ctx.length)) setTimeout(() => next(), 900);
+});
+function countPlay() {
+  const t = curTrack();
+  if (!t || counted) return;
+  counted = true;
+  t.playCount = (t.playCount || 0) + 1;
+  S.ver++;
+  saveSoon(t);
+}
+let lastQueueSave = 0;
+audio.addEventListener('timeupdate', () => {
+  if (switching || !audio.src.startsWith('blob:')) return;
+  if (!document.hidden) updateProgress();
+  if (!counted && audio.currentTime > Math.min(30, (audio.duration || 60) * 0.5)) countPlay();
+  if (Date.now() - lastQueueSave > 5000) { lastQueueSave = Date.now(); saveQueue(); }
+  if (!lyTimer) lyricsTick();
+});
+
+function onPlayState() {
+  const paused = audio.paused;
+  if (switching && paused) return; // solo está cambiando de canción
+  document.body.classList.toggle('paused', paused);
+  setPausedArt(paused);
+  $('.mini-toggle').setAttribute('aria-label', paused ? 'Reproducir' : 'Pausar');
+  $('.p-play').setAttribute('aria-label', paused ? 'Reproducir' : 'Pausar');
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = paused ? 'paused' : 'playing';
+  updatePositionState();
+  lyricsTick();
+}
+
+// ═════════════════════════ Letras ═════════════════════════
+
+const transcriber = new Transcriber();
+const noLyrics = (t) => t.lyrics !== 'found' && t.lyrics !== 'instrumental';
+// En cada canción se apunta con qué buscador (lyV) y cuándo (lyAt) se miró en internet, si la letra la hizo la IA (lyAI;
+// 'old' es la de antes de la 2.3, que fallaba mucho) y los resultados que se han descartado (lyNo).
+const LY_AGAIN = 21 * 864e5; // la colección crece a diario: lo que hoy no está puede estar dentro de unas semanas
+const lyDue = (t) => (noLyrics(t) || !!t.lyAI) && (t.lyV !== SEARCH_V || Date.now() - (t.lyAt || 0) > LY_AGAIN);
+const dueIds = () => allTracks().filter(lyDue).sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || b.addedAt - a.addedAt).map((t) => t.id); // primero, lo que más se escucha
+
+async function getLyricsRec(id) {
+  if (lyricsMem.has(id)) return lyricsMem.get(id);
+  const r = (await DB.get('lyrics', id).catch(() => null)) || null;
+  if (lyricsMem.size > 30) lyricsMem.delete(lyricsMem.keys().next().value);
+  lyricsMem.set(id, r);
+  return r;
+}
+
+async function setLyricsRec(id, rec) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  if (rec) {
+    rec.updatedAt = Date.now();
+    rec.offset = rec.offset || 0;
+    await DB.put('lyrics', rec, id);
+    lyricsMem.set(id, rec);
+    t.lyrics = rec.instrumental ? 'instrumental' : 'found';
+  } else {
+    await DB.del('lyrics', id);
+    lyricsMem.set(id, null);
+    t.lyrics = 'none';
+  }
+  if (rec?.source === 'ai') t.lyAI = rec.v ? 'new' : 'old'; else delete t.lyAI;
+  tellLyrics(id, rec); // para encontrarla al buscar
+  await DB.put('tracks', t);
+  emitLyrics(id);
+}
+
+// Con la letra encontrada se sabe cómo se llama de verdad la canción y de quién es (para «Arreglar títulos y artistas»).
+function knowReal(t, rec) {
+  if (rec.source === 'lrclib' && rec.ref?.trackName && rec.ref.artistName && !rec.guess) t.real = [rec.ref.trackName, rec.ref.artistName];
+}
+
+// Una letra que se borra no debe volver sola: si vino de internet, ese resultado queda descartado.
+async function dropLyrics(id) {
+  const t = S.tracks.get(id);
+  const rec = await getLyricsRec(id);
+  if (!t) return;
+  delete t.real;
+  if (rec?.ref?.id) {
+    t.lyNo = [...new Set([...(t.lyNo || []), rec.ref.id])];
+    Object.assign(t, { lyV: SEARCH_V, lyAt: Infinity });
+  }
+  await setLyricsRec(id, null);
+  t.lyrics = 'notfound';
+  await DB.put('tracks', t);
+  emitLyrics(id);
+}
+
+function emitLyrics(id) {
+  if (P.cur === id && playerOpen && lyricsMode) renderLyrics();
+  if (lyricSheetId === id && sheet) openLyricsSheet(id);
+}
+
+// ─── En internet ───
+
+// Busca la letra de una canción. rank: 0 en segundo plano, 1 la que suena, 2 la que se pide a mano (pasan delante).
+// Devuelve si la ha encontrado. Si falla la conexión da error y la canción sigue pendiente.
+const finding = new Map();   // id → búsqueda en marcha
+function findFor(t, rank = 1, signal = undefined) {
+  const { id } = t;
+  if (finding.has(id)) return finding.get(id);
+  const work = async () => {
+    let told = noLyrics(t) && !jobs.has(id); // si ya hay una letra, se sigue viendo mientras tanto
+    if (told) { jobs.set(id, { kind: 'search' }); emitLyrics(id); }
+    try {
+      let rec = null;
+      try { rec = await findLyrics(t, { rank, signal, skip: t.lyNo }); } catch (e) {
+        if (e.transient || e.cancelled) throw e;
+        console.warn('Letra:', t.title, e); // el servicio no admite esta consulta: como si no estuviera
+      }
+      if (S.tracks.get(id) !== t) return false; // se ha borrado mientras tanto
+      Object.assign(t, { lyV: SEARCH_V, lyAt: Date.now() });
+      if (jobs.get(id)?.kind === 'search') jobs.delete(id);
+      if (rec && (noLyrics(t) || t.lyAI)) { told = false; knowReal(t, rec); await setLyricsRec(id, { ...rec, v: SEARCH_V }); return true; }
+      if (noLyrics(t)) t.lyrics = 'notfound';
+      await DB.put('tracks', t);
+      return false;
+    } finally {
+      finding.delete(id);
+      if (jobs.get(id)?.kind === 'search') jobs.delete(id);
+      if (told) emitLyrics(id);
+    }
+  };
+  const p = work();
+  finding.set(id, p);
+  return p;
+}
+
+async function fetchLyricsNow(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  if (navigator.onLine === false) { toast('Sin conexión: no se puede buscar la letra'); return; }
+  try {
+    toast(await findFor(t, 2) ? 'Letra encontrada' : 'No aparece en internet. Prueba con otro nombre o genérala con IA', { ms: 3500 });
+  } catch (e) {
+    if (!e.cancelled) toast('No se ha podido buscar la letra. Inténtalo más tarde');
+  }
+}
+
+// Al poner una canción se busca su letra, y también la de la siguiente para que esté lista cuando empiece.
+function lyricsOnPlay(t) {
+  if (!S.settings.autoLyrics || navigator.onLine === false) { maybeAutoAI(t); return; }
+  const soon = () => { const n = S.tracks.get(peekNext()); if (n && n !== t && P.cur === t.id && lyDue(n)) findFor(n, 0).catch(() => {}); };
+  if (lyDue(t)) findFor(t, 1).then(() => maybeAutoAI(t)).catch(() => {}).then(soon);
+  else { maybeAutoAI(t); soon(); }
+}
+
+// Buscar en segundo plano: una canción detrás de otra, al ritmo que admite el servicio. Lo pendiente está apuntado en cada
+// canción, así que si se corta (sin conexión, app cerrada) sigue por donde iba.
+const LY = { list: [], now: null, total: 0, done: 0, found: 0, run: null, asked: false };
+
+function queueLyrics(ids, { asked = false } = {}) {
+  if (!LY.run && !LY.list.length) Object.assign(LY, { total: 0, done: 0, found: 0, asked: false });
+  const have = new Set([LY.now, ...LY.list]);
+  const fresh = ids.filter((id) => !have.has(id));
+  LY.list.push(...fresh);
+  LY.total += fresh.length;
+  LY.asked ||= asked;
+  pumpLyrics();
+}
+
+async function pumpLyrics() {
+  if (LY.run) return;
+  if (!LY.list.length || navigator.onLine === false) { paintLyJob(); return; }
+  const run = LY.run = new AbortController();
+  const tries = new Map();
+  let bad = 0; // fallos de conexión seguidos
+  paintLyJob();
+  while (LY.list.length && !run.signal.aborted && navigator.onLine !== false) {
+    const id = LY.now = LY.list.shift();
+    const t = S.tracks.get(id);
+    let again = false;
+    if (t && lyDue(t)) {
+      try { await findFor(t, 0, run.signal); bad = 0; } catch (e) {
+        if (run.signal.aborted) break;
+        bad++;
+        tries.set(id, (tries.get(id) || 0) + 1);
+        again = tries.get(id) < 4; // más tarde se vuelve a intentar; y si no, la próxima vez que se abra Onda
+      }
+    }
+    LY.now = null;
+    if (again) LY.list.push(id); else { LY.done++; if (t && !noLyrics(t) && !t.lyAI) LY.found++; }
+    paintLyJob();
+    if (bad) await pause(Math.min(60000, 1200 * 2 ** bad), run.signal);
+  }
+  if (LY.run === run) LY.run = null;
+  if (!LY.list.length && !run.signal.aborted) {
+    const { found, total, asked } = LY;
+    if (S.settings.lyJob) { S.settings.lyJob = false; saveSettings(); }
+    if (total && !document.hidden && (asked || found > 4)) toast(found ? `${plural(found, 'letra encontrada', 'letras encontradas')}${found < total ? `. ${plural(total - found, 'canción no aparece', 'canciones no aparecen')} en internet` : ''}` : 'No aparecen en internet', { ms: 4500 });
+    Object.assign(LY, { total: 0, done: 0, found: 0, asked: false });
+  }
+  paintLyJob(true);
+}
+// Espera que se acaba antes si se cancela, vuelve la conexión o se vuelve a la app.
+const pause = (ms, signal) => new Promise((r) => {
+  const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); LY.wake = null; r(); };
+  const timer = setTimeout(end, ms);
+  signal.addEventListener('abort', end);
+  LY.wake = end;
+});
+function stopLySearch() {
+  LY.run?.abort();
+  Object.assign(LY, { list: [], now: null, total: 0, done: 0, found: 0, run: null });
+  if (S.settings.lyJob) { S.settings.lyJob = false; saveSettings(); }
+  paintLyJob(true);
+}
+window.addEventListener('online', () => { LY.wake?.(); pumpLyrics(); });
+window.addEventListener('offline', () => paintLyJob());
+
+// Las celdas de Ajustes y de «Sin letra» que cuentan cómo va el trabajo.
+function lyCells() {
+  const meter = (k) => `<span class="meter"><i style="transform:scaleX(${clamp(k).toFixed(3)})"></i></span>`;
+  const cells = [];
+  if (LY.run || LY.list.length) {
+    const off = navigator.onLine === false;
+    cells.push(`<div class="cell" data-k="ly-run"><span class="grow">${off ? 'Búsqueda de letras en pausa' : 'Buscando letras'}<small>${off ? 'Sin conexión. Sigue sola cuando vuelva.' : `${plural(LY.found, 'encontrada', 'encontradas')}. Puedes seguir usando Onda.`}</small>${meter(LY.done / (LY.total || 1))}</span><span class="val">${nf.format(LY.done)} de ${nf.format(LY.total)}</span><button class="btn small" data-act="ly-stop">Parar</button></div>`);
+  } else {
+    const n = dueIds().length;
+    if (n) cells.push(`<button class="cell action" data-k="ly-due" data-act="fetch-missing"><span class="grow">Buscar las letras que faltan</span><span class="val">${nf.format(n)}</span></button>`);
+  }
+  if (AIQ.total > 1) {
+    const { id } = AIQ.now || {};
+    const pct = jobs.get(id)?.phase === 'transcribe' ? jobs.get(id).progress || 0 : 0;
+    cells.push(`<div class="cell" data-k="ai-run"><span class="grow">Generando letras con IA<small>${esc(AIQ.wait || S.tracks.get(id)?.title || 'Preparando…')}</small>${meter((AIQ.done + pct / 100) / AIQ.total)}</span><span class="val">${nf.format(Math.min(AIQ.total, AIQ.done + 1))} de ${nf.format(AIQ.total)}</span><button class="btn small" data-act="ly-cancel">Parar</button></div>`);
+  } else if (!LY.run) {
+    const n = aiTodo().length;
+    if (n) cells.push(`<button class="cell action" data-k="ai-due" data-act="ai-missing"><span class="grow">Generar con IA las que no están en internet</span><span class="val">${nf.format(n)}</span></button>`);
+  }
+  return cells.join('');
+}
+
+let lyPaint = 0;
+let lyListAt = 0;
+function paintLyJob(end = false) {
+  if (end) staleAll();
+  if (lyPaint && !end) return;
+  clearTimeout(lyPaint);
+  lyPaint = setTimeout(() => {
+    lyPaint = 0;
+    if (document.hidden || !shown?.el) return;
+    if (playerOpen) { viewDirty = true; return; }
+    const box = $('.ly-job', shown.el);
+    if (box) morph(box, lyCells());
+    // En «Sin letra» van desapareciendo las que ya la tienen, sin mover la lista mientras se usa.
+    if (shown.v === 'list' && shown.key === 'nolyrics' && (end || (Date.now() - lyListAt > 5000 && Date.now() - lastTouch > 2500))) { lyListAt = Date.now(); render(); }
+  }, end ? 0 : 250);
+}
+
+// ─── Con IA ───
+
+const AIQ = { list: [], now: null, total: 0, done: 0, wait: '' };   // list: [{ id, auto }]
+const aiBusy = () => !!AIQ.now;
+// Una sesión de una hora no cabe en la memoria de un móvil.
+const AI_MAX = 15 * 60;
+const tooLong = (t) => S.settings.aiModel !== 'cloud' && t.duration > AI_MAX;
+// Las que la IA puede hacer: no están en internet, o las hizo la IA de antes, que casi nunca acertaba.
+const aiTodo = () => allTracks().filter((t) => !lyDue(t) && !t.lyMute && !tooLong(t) && (t.lyrics === 'notfound' || t.lyAI === 'old'));
+const whenSeen = () => new Promise((r) => {
+  if (!document.hidden) { r(); return; }
+  const f = () => { if (document.hidden) return; document.removeEventListener('visibilitychange', f); r(); };
+  document.addEventListener('visibilitychange', f);
+});
+
+let aiAsked = false;
+async function maybeAutoAI(t) {
+  if (!S.settings.autoAI || t.lyrics !== 'notfound' || t.lyMute || tooLong(t) || P.cur !== t.id) return;
+  if (await aiReady()) { queueAI([t.id], { auto: true }); return; }
+  if (aiAsked) return;
+  aiAsked = true; // no se descargan cientos de megas sin preguntar
+  toast(`Para generar esta letra hay que descargar la IA (${AI_MODELS[S.settings.aiModel].size})`, { ms: 7000, action: { label: 'Descargar', fn: () => queueAI([t.id]) } });
+}
+
+// ¿Está descargado el modelo elegido?
+async function aiReady() {
+  if (S.settings.aiModel === 'cloud') return true;
+  const { keys } = await aiFiles().catch(() => ({ keys: [] }));
+  return keys.some((r) => r.url.includes(`${AI_MODELS[S.settings.aiModel].id}/`) && /decoder/.test(r.url));
+}
+
+async function aiAllowed() {
+  if (await aiReady()) return true;
+  if (navigator.onLine === false) { toast('La primera vez la IA necesita internet para descargarse', { ms: 3500 }); return false; }
+  const m = AI_MODELS[S.settings.aiModel];
+  return confirmSheet({ title: '¿Descargar la IA?', text: `Ocupa ${m.size.replace('≈ ', 'unos ')} y solo se descarga una vez: después funciona sin conexión. Mejor con wifi.`, yes: 'Descargar', danger: false });
+}
+
+function queueAI(ids, { auto = false } = {}) {
+  if (!aiBusy() && !AIQ.list.length) Object.assign(AIQ, { total: 0, done: 0, wait: '' });
+  for (const id of ids) {
+    if (AIQ.now?.id === id || AIQ.list.some((x) => x.id === id)) continue;
+    AIQ.list.push({ id, auto });
+    AIQ.total++;
+  }
+  pumpAI();
+}
+
+function aiErrorText(e) {
+  const m = String(e && e.message);
+  if (e?.code === 'key') return 'Groq no acepta la clave. Revísala en Ajustes';
+  if (e?.code === 'limit') return `Has llegado al límite gratuito de Groq. ${e.after > 90 ? `Podrás seguir dentro de ${plural(Math.ceil(e.after / 60), 'minuto', 'minutos')}` : 'Inténtalo dentro de un momento'}`;
+  if (e?.code === 'long') return `Es demasiado larga para la IA del dispositivo (máximo ${AI_MAX / 60} minutos)`;
+  if (e?.code === 'size') return 'Es demasiado larga para la IA por internet';
+  if (e?.code === 'net') return 'No se ha podido conectar con Groq. Inténtalo más tarde';
+  if (e?.code === 'load') return navigator.onLine === false ? 'La primera vez la IA necesita internet para descargarse' : 'No se ha podido descargar la IA. Revisa la conexión e inténtalo otra vez';
+  if (navigator.onLine === false || /fetch|network|import|load/i.test(m)) return 'La primera vez la IA necesita internet para descargar el modelo';
+  if (/decode|EncodingError|audio/i.test(m)) return 'No se ha podido leer el audio de esta canción';
+  if (/memory|allocation|OOM/i.test(m)) return 'El dispositivo se ha quedado sin memoria. Prueba con la IA rápida, en Ajustes';
+  return 'No se ha podido generar la letra';
+}
+
+// Si el móvil se queda sin memoria, cierra la app a mitad de camino. Se apunta antes de empezar para saberlo al volver a abrirla.
+const AI_MARK = 'onda-ia';
+let aiMark = ''; // modelo que está trabajando ahora mismo
+function markAI(v) { try { if (v) localStorage.setItem(AI_MARK, v); else localStorage.removeItem(AI_MARK); } catch { /* sin localStorage */ } }
+function checkAICrash() {
+  let v = null;
+  try { v = localStorage.getItem(AI_MARK); } catch { /* nada */ }
+  markAI('');
+  if (!v || v.endsWith('|')) return; // no estaba trabajando, o la app no estaba a la vista: la cerró el usuario
+  if (v === 'small' && S.settings.aiModel === 'small') {
+    S.settings.aiModel = 'base';
+    saveSettings();
+    toast('La IA precisa no cabe en la memoria de este dispositivo. A partir de ahora se usa la rápida', { ms: 7000 });
+  } else toast('La IA se ha quedado sin memoria. En Ajustes puedes usar la que funciona por internet', { ms: 7000 });
+}
+
+async function hearSong(blob, long, onProgress) {
+  const { aiModel: model, aiLang: language } = S.settings;
+  if (model === 'cloud' && groqKey) {
+    const { transcribeCloud } = await import('./cloud.js');
+    AIQ.stop = new AbortController();
+    return { model, ...(await transcribeCloud(blob, { key: groqKey, language, onProgress, signal: AIQ.stop.signal })) };
+  }
+  if (long) throw Object.assign(new Error('Demasiado larga'), { code: 'long' });
+  const k = model === 'cloud' ? 'small' : model;
+  markAI(document.hidden ? `${k}|` : k);
+  aiMark = k;
+  try { return { model: k, ...(await transcriber.transcribe(blob, { model: k, language, onProgress })) }; } finally { aiMark = ''; markAI(''); }
+}
+
+async function pumpAI() {
+  if (aiBusy()) return;
+  let last = null;
+  while ((AIQ.now = AIQ.list.shift())) {
+    const { id, auto } = AIQ.now;
+    if (auto) await whenSeen(); // con la app detrás, la memoria que gasta la IA podría cortar la música
+    const t = S.tracks.get(id);
+    const before = t && await getLyricsRec(id);
+    // Si la petición es automática y mientras tanto ha aparecido en internet, no hace falta.
+    if (!t || (auto && !noLyrics(t) && t.lyAI !== 'old')) { AIQ.done++; continue; }
+    const blob = await audioOf(t).catch(() => null);
+    if (!blob) { AIQ.done++; toast(`No se puede leer «${t.title}»`); continue; }
+    if (audio.paused) stayAwake(true); // si no suena nada, al apagarse la pantalla se pararía
+    jobs.set(id, { kind: 'ai', phase: 'decode' });
+    emitLyrics(id);
+    paintLyJob();
+    try {
+      const r = await hearSong(blob, tooLong(t), (p) => { jobs.set(id, { kind: 'ai', ...p }); emitLyrics(id); paintLyJob(); });
+      jobs.delete(id);
+      last = await keepAI(t, before, r);
+    } catch (e) {
+      jobs.delete(id);
+      emitLyrics(id);
+      if (e.cancelled) { AIQ.now = null; break; }
+      console.warn(e);
+      last = aiErrorText(e);
+      if (e.code === 'limit' && AIQ.list.length) { AIQ.list.unshift({ id, auto }); AIQ.now = null; waitLimit(e.after); break; }
+      if (['key', 'net', 'load'].includes(e.code)) AIQ.list.length = 0; // a las demás les pasaría lo mismo
+      if (auto && AIQ.total === 1) last = null;
+    }
+    AIQ.done++;
+    if (last && (AIQ.total === 1 || !AIQ.list.length)) toast(AIQ.total > 1 && AIQ.done >= AIQ.total ? 'Letras generadas con IA' : last, { ms: 4500 });
+  }
+  if (!importing) stayAwake(false);
+  if (!AIQ.wait) Object.assign(AIQ, { now: null, total: 0, done: 0 });
+  paintLyJob(true);
+}
+
+// Guarda lo que ha oído la IA. Devuelve lo que hay que decirle al usuario.
+async function keepAI(t, before, r) {
+  const { id } = t;
+  const now = await getLyricsRec(id);
+  if (now && now.updatedAt !== before?.updatedAt) return 'Ha aparecido la letra en internet: se queda esa'; // mejor que la de la IA
+  const text = before && !before.lrc && before.source !== 'ai' ? before.plain : '';
+  if (text) {
+    // La letra ya era buena pero sin tiempos: solo se le ponen.
+    const timed = timeLines(text, r.segments || r.lines.map((l) => ({ start: l.t, end: l.t + 3, text: l.text })), t.duration);
+    emitLyrics(id);
+    if (!timed) return 'La IA no ha podido seguir esta letra. Se queda como estaba';
+    await setLyricsRec(id, { ...before, lrc: toLRC(timed), timed: true, offset: 0 });
+    return `La letra de «${t.title}» ya va con la música`;
+  }
+  if (!r.lines.length) {
+    t.lyMute = true;
+    if (t.lyAI === 'old') await dropLyrics(id); // lo que había tampoco servía
+    await DB.put('tracks', t);
+    emitLyrics(id);
+    return 'La IA no distingue la voz en esta canción';
+  }
+  await setLyricsRec(id, { lrc: toLRC(r.lines), plain: null, source: 'ai', model: r.model, lang: r.lang, weak: r.sure < -0.75, v: SEARCH_V, offset: 0 });
+  return `Letra generada para «${t.title}»`;
+}
+
+let limitTimer = 0;
+function waitLimit(after = 60) {
+  const at = new Date(Date.now() + after * 1000);
+  AIQ.wait = `Límite gratuito de Groq. Sigue a las ${at.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}`;
+  clearTimeout(limitTimer);
+  limitTimer = setTimeout(() => { AIQ.wait = ''; pumpAI(); }, after * 1000 + 1500);
+}
+
+function cancelAI() {
+  clearTimeout(limitTimer);
+  Object.assign(AIQ, { list: [], total: 0, done: 0, wait: '' });
+  AIQ.stop?.abort();
+  transcriber.cancel();
+  markAI('');
+  paintLyJob(true);
+}
+
+// Una sola vez, al llegar de la 2.2: se apunta qué letras hizo la IA de antes y se borra el modelo que usaba.
+async function lyricsUpgrade() {
+  if (S.settings.lyUp === SEARCH_V) return;
+  const changed = [];
+  for (let after = null, part; ; after = part[part.length - 1][0]) {
+    part = await DB.page('lyrics', after, 60);
+    for (const [id, rec] of part) {
+      const t = S.tracks.get(id);
+      if (!t || !rec) continue;
+      if (rec.source === 'ai' && !rec.v && !t.lyAI) { t.lyAI = 'old'; changed.push(t); } else if (rec.source === 'lrclib' && !t.real) { knowReal(t, rec); changed.push(t); }
+    }
+    if (part.length < 60) break;
+  }
+  if (changed.length) await DB.batch(['tracks'], (s) => changed.forEach((t) => s('tracks').put(t)));
+  if (self.caches && await caches.has('transformers-cache')) {
+    const cache = await caches.open('transformers-cache');
+    for (const r of await cache.keys()) if (/whisper-tiny|ort-wasm[^/]*asyncify/.test(r.url)) await cache.delete(r);
+  }
+  S.settings.lyUp = SEARCH_V;
+  saveSettings();
+}
+
+
+// ═════════════════════════ Navegación ═════════════════════════
+// Cada pantalla abierta conserva su contenido mientras esté en la pila: al volver está tal y como la dejaste.
+
+const NAV = { tab: 'home', stacks: { home: [{ v: 'home' }], search: [{ v: 'search', q: '' }], library: [{ v: 'library' }] } };
+const topEntry = () => NAV.stacks[NAV.tab][NAV.stacks[NAV.tab].length - 1];
+const view = $('#view');
+const shade = $('#shade');
+let shown = null;      // pantalla visible
+let trans = null;      // transición en marcha
+let lastTouch = 0;
+
+// ─── Historial del navegador ───
+// Una entrada por cada capa abierta (pantallas, reproductor y menús), para que el gesto o el botón de volver funcionen.
+// La app cambia al momento y el historial se pone al día después, sin que nadie tenga que esperarlo.
+
+let hDepth = 0;
+let hBusy = false;
+let hQueued = false;
+let hTimer = 0;
+const layers = () => NAV.stacks[NAV.tab].length - 1 + (playerOpen ? 1 : 0) + (sheet ? 1 : 0);
+
+function syncHistory() {
+  if (hQueued) return;
+  hQueued = true;
+  queueMicrotask(() => { hQueued = false; if (!hBusy) alignHistory(); });
+}
+function alignHistory() {
+  const want = layers();
+  document.documentElement.classList.toggle('deep', want > 0);
+  while (hDepth < want) history.pushState({ onda: ++hDepth }, '');
+  if (hDepth > want) {
+    hBusy = true;
+    hTimer = setTimeout(() => { hBusy = false; hDepth = layers(); }, 900); // por si el navegador no avisa
+    history.go(want - hDepth);
+  }
+}
+window.addEventListener('popstate', (ev) => {
+  const n = ev.state?.onda || 0;
+  hDepth = n;
+  if (hBusy) { clearTimeout(hTimer); hBusy = false; alignHistory(); return; }
+  // En iPhone, el gesto de volver ya trae su propia animación: no se repite.
+  const native = ev.hasUAVisualTransition === true;
+  for (let extra = layers() - n; extra > 0; extra--) {
+    if (sheet) dismissSheet({ native });
+    else if (playerOpen) dismissPlayer({ native });
+    else if (!popView({ native })) break;
+  }
+  syncHistory();
+});
+
+// ─── Abrir y cerrar pantallas ───
+
+// Suelta el contenido de una pantalla guardada. Si se vuelve a ella, se pinta de nuevo en el mismo punto.
+function dropPage(st, i) {
+  const e = st[i];
+  if (!e?.el || e === shown || e.el.isConnected) return;
+  e.el = null;
+  e.scrollers = null;
+  if (st[i + 1]) st[i + 1].origin = null;
+}
+
+function go(entry, el = null) {
+  const from = topEntry();
+  const art = el && (el.matches('.art') ? el : el.querySelector('.art'));
+  if (art) entry.origin = art;
+  const st = NAV.stacks[NAV.tab];
+  st.push(entry);
+  for (let i = 0; i < st.length - 3; i++) dropPage(st, i); // de las que quedan muy atrás basta con recordar dónde estaban
+  show(entry, { kind: playerOpen || playerMoving ? 'none' : 'push', from });
+  syncHistory();
+}
+
+function popView({ native = false } = {}) {
+  const st = NAV.stacks[NAV.tab];
+  if (st.length <= 1) return false;
+  const from = st.pop();
+  show(topEntry(), { kind: native ? 'none' : 'pop', from });
+  syncHistory();
+  return true;
+}
+
+function switchTab(tab) {
+  const st = NAV.stacks[NAV.tab];
+  if (tab === NAV.tab) {
+    if (st.length > 1) {
+      const from = st[st.length - 1];
+      st.length = 1;
+      show(st[0], { kind: 'pop', from });
+      syncHistory();
+    } else scrollToTop();
+    return;
+  }
+  const from = topEntry();
+  NAV.tab = tab;
+  updateTabs(true);
+  show(topEntry(), { kind: 'tab', from });
+  syncHistory();
+}
+
+function scrollToTop() {
+  const far = window.innerHeight * 3;
+  if (window.scrollY > far) window.scrollTo(0, far); // en listas muy largas no se recorre todo el camino
+  window.scrollTo({ top: 0, behavior: calm() ? 'auto' : 'smooth' });
+}
+
+function updateTabs(animate = false) {
+  for (const b of $$('#tabs button')) {
+    const on = b.dataset.tab === NAV.tab;
+    if (b.classList.contains('on') === on) continue;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-current', on ? 'page' : 'false');
+    if (b.dataset.tab === 'home') b.querySelector('use').setAttribute('href', on ? '#i-home-fill' : '#i-home');
+    if (on && animate && !calm()) spring(b.querySelector('svg'), { s: [0.8, 1] }, SPRING.bouncy);
+  }
+}
+
+// ─── Pintar una pantalla ───
+
+let listScope = new Map(); // listas de la pantalla que se está pintando (para saber qué reproducir)
+
+function paintPage(e) {
+  e.stale = false;
+  listScope = e.lists = new Map();
+  const v = (VIEWS[e.v] || VIEWS.home)(e);
+  e.title = v.title || '';
+  e.actions = v.actions || [];
+  if (!e.el) {
+    e.el = document.createElement('div');
+    e.el.className = 'page';
+    e.el._entry = e;
+    e.el.innerHTML = v.html;
+    MOUNT[e.v]?.(e);
+  } else {
+    // Si entran tarjetas nuevas por delante, el navegador se queda enganchado a la que se veía: aquí se vuelve al principio.
+    const atStart = $$('.shelf', e.el).filter((s) => !s.scrollLeft);
+    morph(e.el, v.html);
+    for (const s of atStart) if (s.scrollLeft) s.scrollLeft = 0;
+  }
+  mountLists(e.el, hydrateNow);
+  hydrate(e.el);
+  AFTER[e.v]?.(e);
+}
+
+// Todas las pantallas guardadas se volverán a pintar cuando se abran.
+function staleAll() { for (const st of Object.values(NAV.stacks)) for (const e of st) e.stale = true; }
+
+// Vuelve a pintar lo que se ve. Con el reproductor delante o en plena animación, espera.
+function render() {
+  staleAll();
+  if (!shown) { show(topEntry()); return; }
+  if (playerOpen) { viewDirty = true; return; }
+  if (isBusy()) { whenFree(render); return; }
+  refresh();
+}
+function refresh() {
+  viewDirty = false;
+  paintPage(shown);
+  updateBar(shown);
+}
+
+// ─── Transiciones ───
+
+function show(e, { kind = 'none', from = shown } = {}) {
+  trans?.end();
+  const a = from && from !== e && from.el?.isConnected ? from : null;
+  const y = window.scrollY;
+  if (a) {
+    a.scroll = y;
+    a.scrollers = $$('.shelf, .chips', a.el).filter((s) => s.scrollLeft).map((s) => [s, s.scrollLeft]);
+  }
+  if (!e.el || e.stale) paintPage(e);
+  if (kind !== 'none' && (!a || document.hidden)) kind = 'none';
+  if (kind !== 'none' && calm()) kind = 'tab';
+  if (a && (kind === 'push' || kind === 'pop')) {
+    a.el.classList.add('frozen'); // se queda quieta, en el mismo sitio, mientras entra la otra
+    a.el.scrollTop = y;
+  } else if (a) a.el.remove();
+  for (const el of [...view.children]) if (el !== e.el && el !== a?.el) el.remove();
+  if (!e.el.isConnected) view.append(e.el);
+  e.scrollers?.forEach(([s, x]) => { s.scrollLeft = x; });
+  window.scrollTo(0, e.scroll || 0);
+  shown = e;
+  markPlaying(e.el);
+  updateBar(e, kind);
+  if (kind === 'none') return;
+
+  const clean = [];
+  const t = {
+    end() {
+      if (trans !== t) return;
+      trans = null;
+      stop(e.el);
+      e.el.style.cssText = '';
+      if (a) {
+        stop(a.el);
+        a.el.remove();
+        a.el.classList.remove('frozen');
+        a.el.style.cssText = '';
+      }
+      stop(shade);
+      shade.hidden = true;
+      clean.forEach((f) => f());
+    },
+  };
+  trans = t;
+  const moves = kind === 'tab' ? [tabIn(e)] : kind === 'push' ? pushIn(e, a, clean) : popOut(e, a, clean);
+  hold(Promise.all(moves)).then(() => t.end());
+}
+
+const tabIn = (e) => (calm()
+  ? fade(e.el, 0, 1, 140)
+  : run(e.el, sample({ response: 0.28, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(0, 9 * (1 - p)) }))));
+
+const visible = (r) => r.width > 0 && r.bottom > 50 && r.top < window.innerHeight - 60 && r.right > 8 && r.left < window.innerWidth - 8;
+
+// Entra desde la derecha y empuja a la anterior; si tocaste una portada, la portada vuela a su sitio.
+function pushIn(e, a, clean) {
+  const cover = e.el.querySelector('.hero .cover');
+  const o = e.origin?.isConnected ? e.origin : null;
+  if (cover && o && visible(o.getBoundingClientRect())) return coverIn(e, a, cover, o, clean);
+  const d = window.innerWidth > 776 ? 70 : view.clientWidth;
+  const k = sample(SPRING.page, (p) => p);
+  const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
+  e.el.style.zIndex = 3;
+  a.el.style.zIndex = 1;
+  a.el.style.transform = tf(-0.28 * d);
+  shade.hidden = false;
+  shade.style.opacity = 0.24;
+  return [
+    play(e.el, (p) => ({ transform: tf(d * (1 - p)), opacity: d === 70 ? clamp(p) : 1 })),
+    play(a.el, (p) => ({ transform: tf(-0.28 * d * p) })),
+    play(shade, (p) => ({ opacity: clamp(p) * 0.24 })),
+  ];
+}
+
+function popOut(e, a, clean) {
+  const cover = a.el.querySelector('.hero .cover');
+  const o = a.origin?.isConnected ? a.origin : null;
+  if (cover && o && visible(cover.getBoundingClientRect()) && visible(o.getBoundingClientRect())) return coverOut(e, a, cover, o, clean);
+  const d = window.innerWidth > 776 ? 70 : view.clientWidth;
+  const k = sample(SPRING.page, (p) => p);
+  const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
+  a.el.style.zIndex = 3;
+  a.el.style.transform = tf(d);
+  if (d === 70) a.el.style.opacity = 0;
+  e.el.style.zIndex = 1;
+  shade.hidden = false;
+  shade.style.opacity = 0;
+  return [
+    play(a.el, (p) => ({ transform: tf(d * p), opacity: d === 70 ? clamp(1 - p) : 1 })),
+    play(e.el, (p) => ({ transform: tf(-0.28 * d * (1 - p)) })),
+    play(shade, (p) => ({ opacity: (1 - clamp(p)) * 0.24 })),
+  ];
+}
+
+// Copia flotante de una portada para llevarla de una pantalla a otra.
+function flyer(cover, r, clean, hide) {
+  const el = cover.cloneNode(true);
+  el.classList.add('flyer');
+  Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: getComputedStyle(cover).borderRadius });
+  document.body.append(el);
+  for (const h of hide) h.style.visibility = 'hidden';
+  clean.push(() => { stop(el); el.remove(); for (const h of hide) h.style.visibility = ''; });
+  return el;
+}
+
+function coverIn(e, a, cover, o, clean) {
+  const r0 = o.getBoundingClientRect();
+  const fl = flyer(cover, cover.getBoundingClientRect(), clean, [cover, o]);
+  e.el.style.zIndex = 3;
+  a.el.style.zIndex = 1;
+  const rest = [...cover.parentElement.children].filter((x) => x !== cover);
+  return [
+    flip(fl, r0, SPRING.fly),
+    fade(e.el, 0, 1, 200),
+    ...rest.map((x, i) => spring(x, { y: [16 + i * 5, 0] }, SPRING.page)),
+  ];
+}
+
+function coverOut(e, a, cover, o, clean) {
+  const r1 = cover.getBoundingClientRect();
+  const r0 = o.getBoundingClientRect();
+  const fl = flyer(cover, r1, clean, [cover, o]);
+  a.el.style.zIndex = 3;
+  a.el.style.opacity = 0;
+  e.el.style.zIndex = 1;
+  const k = r0.width / r1.width;
+  fl.style.transformOrigin = '0 0';
+  fl.style.transform = tf(r0.left - r1.left, r0.top - r1.top, k);
+  return [
+    spring(fl, { x: [0, r0.left - r1.left], y: [0, r0.top - r1.top], s: [1, k] }, { response: 0.36, damping: 1 }),
+    fade(a.el, 1, 0, 180),
+  ];
+}
+
+// ─── Barra superior ───
+
+const bar = { el: $('#topbar'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, on: null, titled: null, at: 36 };
+const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more' };
+const BAR_LABEL = { add: 'Añadir canciones', settings: 'Ajustes' };
+const BAR_ACT = { add: 'add-music', settings: 'open-settings' };
+
+function updateBar(e, kind = 'none') {
+  const deep = NAV.stacks[NAV.tab].length > 1;
+  const moving = kind === 'push' || kind === 'pop';
+  if (bar.back.hidden === deep) {
+    bar.back.hidden = !deep;
+    if (deep && moving) spring(bar.back, { x: [16, 0], o: [0, 1] }, SPRING.page);
+  }
+  if (bar.title.textContent !== e.title) {
+    bar.title.textContent = e.title;
+    if (moving) spring(bar.title, { x: [kind === 'push' ? 26 : -26, 0], o: [0, 1] }, SPRING.page);
+  }
+  const html = (e.actions || []).map((a) => {
+    const [name, arg] = Array.isArray(a) ? a : [a, ''];
+    return `<button class="icon-btn" data-act="${BAR_ACT[name] || name}" data-key="${esc(arg)}" data-id="${esc(arg)}" aria-label="${BAR_LABEL[name] || 'Más opciones'}">${icon(BAR_ICON[name])}</button>`;
+  }).join('');
+  if (html !== bar.html) {
+    bar.html = html;
+    bar.acts.innerHTML = html;
+    if (html && kind !== 'none') fade(bar.acts, 0, 1, 220);
+  }
+  // El título pequeño aparece justo cuando el grande se esconde bajo la barra.
+  const h = e.el.querySelector('.hero h1, .large-title');
+  bar.at = h ? Math.max(20, h.getBoundingClientRect().bottom + window.scrollY - bar.el.offsetHeight - 6) : 36;
+  updateTopbar();
+}
+
+function updateTopbar() {
+  const y = window.scrollY;
+  const on = y > 6;
+  const titled = y > bar.at;
+  if (on !== bar.on) { bar.on = on; bar.el.classList.toggle('scrolled', on); }
+  if (titled !== bar.titled) { bar.titled = titled; bar.el.classList.toggle('titled', titled); }
+}
+window.addEventListener('scroll', updateTopbar, { passive: true });
+
+// ═════════════════════════ Vistas ═════════════════════════
+
+const ROW = 60;         // alto de una fila de canción
+const ROW_ARTIST = 64;
+const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>';
+
+function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null } = {}) {
+  const playing = P.cur === t.id;
+  const second = sub ?? (t.artist || 'Artista desconocido');
+  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}">${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${EQ}<span>${esc(t.title)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${esc(second)}</span></div></div>${extra || `<button class="icon-btn more" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}">${icon('more')}</button>`}</div>`;
+}
+
+function registerList(key, ids, name, ref) { listScope.set(key, { ids, name, ref }); }
+
+function trackList(tracks, key, name, ref, opts = {}) {
+  registerList(key, tracks.map((t) => t.id), name, ref);
+  const o = typeof opts === 'function' ? opts : () => opts;
+  if (tracks.length <= 30) return `<div class="list">${tracks.map((t, i) => trackRow(t, i, key, o(t, i))).join('')}</div>`;
+  return longList({ count: tracks.length, h: ROW, row: (i) => trackRow(tracks[i], i, key, o(tracks[i], i)) });
+}
+
+function trackTile(t, i, list) {
+  return `<button class="tile" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}">${artHTML(t, 'mid')}<span class="t1">${esc(t.title)}</span><span class="t2">${esc(t.artist || 'Artista desconocido')}</span></button>`;
+}
+function albumTile(a) {
+  return `<button class="tile" data-act="open-album" data-key="${esc(a.key)}">${artHTML(a, 'mid', a.name)}<span class="t1">${esc(a.name)}</span><span class="t2">${esc(a.artist || 'Varios artistas')}</span></button>`;
+}
+function artistTile(a) {
+  return `<button class="tile center" data-act="open-artist" data-key="${esc(a.key)}">${artHTML(a, 'mid round', a.name)}<span class="t1">${esc(a.name)}</span><span class="t2">${plural(a.ids.length, 'canción', 'canciones')}</span></button>`;
+}
+function shelf(title, items, more = '') {
+  if (!items.length) return '';
+  return `<section data-k="s-${esc(title)}"><div class="section-head"><h2>${esc(title)}</h2>${more}</div><div class="shelf">${items.join('')}</div></section>`;
+}
+
+// Cuadrícula de portadas: columnas y alto de cada línea según el ancho de la pantalla.
+function gridSize() {
+  const w = Math.min(window.innerWidth, 760) - 32;
+  const cols = Math.max(2, Math.floor((w + 16) / 164));
+  return { cols, h: Math.round((w - 16 * (cols - 1)) / cols + 68) };
+}
+function tileGrid(items, tile) {
+  const { cols, h } = gridSize();
+  return `<div style="--cols:${cols};--line:${h}px">${longList({ count: items.length, h, cols, cls: 'grid', row: (i) => tile(items[i]) })}</div>`;
+}
+const totalDuration = (ids) => ids.reduce((n, id) => n + (S.tracks.get(id)?.duration || 0), 0);
+
+function playButtons(list) {
+  return `<div class="btn-row">
+    <button class="btn" data-act="play-all" data-list="${list}">${icon('play')}Reproducir</button>
+    <button class="btn" data-act="shuffle-all" data-list="${list}">${icon('shuffle')}Aleatorio</button>
+  </div>`;
+}
+
+function emptyLibrary() {
+  const hint = IS_IOS
+    ? 'En iPhone se eligen desde la app Archivos (por ejemplo, en Descargas o iCloud Drive).'
+    : IS_ANDROID
+      ? 'En Android también puedes compartir canciones con Onda desde el gestor de archivos u otras apps.'
+      : 'Puedes elegir varios archivos a la vez.';
+  return `<div class="empty">
+    <div class="glyph">${icon('note')}</div>
+    <h2>Añade tu música</h2>
+    <p>Las canciones se guardan en esta app y suenan sin conexión, con su letra. ${hint} También pueden entrar solas desde una carpeta de Dropbox.</p>
+    <button class="btn primary" data-act="add-music">${icon('plus')}Añadir música</button>
+    ${CAN_BRING ? '<button class="btn" data-act="bring">Traerla de Lark Player</button>' : ''}
+  </div>`;
+}
+
+function banners() {
+  let html = folderBanner();
+  if (IS_IOS && !IS_STANDALONE && !S.settings.iosTipDismissed && S.tracks.size) {
+    html += `<div class="banner">${icon('plus')}<span class="grow">Para que iOS no borre tu música, añade Onda a la pantalla de inicio: Compartir › Añadir a pantalla de inicio.</span><button data-act="dismiss-ios-tip" aria-label="Cerrar aviso">${icon('close')}</button></div>`;
+  }
+  return html;
+}
+
+// Si la clave cambió al editar los datos, se busca por el nombre.
+const byKeyOrName = (map, r) => map.get(r.key) || [...map.values()].find((x) => x.name === r.name);
+function resolveRecent(r) {
+  if (r.type === 'album') { const a = byKeyOrName(S.albums, r); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-album" data-key="${esc(a.key)}"` }; }
+  if (r.type === 'artist') { const a = byKeyOrName(S.artists, r); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-artist" data-key="${esc(a.key)}"` }; }
+  if (r.type === 'playlist') { const p = S.playlists.get(r.key); return p && { label: p.name, art: playlistArt(p, ''), act: `data-act="open-playlist" data-id="${esc(p.id)}"` }; }
+  if (r.type === 'genre') { const g = S.genres.get(r.key); return g && { label: g.name, art: `<span class="art ph" style="--h:${hue(g.name)}">${icon('note')}</span>`, act: `data-act="open-genre" data-key="${esc(g.key)}"` }; }
+  return null;
+}
+
+const VIEWS = {};
+
+VIEWS.home = () => {
+  const head = `<h1 class="large-title">${greeting()}</h1>`;
+  if (!S.tracks.size) return { title: 'Inicio', html: head + banners() + emptyLibrary(), actions: ['settings'] };
+  const all = allTracks();
+  const favCount = all.filter((t) => t.favorite).length;
+  const quick = [];
+  if (favCount) quick.push(`<button data-act="open-favorites"><span class="art fav">${icon('heart-fill')}</span><span class="q">Favoritas</span></button>`);
+  quick.push(`<button data-act="shuffle-everything"><span class="art ph" style="--h:300">${icon('shuffle')}</span><span class="q">Todo en aleatorio</span></button>`);
+  for (const r of S.recent) {
+    if (quick.length >= 6) break;
+    const x = resolveRecent(r);
+    if (x) quick.push(`<button ${x.act}>${x.art}<span class="q">${esc(x.label)}</span></button>`);
+  }
+  for (const p of [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    if (quick.length >= 6) break;
+    if (!S.recent.some((r) => r.type === 'playlist' && r.key === p.id)) quick.push(`<button data-act="open-playlist" data-id="${esc(p.id)}">${playlistArt(p, '')}<span class="q">${esc(p.name)}</span></button>`);
+  }
+  if (quick.length % 2) quick.push(`<button data-act="open-list" data-key="added"><span class="art ph" style="--h:200">${icon('clock')}</span><span class="q">Añadido hace poco</span></button>`);
+  const recent = all.filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 15);
+  const added = sortedSongs('added').slice(0, 15);
+  const top = all.filter((t) => t.playCount >= 2).sort((a, b) => b.playCount - a.playCount).slice(0, 15);
+  const albums = [...S.albums.values()].sort((a, b) => b.added - a.added).slice(0, 12);
+  const artists = [...S.artists.values()].sort((a, b) => b.plays - a.plays || b.ids.length - a.ids.length || collator.compare(a.name, b.name)).slice(0, 12);
+  registerList('recent', recent.map((t) => t.id), 'Escuchado hace poco', null);
+  registerList('added', added.map((t) => t.id), 'Añadido hace poco', null);
+  registerList('top', top.map((t) => t.id), 'Lo que más escuchas', null);
+  const html = head + banners()
+    + `<div class="quick">${quick.join('')}</div>`
+    + shelf('Escuchado hace poco', recent.map((t, i) => trackTile(t, i, 'recent')))
+    + shelf('Añadido hace poco', added.map((t, i) => trackTile(t, i, 'added')), '<button data-act="open-list" data-key="added">Ver todo</button>')
+    + shelf('Lo que más escuchas', top.map((t, i) => trackTile(t, i, 'top')))
+    + shelf('Álbumes', albums.map(albumTile), S.albums.size > 12 ? '<button data-act="seg-jump" data-seg="albums">Ver todo</button>' : '')
+    + shelf('Artistas', artists.map(artistTile), S.artists.size > 12 ? '<button data-act="seg-jump" data-seg="artists">Ver todo</button>' : '');
+  return { title: 'Inicio', html, actions: ['add', 'settings'] };
+};
+
+VIEWS.search = (e) => ({
+  title: 'Buscar',
+  html: `<h1 class="large-title">Buscar</h1>
+    <div class="search-wrap"><label class="search-field">${icon('search')}
+      <input id="q" type="search" placeholder="Canciones, artistas o letras" value="${esc(e.q || '')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <button type="button" class="icon-btn clear" data-act="clear-search" aria-label="Borrar búsqueda"${e.q ? '' : ' hidden'}>${icon('close')}</button>
+    </label></div>
+    <div id="results">${searchResults(e)}</div>`,
+  actions: [],
+});
+
+const searchText = memo((id) => {
+  const t = S.tracks.get(id);
+  return t ? plainFold(`${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre}`) : '';
+});
+const trackSearchText = (t) => searchText(t.id);
+
+function explore() {
+  const genres = [...S.genres.values()].sort((a, b) => b.ids.length - a.ids.length).slice(0, 20);
+  const without = allTracks().filter(noLyrics).length;
+  const tiles = [
+    '<button class="genre" style="--h:200" data-act="open-list" data-key="added">Añadido hace poco</button>',
+    '<button class="genre" style="--h:20" data-act="open-list" data-key="top">Más escuchadas</button>',
+    `<button class="genre" style="--h:280" data-act="open-list" data-key="nolyrics">Sin letra<small>${plural(without, 'canción', 'canciones')}</small></button>`,
+    ...genres.map((g) => `<button class="genre" style="--h:${hue(g.name)}" data-act="open-genre" data-key="${esc(g.key)}">${esc(g.name)}<small>${plural(g.ids.length, 'canción', 'canciones')}</small></button>`),
+  ];
+  return `<div data-k="explore"><div class="section-head"><h2>Explorar</h2></div><div class="genres">${tiles.join('')}</div></div>`;
+}
+
+// e.q: lo escrito. e.inLyrics: coincidencias dentro de las letras (llegan un instante después).
+function searchResults(e) {
+  const qRaw = e.q || '';
+  const q = fold(qRaw).trim();
+  if (!S.tracks.size) return emptyLibrary();
+  if (!q) return explore();
+  const words = q.split(/\s+/).filter(Boolean);
+  const has = (s) => words.every((w) => s.includes(w));
+  const hits = [];
+  for (const t of S.tracks.values()) {
+    if (!has(trackSearchText(t))) continue;
+    const ti = fold(t.title);
+    hits.push([ti.startsWith(q) ? 0 : ti.includes(q) ? 1 : fold(t.artist).includes(q) ? 2 : 3, t]);
+  }
+  hits.sort((a, b) => a[0] - b[0] || (b[1].playCount || 0) - (a[1].playCount || 0) || collator.compare(a[1].title, b[1].title));
+  const songs = hits.slice(0, 60).map((x) => x[1]);
+  const artists = [...S.artists.values()].filter((a) => fold(a.name).includes(q)).slice(0, 10);
+  const albums = [...S.albums.values()].filter((a) => has(fold(`${a.name} ${a.artist}`))).slice(0, 10);
+  const lists = [...S.playlists.values()].filter((p) => fold(p.name).includes(q));
+  const lyr = (e.inLyrics?.q === qRaw ? e.inLyrics.found : e.inLyrics?.found || []).map(([id, s]) => [S.tracks.get(id), s]).filter(([t]) => t);
+  const waiting = flat(qRaw).length >= 3 && e.inLyrics?.q !== qRaw;
+  if (!songs.length && !artists.length && !albums.length && !lists.length && !lyr.length) {
+    if (waiting) return '';
+    return `<div class="empty"><h2>Sin resultados para «${esc(qRaw.trim())}»</h2><p>Prueba con otra palabra o escribe una frase de la letra.</p></div>`;
+  }
+  let html = '';
+  if (artists.length) html += shelf('Artistas', artists.map(artistTile));
+  if (albums.length) html += shelf('Álbumes', albums.map(albumTile));
+  if (songs.length) html += `<section data-k="s-songs"><div class="section-head"><h2>Canciones</h2></div>${trackList(songs, 'sr', `Búsqueda «${qRaw.trim()}»`, null)}</section>`;
+  if (lists.length) html += `<section data-k="s-lists"><div class="section-head"><h2>Listas</h2></div><div class="list">${lists.map(playlistRow).join('')}</div></section>`;
+  if (lyr.length) {
+    registerList('srl', lyr.map(([t]) => t.id), `En la letra: «${qRaw.trim()}»`, null);
+    const text = (x) => (x.line ? `«${esc(x.line)}»` : `${esc(x.before)}<mark>${esc(x.match)}</mark>${esc(x.after)}`);
+    html += `<section data-k="s-lyrics"><div class="section-head"><h2>En la letra</h2></div><div class="list">${lyr.map(([t, x], i) => trackRow(t, i, 'srl').replace(/<div class="t2">.*?<\/div>/, () => `<div class="snippet">${text(x)}</div>`)).join('')}</div></section>`;
+  }
+  return html;
+}
+
+// Mientras escribes: las canciones salen al momento y las letras, un instante después.
+let searchTimer = 0;
+function paintSearch(e) {
+  const box = $('#results', e.el);
+  if (!box) return;
+  listScope = e.lists = new Map();
+  morph(box, searchResults(e));
+  mountLists(box, hydrateNow);
+  hydrateNow(box);
+}
+async function searchLyricsText(e) {
+  const q = e.q || '';
+  if (flat(q).length < 3) { e.inLyrics = null; return; }
+  const found = await findInLyrics(flat(q)).catch(() => []);
+  if (e.q !== q) return;
+  e.inLyrics = { q, found };
+  if (shown === e && !playerOpen) paintSearch(e); else e.stale = true;
+}
+
+function playlistArt(p, cls) {
+  const arts = [];
+  for (const id of p.ids) {
+    const t = S.tracks.get(id);
+    if (t && t.artId && !arts.includes(t.artId)) arts.push(t.artId);
+    if (arts.length === 4) break;
+  }
+  if (arts.length === 4) return `<span class="art mosaic ${cls}" data-k="${arts.join('')}">${arts.map((a) => artHTML({ artId: a }, /cover/.test(cls) ? 'mid' : '')).join('')}</span>`;
+  if (arts.length) return artHTML({ artId: arts[0] }, cls);
+  return `<span class="art ph ${cls}" style="--h:${hue(p.name)}">${icon('list-plus')}</span>`;
+}
+
+function playlistRow(p) {
+  return `<div class="row" data-act="open-playlist" data-id="${esc(p.id)}">${playlistArt(p, '')}<div class="meta"><div class="t1"><span>${esc(p.name)}</span></div><div class="t2">${plural(p.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
+}
+
+VIEWS.library = (e) => {
+  const seg = e.seg || 'playlists';
+  const chips = [['playlists', 'Listas'], ['songs', 'Canciones'], ['albums', 'Álbumes'], ['artists', 'Artistas']]
+    .map(([k, l]) => `<button class="chip${seg === k ? ' on' : ''}" data-act="seg" data-seg="${k}">${l}</button>`).join('');
+  let body = '';
+  if (!S.tracks.size && seg !== 'playlists') body = emptyLibrary();
+  else if (seg === 'playlists') {
+    const favs = allTracks().filter((t) => t.favorite).length;
+    const lists = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+    body = `<div class="list">
+      <div class="row" data-act="new-playlist"><span class="art ph" style="--h:220">${icon('plus')}</span><div class="meta"><div class="t1"><span>Nueva lista</span></div></div></div>
+      <div class="row" data-act="open-favorites"><span class="art" style="background:linear-gradient(140deg,var(--accent),#6a3df0);display:grid;place-items:center;color:#fff">${icon('heart-fill')}</span><div class="meta"><div class="t1"><span>Favoritas</span></div><div class="t2">${plural(favs, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>
+      ${lists.map(playlistRow).join('')}
+    </div>`;
+    if (!S.tracks.size) body += emptyLibrary();
+  } else if (seg === 'songs') {
+    const songs = sortedSongs();
+    const index = songIndex(songs);
+    body = `${index}${playButtons('lib')}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>`
+      + trackList(songs, 'lib', 'Canciones', { type: 'songs' });
+  } else if (seg === 'albums') {
+    const albums = sortedAlbums();
+    body = albums.length ? tileGrid(albums, albumTile) : '<p class="note">Las canciones sin álbum en sus datos aparecen en Canciones.</p>';
+  } else if (seg === 'artists') {
+    const artists = sortedArtists();
+    const row = (i) => {
+      const a = artists[i];
+      return `<div class="row artist" data-act="open-artist" data-key="${esc(a.key)}">${artHTML(a, 'round', a.name)}<div class="meta"><div class="t1"><span>${esc(a.name)}</span></div><div class="t2">${plural(a.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
+    };
+    body = longList({ count: artists.length, h: ROW_ARTIST, row });
+  }
+  return { title: 'Biblioteca', html: `<h1 class="large-title">Biblioteca</h1><div class="chips">${chips}</div><div class="lib-body" data-k="seg-${seg}">${body}</div>`, actions: ['add', 'settings'] };
+};
+
+// Índice alfabético: con muchas canciones, deslizar el dedo por el borde lleva directo a la letra.
+function songIndex(songs) {
+  const field = { title: 'title', artist: 'artist', album: 'album' }[S.settings.songSort];
+  if (!field || songs.length < 50) return '';
+  const marks = [];
+  let last = '';
+  songs.forEach((t, i) => {
+    const c = fold(t[field]).trim().charAt(0).toUpperCase();
+    const l = /[A-ZÑ]/.test(c) ? c : '#';
+    if (l !== last && !marks.some((m) => m[0] === l)) { marks.push([l, i]); last = l; }
+  });
+  if (marks.length < 4) return '';
+  return `<div class="az" data-k="az" data-marks="${esc(JSON.stringify(marks))}" aria-hidden="true">${marks.map(([l]) => `<span>${l}</span>`).join('')}</div>`;
+}
+
+function heroTint(artId) {
+  const c = artId && artColors.get(artId);
+  return c ? ` style="--tint:${c}"` : '';
+}
+
+VIEWS.album = (e) => {
+  const a = S.albums.get(e.key);
+  if (!a) return { title: 'Álbum', html: '<div class="empty"><h2>Este álbum ya no está en tu biblioteca</h2></div>' };
+  const tracks = albumIds(a).map((id) => S.tracks.get(id));
+  const numbered = tracks.every((t) => t.trackNo);
+  const artistKey = artistKeyOf(primaryArtist(a.artist) || a.artist);
+  const html = `<div class="hero"${heroTint(a.artId)}>
+      ${artHTML(a, 'cover big', a.name)}
+      <h1>${esc(a.name)}</h1>
+      <div class="sub">${S.artists.has(artistKey) ? `<button data-act="open-artist" data-key="${esc(artistKey)}">${esc(a.artist)}</button>` : esc(a.artist || 'Varios artistas')}</div>
+      <div class="meta-line">${a.year ? `Álbum de ${a.year}` : 'Álbum'}</div>
+      ${playButtons('v')}
+    </div>
+    ${trackList(tracks, 'v', a.name, { type: 'album', key: a.key }, (t, i) => ({ number: numbered ? t.trackNo : i + 1, sub: t.artist !== a.artist ? t.artist : (t.duration ? fmtTime(t.duration) : '') }))}
+    <p class="list-foot">${plural(tracks.length, 'canción', 'canciones')}, ${fmtTotal(totalDuration(a.ids))}</p>`;
+  return { title: a.name, html, actions: [['album-menu', a.key]] };
+};
+
+VIEWS.artist = (e) => {
+  const a = S.artists.get(e.key);
+  if (!a) return { title: 'Artista', html: '<div class="empty"><h2>Este artista ya no está en tu biblioteca</h2></div>' };
+  const tracks = a.ids.map((id) => S.tracks.get(id));
+  const mine = new Set(a.ids);
+  const popular = tracks.filter((t) => t.playCount > 0).sort((x, y) => y.playCount - x.playCount).slice(0, 5);
+  const albums = [...S.albums.values()].filter((al) => al.ids.some((id) => mine.has(id))).sort((x, y) => (y.year || 0) - (x.year || 0));
+  const all = tracks.slice().sort((x, y) => collator.compare(x.album || '~', y.album || '~') || (x.trackNo || 0) - (y.trackNo || 0) || collator.compare(x.title, y.title));
+  let html = `<div class="hero"${heroTint(a.artId)}>
+      ${artHTML(a, 'cover round big', a.name)}
+      <h1>${esc(a.name)}</h1>
+      <div class="meta-line">${plural(tracks.length, 'canción', 'canciones')} en tu biblioteca</div>
+      ${playButtons('v')}
+    </div>`;
+  registerList('v', all.map((t) => t.id), a.name, { type: 'artist', key: a.key });
+  if (popular.length >= 3 && tracks.length > 6) html += `<div class="section-head"><h2>Lo que más escuchas</h2></div>${trackList(popular, 'pop', a.name, { type: 'artist', key: a.key })}`;
+  if (albums.length) html += shelf('Álbumes', albums.map(albumTile));
+  html += `<div class="section-head"><h2>Canciones</h2></div>${trackList(all, 'v', a.name, { type: 'artist', key: a.key }, (t) => ({ sub: t.album || t.artist }))}`;
+  return { title: a.name, html, actions: [['artist-menu', a.key]] };
+};
+
+VIEWS.playlist = (e) => {
+  const p = S.playlists.get(e.id);
+  if (!p) return { title: 'Lista', html: '<div class="empty"><h2>Esta lista ya no existe</h2></div>' };
+  const tracks = p.ids.map((id) => S.tracks.get(id)).filter(Boolean);
+  const editing = !!e.edit;
+  let rows;
+  if (editing) {
+    registerList('v', tracks.map((t) => t.id), p.name, { type: 'playlist', key: p.id });
+    rows = `<div class="list editing" data-k="editing">${tracks.map((t, i) => trackRow(t, i, 'v', {
+      lead: `<button class="icon-btn take" data-act="pl-remove" data-i="${i}" aria-label="Quitar ${esc(t.title)} de la lista"><span>${icon('minus')}</span></button>${artHTML(t)}`,
+      extra: `<span class="reorder"><button class="sr" data-act="pl-move" data-d="-1" data-i="${i}" aria-label="Subir ${esc(t.title)}"${i === 0 ? ' disabled' : ''}></button><button class="sr" data-act="pl-move" data-d="1" data-i="${i}" aria-label="Bajar ${esc(t.title)}"${i === tracks.length - 1 ? ' disabled' : ''}></button><span class="grip">${icon('grip')}</span></span>`,
+    })).join('')}</div>`;
+  } else {
+    rows = `<div class="list"><div class="row" data-act="pl-add" data-id="${esc(p.id)}"><span class="art ph" style="--h:220">${icon('plus')}</span><div class="meta"><div class="t1"><span>Añadir canciones</span></div></div></div></div>${trackList(tracks, 'v', p.name, { type: 'playlist', key: p.id })}`;
+  }
+  const html = `<div class="hero">
+      ${playlistArt(p, 'cover big')}
+      <h1>${esc(p.name)}</h1>
+      <div class="meta-line">${tracks.length ? `${plural(tracks.length, 'canción', 'canciones')}, ${fmtTotal(totalDuration(p.ids))}` : 'Lista vacía'}</div>
+      ${editing ? `<div class="btn-row one"><button class="btn primary" data-act="pl-edit-done">${icon('check')}Listo</button></div>` : tracks.length ? playButtons('v') : ''}
+    </div>
+    ${rows}`;
+  return { title: p.name, html, actions: editing ? [] : [['playlist-menu', p.id]] };
+};
+
+VIEWS.favorites = () => {
+  const tracks = allTracks().filter((t) => t.favorite).sort((a, b) => (b.favAt || 0) - (a.favAt || 0));
+  const html = `<div class="hero">
+      <span class="art cover" style="background:linear-gradient(140deg,var(--accent),#6a3df0);display:grid;place-items:center;color:#fff">${icon('heart-fill')}</span>
+      <h1>Favoritas</h1>
+      <div class="meta-line">${tracks.length ? plural(tracks.length, 'canción', 'canciones') : 'Toca el corazón de una canción para guardarla aquí'}</div>
+      ${tracks.length ? playButtons('v') : ''}
+    </div>${trackList(tracks, 'v', 'Favoritas', { type: 'favorites' })}`;
+  return { title: 'Favoritas', html };
+};
+
+VIEWS.genre = (e) => {
+  const g = S.genres.get(e.key);
+  if (!g) return { title: 'Género', html: '<div class="empty"><h2>No hay canciones de este género</h2></div>' };
+  const tracks = g.ids.map((id) => S.tracks.get(id)).sort(byAdded);
+  return {
+    title: g.name,
+    html: `<h1 class="large-title">${esc(g.name)}</h1><p class="note" style="margin:-6px 16px 12px">${plural(tracks.length, 'canción', 'canciones')}</p>${playButtons('v')}${trackList(tracks, 'v', g.name, { type: 'genre', key: g.key })}`,
+  };
+};
+
+const SMART = {
+  added: { title: 'Añadido hace poco', get: () => sortedSongs('added').slice(0, 100) },
+  top: { title: 'Más escuchadas', get: () => allTracks().filter((t) => t.playCount > 0).sort((a, b) => b.playCount - a.playCount).slice(0, 100) },
+  recent: { title: 'Escuchado hace poco', get: () => allTracks().filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 100) },
+  nolyrics: { title: 'Sin letra', get: () => allTracks().filter(noLyrics).sort(byAdded) },
+};
+
+VIEWS.list = (e) => {
+  const def = SMART[e.key] || SMART.added;
+  const tracks = def.get();
+  let extra = '';
+  if (e.key === 'nolyrics' && tracks.length) extra = `<div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
+  const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : 'No hay canciones aquí todavía.'}</p>`;
+  return {
+    title: def.title,
+    html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t) => ({ sub: e.key === 'top' ? `${t.artist || 'Artista desconocido'}, ${plural(t.playCount, 'vez', 'veces')}` : null }))}`,
+  };
+};
+
+// ─── Carpeta vinculada: lo que hay dentro ───
+
+function folderStatus() {
+  if (F.state === 'busy') return F.pending.size ? 'Añadiendo canciones nuevas…' : F.note ? `Revisando: ${F.note}` : 'Revisando la carpeta…';
+  if (F.state === 'locked') return 'Falta permiso para mirarla';
+  if (F.state === 'lost') return 'No se encuentra. Puede que la hayas movido o borrado';
+  if (F.state === 'error') return 'No se ha podido revisar';
+  return F.ix?.checkedAt ? `Al día. Revisada ${fmtAgo(F.ix.checkedAt)}` : 'Sin revisar todavía';
+}
+
+function folderBanner() {
+  if (!S.folder) return '';
+  const box = (text, act, label) => `<div class="banner" data-k="folder">${icon('folder')}<span class="grow">${text}</span><button data-act="${act}">${label}</button></div>`;
+  if (F.state === 'lost') return box(`No se encuentra la carpeta «${esc(S.folder.name)}».`, 'open-folder', 'Ver');
+  if (F.state === 'locked' && (F.asked || F.ix?.no >= 2)) return box(`Onda no puede mirar la carpeta «${esc(S.folder.name)}».`, 'ask-folder', 'Dar permiso');
+  return '';
+}
+
+// Convierte la lista de rutas en carpetas: ruta → { dirs: nombre → canciones que contiene, files: [{ path, name, f, other, size }] }
+let treeVer = -1;
+let tree = null;
+function folderTree() {
+  if (tree && treeVer === F.ver) return tree;
+  treeVer = F.ver;
+  tree = new Map([['', { dirs: new Map(), files: [] }]]);
+  const node = (path) => {
+    let x = tree.get(path);
+    if (!x) {
+      x = { dirs: new Map(), files: [] };
+      tree.set(path, x);
+      const up = path.slice(0, path.lastIndexOf('/', path.length - 2) + 1);
+      node(up).dirs.set(path.slice(up.length, -1), 0);
+    }
+    return x;
+  };
+  const add = (path, item) => {
+    const i = path.lastIndexOf('/') + 1;
+    node(path.slice(0, i)).files.push({ path, name: path.slice(i), ...item });
+    if (item.other) return;
+    for (let dir = path.slice(0, i); dir;) {
+      const up = dir.slice(0, dir.lastIndexOf('/', dir.length - 2) + 1);
+      const name = dir.slice(up.length, -1);
+      const dirs = node(up).dirs;
+      dirs.set(name, (dirs.get(name) || 0) + 1);
+      dir = up;
+    }
+  };
+  for (const [path, f] of Object.entries(F.ix?.files || {})) add(path, { f });
+  for (const [path, size] of F.pending) if (!F.ix.files[path]) add(path, { size });
+  for (const path of F.others) add(path, { other: true });
+  for (const x of tree.values()) x.files.sort((a, b) => collator.compare(a.name, b.name));
+  return tree;
+}
+
+function fileRow(x, i) {
+  const t = x.f?.id && S.tracks.get(x.f.id);
+  const size = x.f?.s ?? x.size;
+  const bytes = size ? `, ${fmtBytes(size)}` : '';
+  if (t) {
+    const sub = x.f.gone ? 'Ya no está en la carpeta' : `${t.src === 'dir' ? 'Suena desde la carpeta' : 'En Onda'}${bytes}`;
+    return `<div class="row track file${P.cur === t.id ? ' playing' : ''}" data-act="play" data-list="dir" data-i="${i}" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1">${EQ}<span>${esc(x.name)}</span></div><div class="t2 st ${x.f.gone ? 'bad' : 'ok'}">${icon(x.f.gone ? 'close' : 'check')}<span>${sub}</span></div></div><button class="icon-btn more" data-act="track-menu" data-id="${t.id}" data-list="dir" aria-label="Opciones de ${esc(t.title)}">${icon('more')}</button></div>`;
+  }
+  const [cls, ic, text, btn] = x.other ? ['off', 'text', 'No es una canción', '']
+    : !x.f ? ['wait', 'clock', `Por añadir${bytes}`, '']
+      : x.f.st === 'video' ? ['off', 'minus', `Es un vídeo${bytes}`, 'Añadir']
+        : x.f.st === 'bad' ? ['bad', 'close', `No se puede leer${bytes}`, 'Reintentar']
+          : ['off', 'minus', `La quitaste de Onda${bytes}`, 'Añadir'];
+  return `<div class="row file ${x.other ? 'dim' : ''}" data-k="f-${esc(x.path)}"><span class="art ph" style="--h:220">${icon(x.other ? 'text' : 'note')}</span><div class="meta"><div class="t1"><span>${esc(x.name)}</span></div><div class="t2 st ${cls}">${icon(ic)}<span>${text}</span></div></div>${btn ? `<button class="btn small" data-act="folder-add" data-path="${esc(x.path)}">${btn}</button>` : ''}</div>`;
+}
+
+const FOLDER_MODES = {
+  copy: ['En Onda y en la carpeta', 'Suenan siempre, aunque borres la carpeta. Ocupan el doble.'],
+  dir: ['Solo en la carpeta', 'Onda las lee de ahí y no gasta espacio. La carpeta tiene que seguir en su sitio.'],
+  move: ['Solo en Onda', 'Cada archivo se borra de la carpeta en cuanto Onda lo ha guardado.'],
+};
+
+VIEWS.folder = (e) => {
+  if (!S.folder) {
+    return { title: 'Carpeta', html: `<h1 class="large-title">Carpeta</h1><div class="empty"><h2>Ninguna carpeta vinculada</h2><p>Vincula la carpeta donde guardas tu música y Onda la revisará sola cada vez que la abras.</p><button class="btn primary" data-act="link-folder">${icon('folder')}Vincular una carpeta</button></div>` };
+  }
+  if (!F.ix) folderIndex().then(folderChanged);
+  const path = e.path || '';
+  const here = folderTree().get(path) || { dirs: new Map(), files: [] };
+  const title = path ? path.slice(path.lastIndexOf('/', path.length - 2) + 1, -1) : S.folder.name;
+  const dirs = [...here.dirs].sort((a, b) => collator.compare(a[0], b[0]));
+  const songs = here.files.filter((x) => x.f?.id && S.tracks.has(x.f.id));
+  registerList('dir', songs.map((x) => x.f.id), title, null);
+  const at = new Map(songs.map((x, i) => [x, i]));
+  const rows = [
+    ...dirs.map(([name, n]) => () => `<div class="row" data-act="open-folder" data-path="${esc(`${path}${name}/`)}" data-k="d-${esc(name)}"><span class="art ph dir">${icon('folder')}</span><div class="meta"><div class="t1"><span>${esc(name)}</span></div><div class="t2">${n ? plural(n, 'canción', 'canciones') : 'Sin canciones'}</div></div>${icon('back', 'chev')}</div>`),
+    ...here.files.map((x) => () => fileRow(x, at.get(x))),
+  ];
+  const list = !rows.length ? `<p class="note">${F.state === 'busy' ? 'Mirando qué hay dentro…' : F.ix?.checkedAt ? 'Aquí no hay nada todavía. Lo que guardes en esta carpeta entrará solo en Onda.' : 'Cuando se revise la carpeta verás aquí lo que hay dentro.'}</p>`
+    : rows.length <= 30 ? `<div class="list">${rows.map((r) => r()).join('')}</div>` : longList({ count: rows.length, h: ROW, row: (i) => rows[i]() });
+  if (path) return { title, html: `<h1 class="large-title">${esc(title)}</h1>${songs.length ? playButtons('dir') : ''}${list}` };
+
+  // Resumen de toda la carpeta
+  const all = Object.entries(F.ix?.files || {});
+  const inside = all.filter(([, f]) => f.id && S.tracks.has(f.id)).length;
+  const count = (fn) => all.filter(([, f]) => fn(f)).length;
+  const off = count((f) => !f.st && !(f.id && S.tracks.has(f.id)));
+  const bad = count((f) => f.st === 'bad');
+  const facts = [
+    plural(inside, 'canción en Onda', 'canciones en Onda'),
+    F.pending.size ? plural(F.pending.size, 'por añadir', 'por añadir') : '',
+    off ? plural(off, 'quitada', 'quitadas') : '',
+    bad ? plural(bad, 'no se puede leer', 'no se pueden leer') : '',
+    F.keep ? `${plural(F.keep, 'por borrar de la carpeta', 'por borrar de la carpeta')} (falta permiso)` : '',
+    F.others.length ? plural(F.others.length, 'archivo que no es música', 'archivos que no son música') : '',
+  ].filter(Boolean).join(', ');
+  const st = F.state === 'busy' ? 'busy' : F.state === 'ok' || !F.state ? 'ok' : 'bad';
+  const main = F.state === 'locked' || (F.keep && F.state !== 'busy') ? `<button class="btn primary" data-act="ask-folder">Dar permiso</button>`
+    : F.state === 'lost' ? `<button class="btn primary" data-act="link-folder">Elegirla otra vez</button>`
+      : `<button class="btn" data-act="sync-folder"${F.state === 'busy' ? ' disabled' : ''}>Revisar ahora</button>`;
+  const access = F.state === 'locked' || F.state === 'lost' ? '' : IS_ANDROID
+    ? 'Android olvida el permiso al cerrar la app: al volver a abrirla, toca «Permitir» y se revisará sola.'
+    : F.ix?.always ? 'Tiene permiso permanente: se revisa sola al abrir Onda y en cuanto añades algo.'
+      : 'Al volver a abrir Onda, el navegador pedirá permiso. Si aparece «Permitir en todas las visitas», elígelo y no volverá a preguntar.';
+  const html = `<h1 class="large-title">${esc(title)}</h1>
+    <div class="folder-box">
+      <div class="folder-state ${st}" id="folder-state"><i></i><span>${folderStatus()}</span></div>
+      <p>${facts}</p>
+      <div class="btn-row one">${main}</div>
+    </div>
+    <div class="group">
+      <label class="cell"><span class="grow">Revisarla sola<small>${access || 'Al abrir Onda y al volver a ella.'}</small></span><span class="switch"><input type="checkbox" switch data-setting="folderAuto"${S.settings.folderAuto ? ' checked' : ''}><span></span></span></label>
+      <button class="cell action" data-act="folder-modes"><span class="grow">Dónde se guardan las canciones<small>${FOLDER_MODES[S.settings.folderMode][0]}</small></span></button>
+    </div>
+    <div class="section-head"><h2>Contenido</h2>${songs.length ? '<button data-act="play-all" data-list="dir">Reproducir</button>' : ''}</div>
+    ${list}`;
+  return { title, html, actions: [['folder-menu', '']] };
+};
+
+function folderModesSheet() {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Dónde se guardan las canciones</h3><p>De la carpeta «${esc(S.folder.name)}»</p></div></div><div class="sheet-body">
+    ${Object.entries(FOLDER_MODES).map(([k, [label, sub]]) => sheetItem(S.settings.folderMode === k ? 'check' : 'folder', label, 'folder-mode', { mode: k }, '', sub)).join('')}
+  </div>`);
+}
+
+VIEWS.bring = () => {
+  const r = BR;
+  const pick = (label, cls = 'primary') => `<button class="btn ${cls}" data-act="bring-pick">${icon('folder')}${label}</button>`;
+  const loose = (label, cls = '') => `<button class="btn ${cls}" data-act="bring-files">${label}</button>`;
+  let box;
+  if (!r) {
+    box = `<p>${IS_IOS ? `Toca el botón, entra en la carpeta <b>Onda</b>${CAN_PICK_DIR ? '' : ', selecciona todas las canciones'} y toca <b>Abrir</b>. Si hay muchas canciones, el iPhone tarda un poco en prepararlas.`
+      : 'Si la vinculas, además, lo que guardes ahí entrará solo cada vez que abras Onda.'}</p>
+      <div class="btn-row one">${CAN_LINK_FOLDER ? `<button class="btn primary" data-act="link-folder">${icon('folder')}Vincular la carpeta</button>` : ''}${CAN_PICK_DIR ? pick('Elegir la carpeta', CAN_LINK_FOLDER ? '' : 'primary') : loose('Elegir las canciones', 'primary')}${IS_IOS && CAN_PICK_DIR ? loose('Elegir canciones sueltas') : ''}</div>`;
+  } else if (r.state === 'busy') {
+    box = `<div class="folder-state busy"><i></i><span id="bring-state">${bringStatus(r)}</span></div><p>Deja Onda abierta hasta que termine.</p>`;
+  } else {
+    const left = r.total - r.done;
+    const facts = [
+      r.known && r.new ? plural(r.known, 'ya estaba', 'ya estaban') : '',
+      r.bad ? `${plural(r.bad, 'no se ha podido leer', 'no se han podido leer')} (${r.broken.slice(0, 3).map(esc).join(', ')}${r.bad > 3 ? '…' : ''})` : '',
+      r.odd ? plural(r.odd, 'es de un formato que Onda no puede leer', 'son de un formato que Onda no puede leer') : '',
+      r.videos.length ? plural(r.videos.length, 'vídeo sin añadir', 'vídeos sin añadir') : '',
+    ].filter(Boolean).join('. ');
+    const all = r.new + r.known > 0;
+    box = `<div class="folder-state ${all && !left ? 'ok' : 'bad'}"><i></i><span id="bring-state">${bringStatus(r)}</span></div>
+      ${facts ? `<p>${facts}.</p>` : ''}
+      ${left ? `<p>${r.cut ? `Se ha cortado y ${left === 1 ? 'falta una canción' : `faltan ${nf.format(left)} canciones`}.` : `${plural(left, 'canción no ha cabido', 'canciones no han cabido')}. Libera espacio y vuelve a intentarlo.`} Seguirá por donde iba.</p>` : ''}
+      ${r.lists.length && !left ? `<p>${r.lists.length === 1 ? 'También puedes convertir esta carpeta en una lista' : 'También puedes convertir estas carpetas en listas'}: ${r.lists.map(([n, l]) => `${esc(n)} (${l.length})`).join(', ')}.</p>` : ''}
+      ${r.made ? `<p>${plural(r.made, 'lista creada', 'listas creadas')} en tu Biblioteca.</p>` : ''}
+      ${all && !left && IS_IOS ? `<p>Comprueba que suenan. Después puedes borrar ${r.root ? `la carpeta «${esc(r.root)}»` : 'los archivos'} en la app Archivos: Onda ya tiene su copia.</p>` : ''}
+      <div class="btn-row one">
+        ${left ? (r.root ? pick('Elegir la carpeta otra vez') : loose('Elegir las canciones otra vez', 'primary')) : ''}
+        ${r.lists.length && !left ? `<button class="btn primary" data-act="bring-lists">${icon('list-plus')}${r.lists.length === 1 ? `Crear la lista «${esc(r.lists[0][0])}»` : `Crear ${r.lists.length} listas`}</button>` : ''}
+        ${r.videos.length && !left ? `<button class="btn" data-act="bring-videos">${r.videos.length === 1 ? 'Añadir también el vídeo' : `Añadir también los ${r.videos.length} vídeos`}</button>` : ''}
+        ${r.new ? '<button class="btn" data-act="open-list" data-key="added">Ver las canciones</button>' : ''}
+        ${left ? '' : CAN_PICK_DIR ? pick('Elegir otra carpeta', all ? '' : 'primary') : loose('Elegir más canciones', all ? '' : 'primary')}
+      </div>`;
+  }
+  const tip = (t, text) => `<div class="cell"><span class="grow">${t}<small>${text}</small></span></div>`;
+  const html = `<h1 class="large-title">Traer de Lark Player</h1>
+    ${IS_IOS && !IS_STANDALONE ? '<div class="banner"><span class="grow">Estás en el navegador. Abre Onda desde su icono en la pantalla de inicio: lo que añadas aquí no saldrá allí.</span></div>' : ''}
+    ${IS_IOS ? `<p class="lead">En el iPhone, una app no puede leer lo que guarda otra. Por eso Lark Player saca las canciones a la app Archivos y Onda las coge de ahí.</p>
+      <div class="section-head"><h2>Primero, en Lark Player</h2></div>
+      <ol class="steps wide">
+        <li>Mantén pulsada una canción y toca <b>Seleccionar</b>.</li>
+        <li>Márcalas todas y toca <b>Compartir</b>.</li>
+        <li>Elige <b>Guardar en Archivos</b>. En <b>En mi iPhone</b>, crea una carpeta que se llame <b>Onda</b> y toca <b>Guardar</b>.</li>
+      </ol>
+      <p class="note">Si en la app Archivos ya ves una carpeta de Lark Player, sáltate este paso y elígela abajo.</p>`
+    : `<p class="lead">Lark Player reproduce los archivos que ya están en el móvil, así que basta con elegir la carpeta donde los guardas.</p>
+      <div class="section-head"><h2>Primero, en Lark Player</h2></div>
+      <p class="lead">Abre <b>Carpetas</b> y mira en cuál están tus canciones.</p>`}
+    <div class="section-head"><h2>Después, en Onda</h2></div>
+    <div class="folder-box">${box}</div>
+    <div class="group-title">Conviene saber</div>
+    <div class="group">
+      ${tip('Si son muchas', `${IS_IOS ? 'Guárdalas por partes, siempre en la misma carpeta. ' : ''}Onda se salta las que ya tiene. Si se corta, elige la carpeta otra vez y sigue por donde iba.`)}
+      ${!CAN_PICK_DIR ? '' : tip('Tus listas', IS_IOS ? 'Al compartir solo viajan las canciones. Guarda cada lista en una carpeta con su nombre, dentro de Onda, y aquí podrás crearlas de nuevo.' : 'Si tienes las canciones de cada lista en una subcarpeta, aquí podrás crearlas con su nombre.')}
+      ${IS_IOS ? tip('Espacio', 'Mientras lo haces, cada canción ocupa tres veces: en Lark Player, en Archivos y en Onda. Al terminar, borra la carpeta de Archivos.') : ''}
+    </div>`;
+  return { title: 'Traer de Lark Player', html };
+};
+
+// ─── Títulos y artistas ───
+// Las canciones descargadas suelen llamarse como el vídeo y llevar de artista el nombre del canal.
+const nameMem = new WeakMap(); // canción → [de qué se sacó, propuesta]
+function betterOf(t) {
+  if (!t.real || t.edited || t.asIs) return null;
+  const from = [t.title, t.artist, ...t.real].join('|');
+  let m = nameMem.get(t);
+  if (!m || m[0] !== from) { m = [from, betterName(t, t.real)]; nameMem.set(t, m); }
+  return m[1];
+}
+const betterNames = () => allTracks().filter(betterOf).sort((a, b) => collator.compare(a.title, b.title));
+
+VIEWS.names = (e) => {
+  const list = betterNames();
+  const renamed = allTracks().filter((t) => t.was).length;
+  e.off ||= new Set(); // las que se han desmarcado
+  const n = list.filter((t) => !e.off.has(t.id)).length;
+  const row = (t) => {
+    const b = betterOf(t) || t;
+    return `<div class="row check${e.off.has(t.id) ? '' : ' on'}" data-act="name-toggle" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1"><span>${esc(b.title)}</span></div><div class="t2"><span>${esc(b.artist)}. Antes: ${esc(t.title)}</span></div></div><span class="tick">${icon('check')}</span></div>`;
+  };
+  const html = `<h1 class="large-title">Títulos y artistas</h1>
+    ${list.length ? `<p class="lead" style="margin-bottom:14px">Al encontrar las letras, Onda ha reconocido estas canciones. Desmarca las que quieras dejar como están. Los archivos no se tocan.</p>
+      <div class="btn-row one"><button class="btn primary" data-act="names-fix"${n ? '' : ' disabled'}>${n === 1 ? 'Arreglar 1 canción' : `Arreglar ${nf.format(n)} canciones`}</button></div>
+      ${list.length > 30 ? longList({ count: list.length, h: ROW, row: (i) => row(list[i]) }) : `<div class="list">${list.map(row).join('')}</div>`}`
+    : '<p class="lead">No hay nada que arreglar: los títulos y artistas que Onda ha reconocido ya están bien.</p>'}
+    ${renamed ? `<div class="group" style="margin-top:22px"><button class="cell action" data-act="names-undo"><span class="grow">Volver a los nombres de antes</span><span class="val">${nf.format(renamed)}</span></button></div>` : ''}`;
+  return { title: 'Títulos y artistas', html };
+};
+
+async function undoNames(list) {
+  const back = list.filter((t) => t.was && S.tracks.get(t.id) === t);
+  await renameTracks(back, (t) => {
+    [t.title, t.artist] = t.was;
+    delete t.was;
+    delete t.edited;
+  });
+  toast(`${plural(back.length, 'canción vuelve', 'canciones vuelven')} a llamarse como antes`);
+}
+
+async function renameTracks(list, how) {
+  const now = curTrack();
+  for (const t of list) how(t);
+  await DB.batch(['tracks'], (s) => list.forEach((t) => s('tracks').put(t)));
+  rebuild();
+  if (now && list.includes(now)) { updatePlayerUI(); updateMini(); setMediaSession(now); }
+  render();
+}
+
+const AI_NOTE = {
+  small: 'Se descarga una vez y después funciona sin conexión. Puede tardar tanto como dura la canción.',
+  base: 'Se descarga una vez y después funciona sin conexión. Se equivoca bastante más que la precisa.',
+  cloud: 'La canción se envía a Groq, que devuelve la letra en unos segundos. Es la que menos se equivoca y no gasta batería, pero la cuenta gratuita tiene un límite por hora y por día.',
+};
+
+VIEWS.settings = () => {
+  const st = S.settings;
+  const tracks = allTracks();
+  const size = tracks.reduce((n, t) => n + (t.src === 'dir' ? 0 : t.size || 0), 0);
+  const away = tracks.filter((t) => t.src === 'dir');
+  const names = betterNames().length;
+  const fixed = tracks.filter((t) => t.was).length;
+  const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${(key === 'lite' ? isLite() : st[key]) ? ' checked' : ''}><span></span></span></label>`;
+  const langs = [['auto', 'Detectar'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán']];
+  const folderCell = !CAN_LINK_FOLDER ? '' : S.folder
+    ? `<button class="cell action" data-act="open-folder">${icon('folder')}<span class="grow">Carpeta «${esc(S.folder.name)}»<small>${folderStatus()}</small></span>${icon('back', 'chev')}</button>`
+    : `<button class="cell action" data-act="link-folder">${icon('folder')}<span class="grow">Vincular una carpeta<small>Onda la revisa sola cada vez que la abres y añade lo nuevo.</small></span></button>`;
+  const html = `<h1 class="large-title">Ajustes</h1>
+    <div class="group-title">Música</div>
+    <div class="group">
+      <button class="cell action" data-act="pick-files">${icon('plus')}<span class="grow">Elegir canciones</span></button>
+      ${CAN_PICK_DIR ? `<button class="cell action" data-act="pick-folder">${icon('folder')}<span class="grow">Elegir una carpeta entera<small>Solo se añaden las canciones nuevas.</small></span></button>` : ''}
+      ${folderCell}
+      ${CAN_BRING ? `<button class="cell action" data-act="bring">${icon('note')}<span class="grow">Traer tu música de Lark Player<small>${IS_IOS ? 'Toda de una vez y sin ordenador.' : 'Toda de una vez.'}</small></span>${icon('back', 'chev')}</button>` : ''}
+      ${CAN_LINK_FOLDER ? '' : `<label class="cell"><span class="grow">Borrar los originales al importar<small>Con un atajo del iPhone. Solo se borran los archivos que ya están en Onda.</small></span><select data-setting="cleanup">${[['off', 'No'], ['ask', 'Preguntar'], ['auto', 'Siempre']].map(([k, l]) => `<option value="${k}"${st.cleanup === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+           <button class="cell action" data-act="cleanup-help"><span class="grow">Crear el atajo para borrar</span></button>`}
+      ${names || fixed ? `<button class="cell action" data-act="open-names">${icon('edit')}<span class="grow">${names ? 'Arreglar títulos y artistas<small>Los de los vídeos y canales, por los de verdad.</small>' : 'Títulos y artistas arreglados'}</span><span class="val">${nf.format(names || fixed)}</span>${icon('back', 'chev')}</button>` : ''}
+    </div>
+    <p class="note" style="margin:6px 32px 0">${IS_IOS ? 'En iPhone, las canciones y carpetas se eligen desde la app Archivos.' : IS_ANDROID ? 'Con la app instalada, también puedes compartir canciones con Onda desde otras apps. Android no deja vincular la carpeta Descargas entera: usa una subcarpeta o Música.' : CAN_LINK_FOLDER ? 'Puedes arrastrar a esta ventana archivos de audio, o una carpeta para vincularla.' : 'Puedes arrastrar a esta ventana archivos de audio o una carpeta entera.'}</p>
+
+    <div class="group-title">Importación automática</div>
+    ${dbx ? `<div class="group">
+      <div class="cell">${icon('cloud')}<span class="grow">Dropbox conectado<small>Carpeta ${esc(dbx.folder || '/')}. Se revisa cada vez que abres Onda.</small></span></div>
+      <button class="cell action" data-act="dbx-sync"><span class="grow">Buscar canciones nuevas ahora<small>Última vez: ${esc(fmtAgo(dbx.lastSync))}</small></span></button>
+      <label class="cell"><span class="grow">Borrar de Dropbox después de importar<small>Así no se llena tu Dropbox. Si usas Onda en varios dispositivos, déjalo desactivado.</small></span><span class="switch"><input type="checkbox" switch data-dbx="deleteAfter"${dbx.deleteAfter ? ' checked' : ''}><span></span></span></label>
+      <button class="cell action" data-act="dbx-help"><span class="grow">Cómo enviar canciones desde el iPhone</span></button>
+      <button class="cell danger" data-act="dbx-disconnect"><span class="grow">Desconectar Dropbox</span></button>
+    </div>` : `<div class="group">
+      <button class="cell action" data-act="dbx-open">${icon('cloud')}<span class="grow">Conectar Dropbox<small>Lo que guardes en la carpeta Onda de tu Dropbox se añade solo al abrir la app, desde el iPhone, Android o el ordenador.</small></span></button>
+    </div>`}
+
+    <div class="group-title">Letras</div>
+    <div class="group">
+      ${sw('autoLyrics', 'Buscar letras automáticamente', 'En internet y en segundo plano: las de las canciones nuevas y todas las que falten.')}
+      <div class="ly-job">${lyCells()}</div>
+    </div>
+    <div class="group">
+      ${sw('autoAI', 'Generar con IA si no aparecen', 'Al poner una canción que no está en internet, la IA la escucha y escribe su letra.')}
+      <label class="cell"><span class="grow">Qué IA usar</span><select data-setting="aiModel">${Object.entries(AI_MODELS).map(([k, m]) => `<option value="${k}"${st.aiModel === k ? ' selected' : ''}>${m.label}${m.size ? ` (${m.size})` : ''}</option>`).join('')}</select></label>
+      ${st.aiModel === 'cloud' ? '<button class="cell action" data-act="groq-key"><span class="grow">Clave de Groq</span><span class="val">Guardada</span></button>' : ''}
+      <label class="cell"><span class="grow">Idioma de las canciones</span><select data-setting="aiLang">${langs.map(([k, l]) => `<option value="${k}"${st.aiLang === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    </div>
+    <p class="note" style="margin:6px 32px 0">${AI_NOTE[st.aiModel]}</p>
+
+    <div class="group-title">Apariencia</div>
+    <div class="group"><div class="cell"><div class="seg grow">
+      ${[['auto', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']].map(([k, l]) => `<button data-act="theme" data-v="${k}" class="${st.theme === k ? 'on' : ''}">${l}</button>`).join('')}
+    </div></div>
+      ${sw('lite', 'Reducir efectos', 'Menos movimiento y desenfoque. Gasta menos batería y ayuda en móviles antiguos.')}
+    </div>
+
+    <div class="group-title">Almacenamiento</div>
+    <div class="group">
+      <div class="cell"><span class="grow">Canciones guardadas en Onda</span><span class="val">${nf.format(tracks.length - away.length)}, ${fmtBytes(size)}</span></div>
+      ${away.length ? `<div class="cell"><span class="grow">Canciones que suenan desde la carpeta<small>No gastan espacio en Onda.</small></span><span class="val">${nf.format(away.length)}, ${fmtBytes(away.reduce((n, t) => n + (t.size || 0), 0))}</span></div>` : ''}
+      <div class="cell"><span class="grow">Espacio que ocupa Onda</span><span class="val" id="storage-est">${disk.used}</span></div>
+      ${navigator.storage?.persisted ? `<div class="cell" id="persist-cell"><span class="grow">Protección contra borrado<small>${disk.safe === 'Activada' ? '' : disk.why}</small></span><span class="val">${disk.safe}</span></div>` : ''}
+      <button class="cell action" id="ai-cell" data-act="ai-free"${disk.ai ? '' : ' hidden'}><span class="grow">Borrar la IA descargada<small>Si vuelves a generar una letra, se descargará otra vez.</small></span><span class="val">${disk.ai > 1 ? fmtBytes(disk.ai) : ''}</span></button>
+    </div>
+
+    <div class="group-title">Copia de seguridad</div>
+    <div class="group">
+      <button class="cell action" data-act="export"><span class="grow">Exportar listas, favoritas y letras</span></button>
+      <button class="cell action" data-act="import"><span class="grow">Importar una copia</span></button>
+    </div>
+    <p class="note" style="margin:6px 32px 0">La copia no incluye los archivos de audio. Si reinstalas, añade las canciones y después importa la copia.</p>
+
+    <div class="group" style="margin-top:28px">
+      <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
+    </div>
+    <p class="note" style="margin:16px 32px 8px">Onda 2.3. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+  return { title: 'Ajustes', html };
+};
+
+// Una sola vez, al crear la pantalla.
+const MOUNT = {
+  search(e) {
+    const input = $('#q', e.el);
+    input.addEventListener('input', () => {
+      e.q = input.value;
+      $('.search-field .clear', e.el).hidden = !input.value;
+      paintSearch(e);
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => searchLyricsText(e), 90);
+    });
+    input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') input.blur(); });
+  },
+};
+
+const disk = {
+  used: '…', safe: '…', ai: 0,
+  // En el iPhone lo decide el sistema: el botón no siempre sirve, y no por eso se pierden las canciones.
+  why: IS_IOS && IS_STANDALONE ? 'La concede iOS. Sin ella, podría borrar canciones si el iPhone se queda sin espacio.' : 'Evita que el navegador borre tus canciones para ganar espacio.',
+};
+
+// Lo que ocupa la IA de las letras: el modelo y el motor que lo ejecuta se descargan la primera vez y se quedan guardados.
+async function aiFiles() {
+  if (!self.caches || !(await caches.has('transformers-cache'))) return { keys: [], bytes: 0 };
+  const cache = await caches.open('transformers-cache');
+  const keys = (await cache.keys()).filter((r) => /\/onnx-community\/whisper-|\/ort-wasm/.test(r.url));
+  let bytes = 0;
+  for (const r of keys) bytes += Number((await cache.match(r))?.headers.get('content-length')) || 0;
+  return { cache, keys, bytes };
+}
+
+// Cada vez que se pinta.
+const AFTER = {
+  search(e) {
+    if (e.q && e.inLyrics?.q !== e.q) searchLyricsText(e);
+    else if (S.tracks.size && !document.hidden) whenIdle(() => { if (shown === e && NAV.tab === 'search') lyricIndex().catch(() => {}); });
+  },
+  async settings(e) {
+    // Se guarda lo último que se supo para no volver a enseñar «…» cada vez que se pinta la pantalla.
+    const put = (sel, key, html) => {
+      disk[key] = html;
+      const el = $(sel, e.el);
+      if (el && el.innerHTML !== html) el.innerHTML = html;
+    };
+    const [est, ok] = await Promise.all([navigator.storage?.estimate?.().catch(() => null), navigator.storage?.persisted?.().catch(() => false)]);
+    const ai = await aiFiles().catch(() => null);
+    // Safari no cuenta los archivos de audio en lo que dice que ocupa la app: como mínimo es lo que suman.
+    const songs = allTracks().reduce((n, t) => n + (t.src === 'dir' ? 0 : t.size || 0), 0);
+    const used = Math.max(est?.usage || 0, songs + (ai?.bytes || 0));
+    put('#storage-est', 'used', est ? `${fmtBytes(used)}${est.quota > used ? ` de ${fmtBytes(est.quota)}` : ''}` : fmtBytes(used));
+    if (navigator.storage?.persisted) put('#persist-cell .val', 'safe', ok ? 'Activada' : '<button class="btn small" data-act="persist">Activar</button>');
+    disk.ai = ai?.keys.length ? ai.bytes || 1 : 0;
+    const cell = $('#ai-cell', e.el);
+    if (cell) { cell.hidden = !disk.ai; $('.val', cell).textContent = disk.ai > 1 ? fmtBytes(disk.ai) : ''; }
+  },
+};
+
+// ═════════════════════════ Mini reproductor y reproductor ═════════════════════════
+
+let playerOpen = false;
+let playerMoving = false;
+let lyricsMode = false;
+let viewDirty = false;
+
+const pl = $('#player');
+const mini = $('#mini');
+const miniIn = $('.mini-in');
+const miniFill = $('.mini-progress span');
+const unknownArtist = (t) => t.artist || 'Artista desconocido';
+
+// Cambia un texto con un pequeño desplazamiento en el sentido del salto (dir: 1 siguiente, -1 anterior, 0 sin animar).
+function setText(el, text, dir = 0) {
+  if (el.textContent === text) return;
+  el.textContent = text;
+  if (dir) spring(el, { x: [dir * 22, 0], o: [0, 1] }, SPRING.page);
+}
+
+function updateMini(dir = 0) {
+  const t = curTrack();
+  const was = !mini.hidden;
+  mini.hidden = !t;
+  document.body.classList.toggle('has-mini', !!t);
+  if (!t) { mini.dataset.id = ''; return; }
+  const change = mini.dataset.id !== t.id;
+  mini.dataset.id = t.id;
+  const live = was && change && dir && !playerOpen && !document.hidden && !calm();
+  const art = $('.mini-art');
+  if (art.dataset.art !== (t.artId || t.id)) {
+    art.dataset.art = t.artId || t.id;
+    art.innerHTML = artHTML(t);
+    hydrateNow(art);
+  }
+  $('.mini-title').textContent = t.title;
+  $('.mini-artist').textContent = unknownArtist(t);
+  if (live) spring(miniIn, { x: [dir * 46, 0], o: [0, 1] }, SPRING.page);
+  else if (!was && !document.hidden && dir) spring(mini, { y: [90, 0], o: [0, 1] }, SPRING.sheet);
+}
+
+function updateControls() {
+  const sh = $('.p-shuffle');
+  sh.classList.toggle('on', P.shuffle);
+  sh.setAttribute('aria-pressed', P.shuffle);
+  const rp = $('.p-repeat');
+  rp.classList.toggle('on', P.repeat !== 'off');
+  rp.querySelector('use').setAttribute('href', P.repeat === 'one' ? '#i-repeat-one' : '#i-repeat');
+  rp.setAttribute('aria-label', { off: 'Repetir: no', all: 'Repetir: la lista', one: 'Repetir: esta canción' }[P.repeat]);
+}
+
+function updateFav(pop = false) {
+  const t = curTrack();
+  for (const b of $$('.p-fav')) {
+    b.classList.toggle('on', !!t?.favorite);
+    b.querySelector('use').setAttribute('href', t?.favorite ? '#i-heart-fill' : '#i-heart');
+    b.setAttribute('aria-label', t?.favorite ? 'Quitar de Favoritas' : 'Añadir a Favoritas');
+    if (!pop || calm() || !playerOpen) continue;
+    spring(b.querySelector('svg'), { s: [t.favorite ? 0.5 : 0.8, 1] }, SPRING.bouncy);
+    if (t.favorite) {
+      const ring = document.createElement('i');
+      ring.className = 'ring';
+      b.append(ring);
+      run(ring, sample({ response: 0.6, damping: 1 }, (p) => ({ opacity: clamp(1 - p) * 0.8, transform: `scale(${(0.35 + p * 1.05).toFixed(3)})` }))).then(() => ring.remove());
+    }
+  }
+}
+
+function updatePlayerUI(dir = 0) {
+  const t = curTrack();
+  if (!t) return;
+  const change = pl.dataset.id !== t.id;
+  pl.dataset.id = t.id;
+  const live = change && playerOpen && !document.hidden && !calm() ? dir : 0;
+  setTitle(t.title, live);
+  setText($('.p-artist'), unknownArtist(t), live);
+  setText($('.p-compact-title'), t.title, live);
+  setText($('.p-compact-artist'), unknownArtist(t), live);
+  $('.p-context').textContent = P.fromQueue ? 'Tu cola' : (P.ctxName || '');
+  setCover(t, live);
+  const small = $('.p-compact-art');
+  if (small.dataset.art !== (t.artId || t.id)) {
+    small.dataset.art = t.artId || t.id;
+    small.innerHTML = artHTML(t);
+    hydrateNow(small);
+    if (live && lyricsMode) spring(small, { s: [0.8, 1], o: [0.3, 1] }, SPRING.snap);
+  }
+  if (playerOpen) setBackdrop(t); else whenIdle(() => { if (P.cur === t.id) setBackdrop(t); });
+  updateFav();
+  updateControls();
+  updateProgress();
+}
+
+// ─── Título: si no cabe, se desliza ───
+
+function setTitle(text, dir) {
+  const box = $('.p-title');
+  if (box.dataset.t !== text) {
+    box.dataset.t = text;
+    box.classList.remove('long');
+    box.innerHTML = `<span class="mq"><span>${esc(text)}</span></span>`;
+    if (dir) spring(box, { x: [dir * 22, 0], o: [0, 1] }, SPRING.page);
+  }
+  if (playerOpen) whenFree(marquee);
+}
+function marquee() {
+  const box = $('.p-title');
+  const el = box.firstElementChild;
+  if (!el || el.children.length > 1 || calm() || !playerOpen || lyricsMode) return;
+  const w = el.firstElementChild.offsetWidth;
+  if (!w || w <= box.clientWidth + 2) return;
+  const gap = 44;
+  const copy = el.firstElementChild.cloneNode(true);
+  copy.setAttribute('aria-hidden', 'true');
+  copy.style.marginLeft = `${gap}px`;
+  el.append(copy);
+  box.classList.add('long');
+  const travel = ((w + gap) / 34) * 1000;
+  const wait = 2600;
+  const total = travel + wait;
+  el.animate([
+    { transform: tf(0), offset: 0 },
+    { transform: tf(0), offset: wait / total },
+    { transform: tf(-(w + gap)), offset: 1 },
+  ], { duration: total, iterations: Infinity });
+}
+
+// ─── Carátula grande ───
+
+const warmed = new Map(); // carátulas grandes ya descodificadas
+function warmCover(a) {
+  const src = a.url('full');
+  if (warmed.has(src)) return;
+  const im = new Image();
+  im.src = src;
+  im.decode?.().catch(() => {});
+  warmed.set(src, im);
+  if (warmed.size > 2) warmed.delete(warmed.keys().next().value);
+}
+
+function coverCard(t) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.dataset.id = t.id;
+  el.dataset.art = t.artId || '';
+  el.innerHTML = artHTML(t, 'big');
+  hydrateNow(el);
+  return el;
+}
+
+function setCover(t, dir) {
+  const box = $('.p-slide');
+  const cur = box.lastElementChild;
+  if (cur && cur.dataset.id === t.id && cur.dataset.art === (t.artId || '')) return;
+  if (cur && t.artId && cur.dataset.art === t.artId) {
+    cur.dataset.id = t.id; // mismo álbum: la portada se queda y solo da un toque
+    if (dir && !lyricsMode) spring(cur, { x: [dir * 26, 0] }, SPRING.snap);
+    return;
+  }
+  for (const c of [...box.children]) if (c !== cur || !dir || lyricsMode) { stop(c); c.remove(); }
+  const el = coverCard(t);
+  box.append(el);
+  if (!cur || !dir || lyricsMode) return;
+  const w = box.clientWidth + 48;
+  cur.style.transform = tf(-dir * w, 0, 0.92);
+  spring(el, { x: [dir * w, 0], s: [0.92, 1] }, SPRING.page);
+  spring(cur, { x: [0, -dir * w], s: [1, 0.92] }, SPRING.page).then(() => cur.remove());
+}
+
+// En pausa la carátula se encoge un poco.
+let artPaused = true;
+function setPausedArt(paused) {
+  if (artPaused === paused) return;
+  artPaused = paused;
+  pl.classList.toggle('paused', paused);
+  if (playerOpen && !calm()) spring($('.p-art-in'), { s: paused ? [1, 0.86] : [0.86, 1] }, paused ? SPRING.player : { response: 0.4, damping: 0.66 });
+}
+
+// ─── Fondo: la carátula muy desenfocada, moviéndose despacio ───
+// Se calcula una vez en un lienzo diminuto y lo amplía la GPU, así que apenas cuesta nada.
+
+const BG = 40;
+const backdrops = new Map();
+function blurPass(src, dst, w, h, r) {
+  const n = 2 * r + 1;
+  for (let y = 0; y < h; y++) {
+    for (let c = 0; c < 3; c++) {
+      let sum = 0;
+      for (let i = -r; i <= r; i++) sum += src[(y * w + clamp(i, 0, w - 1)) * 4 + c];
+      for (let x = 0; x < w; x++) {
+        dst[(x * h + y) * 4 + c] = sum / n; // se gira para que la siguiente pasada vaya en vertical
+        sum += src[(y * w + Math.min(w - 1, x + r + 1)) * 4 + c] - src[(y * w + Math.max(0, x - r)) * 4 + c];
+      }
+    }
+  }
+}
+async function makeBackdrop(id) {
+  if (backdrops.has(id)) return backdrops.get(id);
+  const a = await loadArt(id);
+  if (!a) return null;
+  const bmp = await createImageBitmap(a.blob('thumb'));
+  const c = document.createElement('canvas');
+  c.width = c.height = BG;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0, BG, BG);
+  bmp.close?.();
+  const img = ctx.getImageData(0, 0, BG, BG);
+  let src = Float32Array.from(img.data);
+  let dst = new Float32Array(src.length);
+  for (let i = 0; i < 4; i++) { blurPass(src, dst, BG, BG, 4); [src, dst] = [dst, src]; }
+  // Más color y nunca demasiado claro: el texto blanco tiene que leerse siempre.
+  let lum = 0;
+  for (let i = 0; i < src.length; i += 4) lum += (src[i] * 0.3 + src[i + 1] * 0.59 + src[i + 2] * 0.11);
+  lum /= src.length / 4;
+  const k = Math.min(1, 74 / Math.max(1, lum));
+  const d = img.data;
+  for (let i = 0; i < src.length; i += 4) {
+    const g = src[i] * 0.3 + src[i + 1] * 0.59 + src[i + 2] * 0.11;
+    for (let j = 0; j < 3; j++) d[i + j] = clamp((g + (src[i + j] - g) * 1.45) * k, 0, 132);
+    d[i + 3] = 255;
+  }
+  backdrops.set(id, img);
+  if (backdrops.size > 24) backdrops.delete(backdrops.keys().next().value);
+  return img;
+}
+
+// La segunda mancha de color se desvanece hacia los bordes para que no se note dónde acaba.
+function softEdge(img) {
+  const out = new ImageData(new Uint8ClampedArray(img.data), BG, BG);
+  const c = (BG - 1) / 2;
+  for (let y = 0; y < BG; y++) {
+    for (let x = 0; x < BG; x++) {
+      const k = clamp(1 - Math.hypot(x - c, y - c) / c);
+      out.data[(y * BG + x) * 4 + 3] = 255 * k * k * (3 - 2 * k);
+    }
+  }
+  return out;
+}
+
+let bgKey = '';
+async function setBackdrop(t) {
+  const key = isLite() ? '' : t.artId || '';
+  if (key === bgKey) return;
+  bgKey = key;
+  const box = $('.p-bg');
+  const old = [...box.querySelectorAll('.bg-slot')];
+  let slot = null;
+  if (key) {
+    const img = await makeBackdrop(key).catch(() => null);
+    if (bgKey !== key) return;
+    if (img) {
+      slot = document.createElement('div');
+      slot.className = 'bg-slot';
+      for (const cls of ['b1', 'b2']) {
+        const c = document.createElement('canvas');
+        c.width = c.height = BG;
+        c.className = cls;
+        c.getContext('2d').putImageData(cls === 'b1' ? img : softEdge(img), 0, 0);
+        slot.append(c);
+      }
+      box.append(slot);
+    }
+  }
+  const drop = () => old.forEach((o) => { stop(o); o.remove(); });
+  if (slot && playerOpen && !document.hidden && !calm()) fade(slot, 0, 1, 700).then(drop); else drop();
+}
+
+// ─── Progreso ───
+
+let seeking = false;
+const skFill = $('.sk-fill');
+const skBox = $('.sk');
+const seekInput = $('#seek');
+const tCur = $('#t-cur');
+const tLeft = $('#t-left');
+let paintedSecond = '';
+
+function updateProgress() {
+  const d = curDuration();
+  const c = Math.min(curTime(), d || Infinity);
+  const p = d ? c / d : 0;
+  miniFill.style.transform = `scaleX(${p.toFixed(4)})`;
+  if (!seeking && (playerOpen || playerMoving)) paintSeek(p, d);
+}
+function paintSeek(p, d) {
+  skFill.style.transform = `translate3d(${(p * 100 - 100).toFixed(3)}%, 0, 0)`;
+  const c = p * d;
+  const key = `${Math.floor(c)}|${Math.floor(d - c)}`;
+  if (key === paintedSecond) return;
+  paintedSecond = key;
+  tCur.textContent = fmtTime(c);
+  tLeft.textContent = `-${fmtTime(Math.max(0, d - c))}`;
+  seekInput.value = String(Math.round(p * 1000));
+  seekInput.setAttribute('aria-valuetext', `${fmtTime(c)} de ${fmtTime(d)}`);
+}
+
+// Se puede arrastrar desde cualquier punto de la barra (no hace falta acertar en la bolita) o tocar para saltar.
+(() => {
+  let id = null;
+  let x0 = 0;
+  let p0 = 0;
+  let p = 0;
+  let w = 1;
+  let left = 0;
+  let moved = false;
+  const show = () => paintSeek(p, curDuration());
+  skBox.addEventListener('pointerdown', (ev) => {
+    if (id !== null || !curDuration() || (ev.pointerType === 'mouse' && ev.button)) return;
+    id = ev.pointerId;
+    skBox.setPointerCapture(id);
+    const r = skBox.getBoundingClientRect();
+    w = r.width;
+    left = r.left;
+    x0 = ev.clientX;
+    moved = ev.pointerType === 'mouse';
+    p0 = p = moved ? clamp((x0 - left) / w) : clamp(curTime() / curDuration());
+    seeking = true;
+    skBox.classList.add('on');
+    show();
+  });
+  skBox.addEventListener('pointermove', (ev) => {
+    if (ev.pointerId !== id) return;
+    const dx = ev.clientX - x0;
+    if (!moved && Math.abs(dx) < 4) return;
+    moved = true;
+    p = clamp(p0 + dx / w);
+    show();
+  });
+  const end = (ev, ok) => {
+    if (ev.pointerId !== id) return;
+    id = null;
+    skBox.classList.remove('on');
+    if (ok && !moved) p = clamp((x0 - left) / w);
+    seeking = false;
+    if (ok) {
+      seekTo(p * curDuration());
+      if (lyricsMode) { lyUser = 0; syncLyrics(true); }
+    }
+    updateProgress();
+  };
+  skBox.addEventListener('pointerup', (ev) => end(ev, true));
+  skBox.addEventListener('pointercancel', (ev) => end(ev, false));
+  // Teclado y lectores de pantalla.
+  seekInput.addEventListener('input', () => { seekTo((Number(seekInput.value) / 1000) * curDuration()); if (lyricsMode) syncLyrics(true); });
+})();
+
+// ─── Abrir, cerrar y arrastrar ───
+// Todo depende de un solo número, p: 0 es el mini reproductor y 1 la pantalla completa.
+// Con el dedo se mueve p directamente; al soltar, un muelle la lleva al final con la velocidad que llevaba.
+
+const PM = { p: 0, geo: null, run: null };
+const pShade = $('#p-shade');
+
+const LOOK = {
+  player: (p, g) => ({ transform: tf(0, g.top * Math.max(0, 1 - p)), opacity: clamp(p * 9) }),
+  art: (p, g) => ({ transform: tf((g.mx - g.ax) * (1 - p), (g.my - g.top - g.ay) * (1 - p), lerp(g.k, 1, p)) }),
+  ui: (p) => ({ opacity: clamp((p - 0.22) / 0.6) }),
+  bg: (p) => ({ opacity: clamp(p * 3.5) }),
+  mini: (p) => ({ opacity: clamp(1 - p * 9) }),
+  shade: (p) => ({ opacity: clamp(p) * 0.5 }),
+};
+
+function measurePlayer() {
+  const art = lyricsMode ? $('.p-compact-art') : $('.p-art');
+  const a = art.getBoundingClientRect();
+  const h = window.innerHeight;
+  if (mini.hidden) return { top: h, art, ax: a.left, ay: a.top, mx: a.left, my: h, k: 0.3 };
+  const m = mini.getBoundingClientRect();
+  const ma = $('.mini-art').getBoundingClientRect();
+  const inner = artPaused && !lyricsMode ? 0.86 : 1; // en pausa, la carátula se ve más pequeña que su hueco
+  const k = ma.width / ((a.width || 1) * inner);
+  const off = (a.width * k * (1 - inner)) / 2;
+  return { top: m.top, art, ax: a.left, ay: a.top, mx: ma.left - off, my: ma.top - off, k };
+}
+
+function playerParts() {
+  const ui = lyricsMode
+    ? ['.p-head', '.p-compact-text', '.p-compact .p-fav', '.p-lyrics', '.p-seek', '.p-controls', '.p-foot']
+    : ['.p-head', '.p-info', '.p-seek', '.p-controls', '.p-foot'];
+  return [[pl, 'player'], [PM.geo.art, 'art'], [$('.p-bg'), 'bg'], [mini, 'mini'], [pShade, 'shade'], ...ui.map((s) => [$(s, pl), 'ui'])];
+}
+const paintPlayer = (p) => { PM.p = p; for (const [el, k] of playerParts()) Object.assign(el.style, LOOK[k](p, PM.geo)); };
+const clearPaint = (parts) => { for (const [el] of parts) { el.style.transform = ''; el.style.opacity = ''; } };
+
+function playerNow() {
+  if (!PM.run) return PM.p;
+  const t = (performance.now() - PM.run.t0) / 1000;
+  return lerp(PM.run.from, PM.run.to, 1 - PM.run.x(t));
+}
+
+// Con el reproductor delante, lo de detrás no se dibuja: así no gasta.
+function setFull(on) {
+  if (document.body.classList.contains('player-full') === on) return;
+  document.body.classList.toggle('player-full', on);
+  renewMoving();
+}
+
+// Deja el reproductor quieto donde esté (para cogerlo con el dedo a mitad de una animación).
+function grabPlayer() {
+  if (!PM.geo) PM.geo = measurePlayer();
+  const p = clamp(playerNow());
+  PM.run = null;
+  playerMoving = true;
+  for (const [el] of playerParts()) stop(el);
+  pl.classList.add('vis', 'moving');
+  setFull(false);
+  pShade.hidden = false;
+  paintPlayer(p);
+  return p;
+}
+
+// velocity: del dedo, en píxeles por segundo (positiva hacia abajo).
+async function movePlayer(to, velocity = 0) {
+  const from = grabPlayer();
+  const g = PM.geo;
+  const dist = to - from;
+  const parts = playerParts();
+  const s = sample({ ...SPRING.player, velocity: dist ? -velocity / g.top / dist : 0 }, (x) => lerp(from, to, x));
+  const job = { from, to, x: s.x, t0: performance.now() };
+  PM.run = job;
+  PM.p = to;
+  const all = parts.map(([el, k]) => {
+    Object.assign(el.style, LOOK[k](to, g));
+    return run(el, { frames: s.frames.map((p) => LOOK[k](p, g)), duration: s.duration });
+  });
+  await hold(Promise.all(all));
+  if (PM.run !== job) return; // se ha vuelto a coger antes de llegar
+  PM.run = null;
+  playerRest(to);
+}
+
+// El reproductor ha llegado a su sitio.
+function playerRest(to) {
+  if (PM.geo) clearPaint(playerParts());
+  PM.geo = null;
+  PM.p = to;
+  playerMoving = false;
+  pl.classList.remove('moving');
+  pl.classList.toggle('vis', to === 1);
+  pShade.hidden = true;
+  setFull(to === 1);
+  if (to === 1) marquee();
+  else if (viewDirty) whenFree(render);
+}
+
+function openPlayer({ velocity = 0 } = {}) {
+  if (!P.cur || playerOpen) return;
+  playerOpen = true;
+  pl.inert = false;
+  pl.setAttribute('aria-hidden', 'false');
+  pl.classList.add('open', 'vis');
+  document.body.classList.add('lock');
+  updateThemeColor();
+  syncHistory();
+  setBackdrop(curTrack());
+  updateProgress();
+  if (lyricsMode) renderLyrics();
+  if (document.hidden) playerRest(1);
+  else if (calm()) { fade(pl, 0, 1, 160); playerRest(1); }
+  else movePlayer(1, velocity);
+}
+
+function dismissPlayer({ velocity = 0, native = false } = {}) {
+  if (!playerOpen) return;
+  playerOpen = false;
+  pl.classList.remove('open');
+  pl.inert = true;
+  pl.setAttribute('aria-hidden', 'true');
+  if (!sheet) document.body.classList.remove('lock');
+  stopLyrics();
+  updateThemeColor();
+  if (native || document.hidden) {
+    if (PM.geo) for (const [el] of playerParts()) stop(el);
+    PM.run = null;
+    playerRest(0);
+  } else if (calm()) {
+    setFull(false);
+    pl.style.opacity = 0;
+    fade(pl, 1, 0, 140).then(() => { if (!playerOpen) playerRest(0); pl.style.opacity = ''; });
+  } else movePlayer(0, velocity);
+}
+function closePlayer(opts) {
+  dismissPlayer(opts);
+  syncHistory();
+  return Promise.resolve();
+}
+
+// Gestos del reproductor: hacia abajo se cierra; hacia los lados, sobre la carátula, cambia de canción.
+(() => {
+  let mode = '';
+  let base = 1;
+  const inLyrics = (ev) => ev.target.closest('.p-lyrics:not(.is-empty)');
+  drag(pl, {
+    axis: 'xy',
+    can: (ev) => playerOpen && !sheet && !ev.target.closest('.sk'),
+    early: ({ dx, dy, ev }) => { const l = inLyrics(ev); return !!l && dy > Math.abs(dx) && l.scrollTop <= 0; },
+    start({ dy, axis, ev }) {
+      const l = inLyrics(ev);
+      if (axis === 'y') {
+        if (dy < 0 || (l && l.scrollTop > 0) || calm()) return false;
+        mode = 'close';
+        base = grabPlayer();
+        return true;
+      }
+      if (lyricsMode || !ev.target.closest('.p-stage')) return false;
+      mode = 'swipe';
+      swipe.start($('.p-slide'));
+      return true;
+    },
+    move({ dx, dy }) {
+      if (mode === 'close') paintPlayer(clamp(base - dy / PM.geo.top)); else swipe.move(dx);
+    },
+    end({ dx, dy, vx, vy, cancelled }) {
+      if (mode === 'swipe') { swipe.end(dx, vx, cancelled); return; }
+      if (!cancelled && vy > -250 && (dy > 130 || vy > 520)) closePlayer({ velocity: vy });
+      else movePlayer(1, vy);
+    },
+  });
+})();
+
+// Pasar de canción arrastrando la carátula: la siguiente asoma por el lado.
+const swipe = {
+  start(box) {
+    this.box = box;
+    this.w = box.clientWidth + 48;
+    this.cur = box.lastElementChild;
+    for (const c of [...box.children]) { stop(c); if (c !== this.cur) c.remove(); }
+    this.side = {};
+  },
+  neighbour(dir) {
+    if (this.side[dir] !== undefined) return this.side[dir];
+    const t = S.tracks.get(dir > 0 ? peekSkip() : peekPrev());
+    const el = t && t.id !== P.cur ? coverCard(t) : null;
+    if (el) this.box.prepend(el);
+    this.side[dir] = el;
+    return el;
+  },
+  move(dx) {
+    const dir = dx < 0 ? 1 : -1;
+    const el = this.neighbour(dir);
+    this.x = el ? dx : rubber(dx, 110);
+    this.cur.style.transform = tf(this.x);
+    if (el) el.style.transform = tf(this.x + dir * this.w);
+    const other = this.side[-dir];
+    if (other) other.style.transform = tf(-dir * this.w);
+  },
+  end(dx, vx, cancelled) {
+    const dir = dx < 0 ? 1 : -1;
+    const { cur, w, box, x = 0 } = this;
+    const el = this.side[dir];
+    const other = this.side[-dir];
+    other?.remove();
+    const go = !cancelled && el && Math.sign(vx || dx) === Math.sign(dx) && (Math.abs(dx) > w * 0.32 || Math.abs(vx) > 380);
+    const to = go ? -dir * w : 0;
+    const opts = { ...SPRING.page, response: 0.34, velocity: to - x ? vx / (to - x) : 0 };
+    cur.style.transform = go ? tf(to) : '';
+    const a = spring(cur, { x: [x, to] }, opts);
+    if (el) {
+      el.style.transform = go ? '' : tf(dir * w);
+      const b = spring(el, { x: [x + dir * w, go ? 0 : dir * w] }, opts);
+      if (go) a.then(() => cur.remove()); else b.then(() => el.remove());
+    }
+    this.x = 0;
+    if (!go) return;
+    box.append(el); // ya es la carátula actual
+    tick(8);
+    unlockAudio();
+    if (dir > 0) next(); else prev({ skip: true });
+  },
+};
+
+// Gestos del mini reproductor: hacia arriba se abre; hacia los lados cambia de canción.
+(() => {
+  let mode = '';
+  drag(mini, {
+    axis: 'xy',
+    can: () => !!P.cur && !playerOpen,
+    start({ dx, dy, axis }) {
+      if (axis === 'y') {
+        if (dy > 0 || calm()) return false;
+        mode = 'open';
+        setBackdrop(curTrack());
+        grabPlayer();
+        updateProgress();
+        return true;
+      }
+      mode = 'swipe';
+      stop(miniIn);
+      return Math.abs(dx) > 0;
+    },
+    move({ dx, dy }) {
+      if (mode === 'open') { paintPlayer(clamp(-dy / PM.geo.top)); return; }
+      const has = dx < 0 ? peekSkip() : peekPrev();
+      const x = has ? dx : rubber(dx, 60);
+      miniIn.style.transform = tf(x);
+      miniIn.style.opacity = clamp(1 - Math.abs(x) / 260);
+    },
+    end({ dx, dy, vx, vy, cancelled }) {
+      if (mode === 'open') {
+        if (!cancelled && (vy < -420 || (-dy > PM.geo.top * 0.3 && vy < 250))) openPlayer({ velocity: vy });
+        else movePlayer(0, vy);
+        return;
+      }
+      const dir = dx < 0 ? 1 : -1;
+      const has = dir > 0 ? peekSkip() : peekPrev();
+      const go = !cancelled && has && Math.sign(vx || dx) === Math.sign(dx) && (Math.abs(dx) > 90 || Math.abs(vx) > 380);
+      const x = has ? dx : rubber(dx, 60);
+      miniIn.style.transform = '';
+      miniIn.style.opacity = '';
+      if (!go) { spring(miniIn, { x: [x, 0], o: [clamp(1 - Math.abs(x) / 260), 1] }, { ...SPRING.snap, velocity: x ? -vx / x : 0 }); return; }
+      tick(8);
+      unlockAudio();
+      if (dir > 0) next(); else prev({ skip: true });
+    },
+  });
+})();
+
+// ─── Letra en el reproductor ───
+
+const lyBox = $('.p-lyrics');
+const LEAD = 0.18;     // la línea empieza a moverse un poco antes de cantarse
+let lyLines = null;
+let lyEls = [];
+let lyTops = [];
+let lyH = 0;
+let lyMax = 0;
+let lyActive = -1;
+let lyOffset = 0;
+let lyUser = 0;        // última vez que el usuario deslizó la letra
+let lyTimer = 0;
+let lyBack = 0;
+let lyRenderToken = 0;
+
+function setLyricsMode(on, animate = false) {
+  if (on === lyricsMode) return;
+  const move = animate && playerOpen && !playerMoving && !calm() && !document.hidden;
+  const big = $('.p-art');
+  const small = $('.p-compact-art');
+  const card = $('.p-slide').lastElementChild;
+  const from = move ? (on ? card || big : small).getBoundingClientRect() : null;
+  lyricsMode = on;
+  $('.p-inner').classList.toggle('lyrics-mode', on);
+  lyBox.hidden = !on;
+  $('.p-compact').hidden = !on;
+  $('.p-lyrics-btn').classList.toggle('on', on);
+  $('.p-lyrics-btn').setAttribute('aria-pressed', on);
+  if (on) renderLyrics(); else { stopLyrics(); if (playerOpen) whenFree(marquee); }
+  $('.p-fly')?.remove();
+  if (!from) return;
+  if (on) {
+    // La que encoge es una copia de la portada grande: si se estirase la pequeña, Safari la enseñaría borrosa.
+    const to = small.getBoundingClientRect();
+    const k = to.width / from.width;
+    const fly = document.createElement('div');
+    fly.className = 'p-fly';
+    fly.innerHTML = card ? card.innerHTML : '';
+    Object.assign(fly.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px`, transform: tf(to.left - from.left, to.top - from.top, k) });
+    pl.append(fly);
+    spring(fly, { x: [0, to.left - from.left], y: [0, to.top - from.top], s: [1, k] }, SPRING.page).then(() => fly.remove());
+    fade(small, 0, 1, 130, 300);
+    spring($('.p-compact-text'), { x: [-18, 0], o: [0, 1] }, SPRING.page, { delay: 60 });
+    spring(lyBox, { y: [70, 0], o: [0, 1] }, SPRING.page, { delay: 40 });
+  } else {
+    flip(big, from, SPRING.fly);
+    spring($('.p-info'), { y: [22, 0], o: [0, 1] }, SPRING.page, { delay: 60 });
+  }
+}
+
+function jobHTML(job) {
+  if (job.kind === 'search') return '<div class="ly-empty"><div class="progress-ring"></div><p>Buscando la letra…</p></div>';
+  let text = 'Preparando…';
+  let pct = null;
+  if (job.phase === 'decode') text = 'Preparando el audio…';
+  else if (job.phase === 'load') text = 'Cargando la IA…';
+  else if (job.phase === 'download') {
+    pct = job.progress || 0;
+    text = `Descargando la IA (solo la primera vez)${job.total ? `: ${fmtBytes(job.loaded || 0)} de ${fmtBytes(job.total)}` : '…'}`;
+  } else if (job.phase === 'upload') {
+    pct = job.progress || 0;
+    text = 'Enviando la canción a Groq…';
+  } else if (job.phase === 'cloud') text = 'Groq está escuchando la canción…';
+  else if (job.phase === 'transcribe') {
+    pct = job.progress || 0;
+    text = `Escuchando la canción: ${Math.round(pct)} %`;
+  }
+  const heard = job.segments?.length ? job.segments[job.segments.length - 1].text : '';
+  return `<div class="ly-empty">${pct == null ? '<div class="progress-ring"></div>' : `<div class="bar"><span style="transform:scaleX(${(pct / 100).toFixed(3)})"></span></div>`}
+    <p>${esc(text)}</p>${heard ? `<p class="ly-heard">${esc(heard)}</p>` : ''}<button class="btn small" data-act="ly-cancel">Cancelar</button></div>`;
+}
+
+function noLyricsHTML(t) {
+  const looked = !lyDue(t); // ya se ha buscado con el buscador de ahora
+  return `<div class="ly-empty">
+    <h3>Sin letra</h3>
+    <p>${t.lyMute ? 'La IA no distingue la voz en esta canción.' : looked ? 'No aparece en internet. Puedes buscarla con otro nombre o generarla con IA.' : 'Búscala en internet o genérala con IA.'}</p>
+    <button class="btn${looked ? '' : ' primary'}" data-act="${looked ? 'ly-search' : 'ly-fetch'}">${icon('search')}${looked ? 'Buscar con otro nombre' : 'Buscar la letra'}</button>
+    <button class="btn${looked ? ' primary' : ''}" data-act="ly-ai">${icon('sparkle')}Generar con IA</button>
+    <button class="btn" data-act="ly-edit">${icon('edit')}Escribir la letra</button>
+  </div>`;
+}
+
+function sourceText(rec) {
+  const name = rec.ref?.trackName ? `: «${rec.ref.trackName}»${rec.ref.artistName ? `, de ${rec.ref.artistName}` : ''}` : '';
+  if (rec.source === 'lrclib') return `Letra de LRCLIB${name}`;
+  if (rec.source === 'ovh') return `Letra de lyrics.ovh${name}`;
+  if (rec.source === 'embedded') return 'Letra incluida en el archivo';
+  if (rec.source === 'manual') return 'Letra añadida por ti';
+  if (rec.source === 'ai') return rec.model === 'cloud' ? 'Transcrita por Groq con Whisper' : `Transcrita con Whisper en este dispositivo${rec.v ? '' : ' (IA antigua)'}`;
+  return '';
+}
+
+// Aviso de encima de la letra: qué puede fallar y cómo arreglarlo con un toque.
+function lyricNote(rec) {
+  const note = (ic, text, act, label) => `<div class="ly-tag">${icon(ic)}<span>${text}</span>${act ? `<button data-act="${act}">${label}</button>` : ''}</div>`;
+  if (rec.source === 'ai') {
+    if (!rec.v) return note('sparkle', 'Hecha con la IA antigua, que fallaba mucho', 'ly-ai', 'Rehacer');
+    return note('sparkle', rec.weak ? 'La IA no la ha oído bien: puede fallar bastante' : 'Generada con IA, puede tener errores');
+  }
+  if (rec.guess) return note('search', 'Puede no ser la de esta canción', 'ly-search', 'Buscar otra');
+  if (rec.lrc && rec.loose && !rec.offset) return note('clock', `Es de una versión ${Math.abs(rec.loose)} s más ${rec.loose > 0 ? 'larga' : 'corta'}. ¿No va a la vez?`, 'ly-sync', 'Cuadrar');
+  if (rec.plain && !rec.lrc) return note('text', 'Sin sincronizar', 'ly-ai', 'Sincronizar con IA');
+  return '';
+}
+
+async function renderLyrics() {
+  const id = P.cur;
+  if (!id || !lyricsMode) return;
+  const token = ++lyRenderToken;
+  const t = S.tracks.get(id);
+  const job = jobs.get(id);
+  const rec = job ? null : await getLyricsRec(id);
+  if (token !== lyRenderToken || P.cur !== id) return;
+  stopLyrics();
+  endSync();
+  lyLines = null;
+  lyEls = [];
+  lyActive = -1;
+  lyUser = 0;
+  lyBox.classList.remove('free');
+  const parsed = !job && rec && !rec.instrumental ? parseLRC(rec.lrc || rec.plain) : null;
+  const same = lyBox.dataset.id === id;
+  lyBox.dataset.id = id;
+  lyBox.classList.toggle('is-empty', !parsed);
+  const put = (html) => { if (lyBox.classList.contains('is-empty') && same) morph(lyBox, html); else lyBox.innerHTML = html; };
+  if (job) { put(jobHTML(job)); return; }
+  if (rec && rec.instrumental) { put('<div class="ly-empty"><h3>Instrumental</h3><p>Esta canción no tiene letra.</p></div>'); return; }
+  if (!parsed) { put(noLyricsHTML(t)); return; }
+  const tag = lyricNote(rec);
+  const foot = `<div class="ly-source">${esc(sourceText(rec))}${rec.offset ? `. Ajuste: ${rec.offset > 0 ? '+' : ''}${nf1.format(rec.offset)} s` : ''}</div>`;
+  if (parsed.synced) {
+    lyLines = parsed.synced;
+    lyOffset = rec.offset || 0;
+    lyBox.innerHTML = tag + parsed.synced.map((l) => (l.text
+      ? `<button class="ly" data-act="ly-seek" data-t="${l.t}"><span>${esc(l.text)}</span></button>`
+      : `<span class="ly gap" data-t="${l.t}" aria-hidden="true"><i></i><i></i><i></i></span>`)).join('') + foot;
+    lyEls = $$('.ly', lyBox);
+    measureLyrics();
+    syncLyrics(true);
+    lyricsTick();
+  } else {
+    lyBox.innerHTML = `${tag}<p class="ly-plain">${esc(parsed.plain)}</p>${foot}`;
+    lyBox.scrollTop = 0;
+  }
+}
+
+// Cuadrar la letra: se toca la línea que está sonando y todas las demás se mueven con ella.
+let lySync = 0;
+function endSync() {
+  if (!lySync) return;
+  clearTimeout(lySync);
+  lySync = 0;
+  lyBox.classList.remove('syncing');
+  toastEl.classList.remove('show');
+}
+async function syncTo(t) {
+  const id = P.cur;
+  const rec = await getLyricsRec(id);
+  if (!rec) return;
+  const REACT = 0.25; // lo que se tarda en tocar la pantalla después de oírla
+  const { loose, ...rest } = rec;
+  endSync();
+  await setLyricsRec(id, { ...rest, offset: Math.round((t - (curTime() - REACT)) * 10) / 10 });
+  toast('Letra cuadrada');
+}
+
+function measureLyrics() {
+  lyTops = lyEls.map((el) => el.offsetTop);
+  lyH = lyBox.clientHeight;
+  lyMax = lyBox.scrollHeight - lyH;
+}
+
+function syncLyrics(force = false) {
+  if (!lyLines || !lyricsMode || !playerOpen) return;
+  const t = curTime() + lyOffset + LEAD;
+  let lo = 0;
+  let hi = lyLines.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (lyLines[mid].t <= t) lo = mid + 1; else hi = mid; }
+  const i = lo - 1;
+  if (i === lyActive && !force) return;
+  const old = lyActive;
+  lyActive = i;
+  for (let j = Math.max(0, Math.min(old, i)); j <= Math.max(old, i); j++) {
+    if (!lyEls[j]) continue;
+    lyEls[j].classList.toggle('on', j === i);
+    lyEls[j].classList.toggle('past', j < i);
+  }
+  if (lyEls[i]?.classList.contains('gap')) {
+    const len = clamp(((lyLines[i + 1]?.t ?? lyLines[i].t + 4) - lyLines[i].t), 1, 40);
+    lyEls[i].style.setProperty('--len', `${len.toFixed(1)}s`);
+  }
+  if (Date.now() - lyUser > 3400 && !lySync) followLine(force);
+}
+
+// Lleva la línea activa a su sitio. Las líneas suben una detrás de otra, como una ola.
+function followLine(jump = false) {
+  const i = lyActive;
+  const to = i < 0 ? 0 : clamp(lyTops[i] - lyH * 0.27, 0, Math.max(0, lyMax));
+  const from = lyBox.scrollTop;
+  const d = to - from;
+  if (Math.abs(d) < 1) return;
+  lyBox.scrollTop = to;
+  if (jump || calm() || document.hidden || playerMoving) return;
+  if (Math.abs(d) > lyH) { fade(lyBox, 0.15, 1, 260); return; }
+  const a = Math.min(from, to) - 60;
+  const b = Math.max(from, to) + lyH + 20;
+  for (let j = 0; j < lyEls.length; j++) {
+    if (lyTops[j] < a) continue;
+    if (lyTops[j] > b) break;
+    const el = lyEls[j];
+    const now = isRunning(el) ? offsetNow(el).y : 0;
+    spring(el, { y: [d + now, 0] }, SPRING.lyric, { delay: d > 0 ? clamp(j - i + 1, 0, 10) * 24 : 0 });
+  }
+}
+
+// En vez de mirar la hora en cada fotograma, se programa para cuando toca la siguiente línea.
+function lyricsTick() {
+  clearTimeout(lyTimer);
+  lyTimer = 0;
+  if (!lyLines || !lyricsMode || !playerOpen || document.hidden || switching) return;
+  syncLyrics();
+  if (audio.paused) return;
+  const nextLine = lyLines[lyActive + 1];
+  if (!nextLine) return;
+  const wait = ((nextLine.t - (curTime() + lyOffset + LEAD)) * 1000) / (audio.playbackRate || 1);
+  lyTimer = setTimeout(lyricsTick, clamp(wait + 4, 20, 2000));
+}
+function stopLyrics() { clearTimeout(lyTimer); lyTimer = 0; }
+
+// Si deslizas la letra, deja de seguir la canción unos segundos y luego vuelve sola.
+function lyricsTouched() {
+  if (!lyLines) return;
+  lyUser = Date.now();
+  lyBox.classList.add('free');
+  clearTimeout(lyBack);
+  lyBack = setTimeout(() => { if (lySync) return; lyBox.classList.remove('free'); if (lyLines && playerOpen && lyricsMode) followLine(); }, 3500);
+}
+lyBox.addEventListener('touchmove', lyricsTouched, { passive: true });
+lyBox.addEventListener('wheel', lyricsTouched, { passive: true });
+
+// ═════════════════════════ Hojas (menús y formularios) ═════════════════════════
+
+let sheet = null;
+let lyricSheetId = null;
+
+// kind: si ya está abierta una hoja del mismo tipo, solo se cambia lo que haya cambiado.
+function openSheet(html, { onClose, kind = '' } = {}) {
+  lyricSheetId = null;
+  if (sheet) {
+    const s = sheet;
+    const h0 = s.box.offsetHeight;
+    const same = kind && s.kind === kind;
+    if (same) morph(s.content, html); else s.content.innerHTML = html;
+    s.kind = kind;
+    s.onClose = onClose || s.onClose;
+    hydrateNow(s.el);
+    mountLists(s.el, hydrateNow, $('.sheet-body', s.el));
+    const h1 = s.box.offsetHeight;
+    if (!calm()) {
+      // La hoja crece o encoge hasta su nueva altura, y el contenido nuevo entra por la derecha.
+      if (Math.abs(h1 - h0) > 1) spring(s.box, { y: [h1 - h0, 0] }, SPRING.sheet);
+      if (!same) spring(s.content, { x: [26, 0], o: [0, 1] }, SPRING.page);
+    }
+    return s.el;
+  }
+  const el = document.createElement('div');
+  el.className = `sheet-wrap${playerOpen ? ' dark' : ''}`;
+  el.innerHTML = `<div class="sheet-backdrop" data-act="sheet-cancel"></div>
+    <div class="sheet" role="dialog" aria-modal="true"><div class="grabber"></div><div class="sheet-content">${html}</div></div>`;
+  $('#sheet-root').append(el);
+  const s = { el, box: $('.sheet', el), back: $('.sheet-backdrop', el), content: $('.sheet-content', el), onClose, kind };
+  sheet = s;
+  document.body.classList.add('lock', 'sheet-open');
+  hydrateNow(el);
+  mountLists(el, hydrateNow, $('.sheet-body', el));
+  if (calm()) fade(el, 0, 1, 140);
+  else {
+    spring(s.box, { y: [s.box.offsetHeight + 12, 0] }, SPRING.sheet);
+    fade(s.back, 0, 1, 200);
+  }
+  dragSheet(s);
+  syncHistory();
+  return el;
+}
+
+function dismissSheet({ native = false, velocity = 0 } = {}) {
+  const s = sheet;
+  if (!s) return;
+  sheet = null;
+  lyricSheetId = null;
+  s.el.classList.add('closing');
+  if (s.el.contains(document.activeElement)) document.activeElement.blur();
+  if (!playerOpen) document.body.classList.remove('lock');
+  document.body.classList.remove('sheet-open');
+  if (native || document.hidden) s.el.remove();
+  else if (calm()) {
+    s.el.style.opacity = 0;
+    fade(s.el, 1, 0, 130).then(() => s.el.remove());
+  } else {
+    const y = offsetNow(s.box).y;
+    const h = s.box.offsetHeight + 12;
+    const o = Number(getComputedStyle(s.back).opacity);
+    s.box.style.transform = tf(0, h);
+    s.back.style.opacity = 0;
+    Promise.all([
+      spring(s.box, { y: [y, h] }, { response: 0.3, damping: 1, velocity: h - y ? velocity / (h - y) : 0 }),
+      fade(s.back, o, 0, 200),
+    ]).then(() => s.el.remove());
+  }
+  try { s.onClose?.(); } catch { /* nada */ }
+}
+function closeSheet(opts) {
+  dismissSheet(opts);
+  syncHistory();
+  return Promise.resolve();
+}
+
+// La hoja se cierra arrastrándola hacia abajo desde cualquier parte (si su lista está arriba del todo).
+function dragSheet(s) {
+  let y0 = 0;
+  let y = 0;
+  const scroller = (ev) => { const b = ev.target.closest('.sheet-body'); return b && b.scrollHeight > b.clientHeight + 1 ? b : null; };
+  drag(s.box, {
+    axis: 'y',
+    can: (ev) => sheet === s && !calm() && !ev.target.closest('input, textarea, select'),
+    early: ({ dy, ev }) => { const b = scroller(ev); return !!b && dy > 0 && b.scrollTop <= 0; },
+    start({ dy, ev }) {
+      const b = scroller(ev);
+      if (b && (dy < 0 || b.scrollTop > 0)) return false;
+      y0 = offsetNow(s.box).y;
+      stop(s.box);
+      stop(s.back);
+      return true;
+    },
+    move({ dy }) {
+      y = y0 + dy;
+      if (y < 0) y = rubber(y, 90);
+      s.box.style.transform = tf(0, y);
+      s.back.style.opacity = clamp(1 - y / s.box.offsetHeight);
+    },
+    end({ vy, cancelled }) {
+      if (sheet !== s) return;
+      if (!cancelled && vy > -200 && (y > s.box.offsetHeight * 0.33 || vy > 560)) { closeSheet({ velocity: vy }); return; }
+      s.box.style.transform = '';
+      s.back.style.opacity = '';
+      spring(s.box, { y: [y, 0] }, { ...SPRING.snap, velocity: y ? -vy / y : 0 });
+    },
+  });
+}
+
+function sheetHead(t) {
+  return `<div class="sheet-head">${artHTML(t)}<div class="grow"><h3>${esc(t.title)}</h3><p>${esc(t.artist || 'Artista desconocido')}</p></div></div>`;
+}
+function sheetItem(ic, label, act, data = {}, cls = '', sub = '') {
+  const attrs = Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('');
+  return `<button class="sheet-item ${cls}${sub ? ' two' : ''}" data-act="${act}"${attrs}>${icon(ic)}<span class="si">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
+}
+
+function addMusicSheet() {
+  const items = [sheetItem('note', 'Elegir canciones', 'pick-files', {}, '', IS_IOS ? 'Desde la app Archivos' : 'Puedes elegir varias a la vez')];
+  if (CAN_PICK_DIR) items.push(sheetItem('folder', 'Elegir una carpeta entera', 'pick-folder', {}, '', 'Solo se añaden las canciones nuevas'));
+  if (CAN_LINK_FOLDER) {
+    items.push(S.folder
+      ? sheetItem('folder', `Carpeta «${S.folder.name}»`, 'open-folder', {}, '', folderStatus())
+      : sheetItem('folder', 'Vincular una carpeta', 'link-folder', {}, '', 'Se revisa sola cada vez que abres la app'));
+  }
+  if (CAN_BRING && !S.settings.brought) items.push(sheetItem('note', 'Traer tu música de Lark Player', 'bring', {}, '', IS_IOS ? 'Toda de una vez y sin ordenador' : 'Toda de una vez'));
+  if (!CAN_LINK_FOLDER && lastCleanup && S.settings.cleanup !== 'off') {
+    items.push(sheetItem('trash', 'Borrar los originales de la última importación', 'cleanup-run', {}, '', plural(lastCleanup.length, 'archivo', 'archivos')));
+  }
+  items.push(dbx
+    ? sheetItem('cloud', 'Buscar en Dropbox ahora', 'dbx-sync', {}, '', `También se mira sola al abrir la app. Última vez: ${fmtAgo(dbx.lastSync)}`)
+    : sheetItem('cloud', 'Importación automática con Dropbox', 'dbx-open', {}, '', 'Lo que guardes en Dropbox › Onda entra solo, también desde el iPhone'));
+  const note = IS_ANDROID ? '<p class="note" style="margin:8px 18px 6px">Con Onda instalada, también puedes compartir canciones con Onda desde cualquier app.</p>' : '';
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir música</h3><p>Las canciones repetidas no se duplican</p></div></div><div class="sheet-body">${items.join('')}${note}</div>`);
+}
+
+async function openDropboxSetup() {
+  const Dropbox = await loadDropbox();
+  const { appKey, url } = await Dropbox.prepareAuth();
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Conectar Dropbox</h3><p>Se hace una sola vez</p></div></div>
+    <div class="sheet-body"><form data-form="dbx-connect" class="pad" autocomplete="off">
+      <ol class="steps">
+        <li>Entra en <a href="https://www.dropbox.com/developers/apps/create" target="_blank" rel="noopener">Dropbox Developers</a> con tu cuenta y crea una app: elige <em>Scoped access</em>, <em>Full Dropbox</em> y un nombre libre, como «onda-» y tu nombre.</li>
+        <li>En la pestaña <em>Permissions</em>, marca <code>files.metadata.read</code>, <code>files.content.read</code> y <code>files.content.write</code>, y pulsa <em>Submit</em>.</li>
+        <li>En la pestaña <em>Settings</em>, copia la <em>App key</em> y pégala aquí.
+          <label class="field"><input name="appKey" value="${esc(appKey)}" placeholder="App key" autocapitalize="off" autocorrect="off" spellcheck="false"></label></li>
+        <li>Autoriza a Onda en Dropbox y copia el código que te muestre.
+          <a class="btn small" id="dbx-auth" href="${url ? esc(url) : '#'}" target="_blank" rel="noopener"${url ? '' : ' aria-disabled="true"'}>${icon('cloud')}Autorizar en Dropbox</a></li>
+        <li>Pega aquí el código.
+          <label class="field"><input name="code" placeholder="Código de Dropbox" autocapitalize="off" autocorrect="off" spellcheck="false"></label></li>
+      </ol>
+      <label class="field"><span>Carpeta de Dropbox donde dejarás las canciones</span><input name="folder" value="/Onda" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">Conectar</button></div>
+    </form></div>`);
+  const keyInput = $('.sheet input[name="appKey"]');
+  const link = $('#dbx-auth');
+  if (!keyInput || !link) return;
+  const update = async () => {
+    if (!keyInput.value.trim()) { link.href = '#'; link.setAttribute('aria-disabled', 'true'); return; }
+    const r = await Dropbox.prepareAuth(keyInput.value);
+    if (r.url) { link.href = r.url; link.removeAttribute('aria-disabled'); }
+  };
+  keyInput.addEventListener('input', update);
+  link.addEventListener('click', (e) => {
+    if (link.getAttribute('aria-disabled') === 'true') {
+      e.preventDefault();
+      toast('Pega antes la App key de tu app de Dropbox');
+      keyInput.focus();
+    }
+  });
+}
+
+function cleanupHelpSheet() {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Atajo para borrar los originales</h3><p>Se crea una vez en la app Atajos</p></div></div>
+    <div class="sheet-body pad help">
+      <p>Al importar desde Archivos, Onda abre este atajo con la lista de archivos que ya ha guardado, y el atajo los borra de tu carpeta de descargas. Si alguno no se ha podido importar, no se toca.</p>
+      <ol class="steps">
+        <li>En Atajos, crea un atajo nuevo con este nombre exacto:
+          <label class="field"><input data-setting="cleanupName" value="${esc(S.settings.cleanupName)}" autocapitalize="off" autocorrect="off" spellcheck="false"></label></li>
+        <li>Añade «Dividir texto» y haz que divida la «Entrada del atajo» por «Saltos de línea».</li>
+        <li>Añade «Repetir con cada» con el texto dividido.</li>
+        <li>Dentro, añade «Obtener archivo de la carpeta»: elige la carpeta donde descargas (por ejemplo iCloud Drive › Descargas), pon «Elemento repetido» como ruta y desactiva «Error si no se encuentra».</li>
+        <li>Debajo, añade «Si» con la condición «tiene algún valor» y, dentro, «Eliminar archivos». Deja activado «Confirmar antes de eliminar» hasta comprobar que borra lo correcto.</li>
+        <li>Si al probarlo el atajo no recibe la lista, abre sus detalles y activa «Mostrar en la hoja de compartir».</li>
+      </ol>
+      <p class="note" style="margin:0">Solo borra archivos que estén en la carpeta del paso 4. Si importas una carpeta entera, elige esa misma carpeta en el atajo.</p>
+    </div>`);
+}
+
+function dropboxHelpSheet() {
+  const folder = (dbx && dbx.folder) || '/Onda';
+  const name = folder.replace(/^\//, '') || 'la carpeta de la app';
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Enviar canciones a Onda</h3><p>Lo que llegue a Dropbox › ${esc(name)} se añade solo</p></div></div>
+    <div class="sheet-body pad help">
+      <h4>iPhone, con un toque desde Compartir</h4>
+      <ol class="steps">
+        <li>En la app Atajos, crea un atajo con la acción «Guardar en Dropbox» y escribe la ruta <code>${esc(folder)}/</code> (con la barra al final).</li>
+        <li>En los detalles del atajo, activa «Mostrar en la hoja de compartir», haz que reciba Archivos y llámalo «Enviar a Onda».</li>
+        <li>Desde Safari, Archivos o Telegram: Compartir › Enviar a Onda.</li>
+      </ol>
+      <h4>iPhone, sin tocar nada</h4>
+      <ol class="steps">
+        <li>En Atajos › Automatización, crea una con el disparador App › Safari › «Se cierra» y elige «Ejecutar inmediatamente».</li>
+        <li>Añade «Obtener contenido de la carpeta» (iCloud Drive › Descargas), «Filtrar archivos» por extensión (mp3, m4a…), «Guardar en Dropbox» con <code>${esc(folder)}/</code> y, si quieres, «Eliminar archivos».</li>
+        <li>Cuando cierres Safari después de descargar, las canciones pasarán a Dropbox y Onda las añadirá al abrirse.</li>
+      </ol>
+      <p class="note" style="margin:0 0 14px">Si «Guardar en Dropbox» no aparece, usa «Guardar archivo» y elige Dropbox › ${esc(name)}. Las automatizaciones de iOS a veces no se disparan; si una canción no llega, usa el atajo de Compartir.</p>
+      <h4>Android y ordenador</h4>
+      <p>En Android no necesitas Dropbox: comparte la canción con Onda o vincula una carpeta. En el ordenador, arrastra las canciones a la carpeta ${esc(name)} de tu Dropbox.</p>
+    </div>`);
+}
+
+let confirmResolve = null;
+function confirmSheet({ title, text, yes, danger = true }) {
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+    openSheet(`<div class="confirm-text"><p><strong>${esc(title)}</strong></p>${text ? `<p class="muted">${esc(text)}</p>` : ''}</div>
+      <div class="actions"><button class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" data-act="confirm-yes">${esc(yes)}</button></div>`,
+    { onClose: () => { if (confirmResolve) { confirmResolve(false); confirmResolve = null; } } });
+  });
+}
+
+function openTrackMenu(id, listKey) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const e = topEntry();
+  const inPlaylist = e.v === 'playlist' && listKey === 'v' && S.playlists.has(e.id);
+  const albumKey = albumKeyOf(t);
+  const items = [
+    sheetItem('play-next', 'Reproducir a continuación', 'tm-next', { id }),
+    sheetItem('queue', 'Añadir a la cola', 'tm-queue', { id }),
+    sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id }),
+    sheetItem(t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Quitar de Favoritas' : 'Añadir a Favoritas', 'tm-fav', { id }),
+    albumKey && S.albums.has(albumKey) ? sheetItem('disc', 'Ir al álbum', 'tm-album', { key: albumKey }) : '',
+    t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryArtist(t.artist)) }) : '',
+    sheetItem('lyrics', 'Ver la letra', 'tm-lyrics', { id }),
+    sheetItem('edit', 'Editar información', 'tm-edit', { id }),
+    inPlaylist ? sheetItem('close', 'Quitar de esta lista', 'tm-remove-pl', { i: (e.lists?.get('v')?.ids || []).indexOf(id) }) : '',
+    sheetItem('trash', 'Eliminar de la biblioteca', 'tm-delete', { id }, 'danger'),
+  ];
+  openSheet(sheetHead(t) + `<div class="sheet-body">${items.join('')}</div>`);
+}
+
+function openPlaylistPicker(ids) {
+  const lists = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  pickerIds = ids;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir a una lista</h3><p>${plural(ids.length, 'canción', 'canciones')}</p></div></div>
+    <div class="sheet-body">
+      ${sheetItem('plus', 'Nueva lista', 'pl-new-with')}
+      ${lists.map((p) => sheetItem('list-plus', p.name, 'add-to-pl', { pl: p.id })).join('')}
+    </div>`);
+}
+let pickerIds = [];
+
+async function addToPlaylist(pid, ids) {
+  const p = S.playlists.get(pid);
+  if (!p) return;
+  const fresh = ids.filter((id) => !p.ids.includes(id));
+  if (!fresh.length) { toast(`Ya estaba en «${p.name}»`); return; }
+  p.ids.push(...fresh);
+  p.updatedAt = Date.now();
+  render();
+  await DB.put('playlists', p);
+  toast(fresh.length === 1 ? `Añadida a «${p.name}»` : `${plural(fresh.length, 'canción añadida', 'canciones añadidas')} a «${p.name}»`);
+}
+
+function nameSheet({ title, value = '', button, form, id = '' }) {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(title)}</h3></div></div>
+    <form data-form="${form}" data-id="${esc(id)}" class="pad">
+      <label class="field"><span>Nombre</span><input name="name" value="${esc(value)}" maxlength="80" autocomplete="off" required></label>
+      <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">${esc(button)}</button></div>
+    </form>`);
+  setTimeout(() => { const i = $('.sheet input[name="name"]'); if (i) { i.focus(); i.select(); } }, 350);
+}
+
+async function createPlaylist(name, ids = []) {
+  const p = { id: uid(), name: name.trim() || 'Nueva lista', ids: ids.slice(), createdAt: Date.now(), updatedAt: Date.now() };
+  S.playlists.set(p.id, p);
+  staleAll();
+  await DB.put('playlists', p);
+  return p;
+}
+
+function editInfoSheet(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const f = (name, label, value, type = 'text') => `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(value ?? '')}" autocomplete="off"${type === 'number' ? ' inputmode="numeric"' : ''}></label>`;
+  openSheet(`${sheetHead(t)}<div class="sheet-body"><form data-form="edit-info" data-id="${esc(id)}" class="pad">
+    ${f('title', 'Título', t.title)}
+    ${f('artist', 'Artista', t.artist)}
+    ${f('album', 'Álbum', t.album)}
+    ${f('albumArtist', 'Artista del álbum', t.albumArtist)}
+    ${f('genre', 'Género', t.genre)}
+    ${f('year', 'Año', t.year || '', 'number')}
+    ${f('trackNo', 'Número de pista', t.trackNo || '', 'number')}
+    <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">Guardar</button></div>
+  </form></div>`);
+}
+
+async function editLyricsSheet(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const rec = await getLyricsRec(id);
+  const text = rec ? (rec.lrc || rec.plain || '') : '';
+  openSheet(`${sheetHead(t)}<div class="sheet-body"><form data-form="edit-lyrics" data-id="${esc(id)}" class="pad">
+    <label class="field"><span>Letra</span><textarea name="text" spellcheck="false" placeholder="Pega aquí la letra">${esc(text)}</textarea></label>
+    <p class="note" style="margin:0 4px 12px">Si cada línea empieza con su tiempo, como [01:23.45], la letra irá sincronizada.</p>
+    <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">Guardar</button></div>
+  </form></div>`);
+}
+
+function groqSheet() {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>IA por internet</h3><p>Groq, con el modelo grande de Whisper</p></div></div><div class="sheet-body">
+    <p class="pad" style="margin:0 0 12px;line-height:1.45">Es la que menos se equivoca y tarda unos segundos. La canción se envía a Groq para escucharla. La cuenta es gratuita, con un límite por hora y por día.</p>
+    <ol class="steps" style="margin:0 16px 14px">
+      <li>Entra en <b>console.groq.com</b> y crea una cuenta.</li>
+      <li>En <b>API Keys</b>, toca <b>Create API Key</b> y copia la clave.</li>
+      <li>Pégala aquí.</li>
+    </ol>
+    <form data-form="groq-key" class="pad">
+      <a class="btn" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="width:100%;margin-bottom:12px">Abrir Groq</a>
+      <label class="field"><span>Clave</span><input name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gsk_…"></label>
+      <p class="note" style="margin:0 4px 12px">Se guarda solo en este dispositivo y no sale en la copia de seguridad.</p>
+      <div class="actions" style="padding:0"><button type="button" class="btn" data-act="${groqKey ? 'groq-forget' : 'sheet-cancel'}">${groqKey ? 'Borrar la clave' : 'Cancelar'}</button><button class="btn primary">Guardar</button></div>
+    </form></div>`);
+}
+
+let lyricResults = [];
+function lyricSearchSheet(id, q) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const n = readName(t);
+  const query = q ?? [n.pairs[0]?.title || t.title, n.pairs[0]?.artist || ''].filter(Boolean).join(' '); // sin «(Official Video)» ni el nombre del canal
+  openSheet(`${sheetHead(t)}<div class="sheet-body"><form data-form="ly-search" data-id="${esc(id)}" class="pad">
+      <label class="field"><span>Título y artista</span><input name="q" type="search" value="${esc(query)}" autocomplete="off" enterkeyhint="search"></label>
+      <button class="btn primary" style="width:100%">${icon('search')}Buscar</button>
+    </form><div id="ly-results"></div></div>`);
+  if (query) runLyricSearch(id, query);
+}
+
+async function runLyricSearch(id, q) {
+  const box = $('#ly-results');
+  if (!box) return;
+  box.innerHTML = '<p class="note">Buscando…</p>';
+  try {
+    lyricResults = await searchLyrics(q);
+    if (!lyricResults.length) { box.innerHTML = '<p class="note">No hay resultados. Prueba solo con el título.</p>'; return; }
+    box.innerHTML = `<div class="list">${lyricResults.map((r, i) => `<div class="row no-art" data-act="ly-pick" data-i="${i}" data-id="${esc(id)}">
+      <div class="meta"><div class="t1"><span>${esc(r.trackName || r.name)}</span></div>
+      <div class="t2"><span>${esc(r.artistName || '')}${r.albumName ? `, ${esc(r.albumName)}` : ''}${r.duration ? `, ${fmtTime(r.duration)}` : ''}${r.syncedLyrics ? ', sincronizada' : r.instrumental ? ', instrumental' : ''}</span></div></div></div>`).join('')}</div>`;
+  } catch {
+    box.innerHTML = '<p class="note">No se ha podido buscar. Revisa la conexión e inténtalo otra vez.</p>';
+  }
+}
+
+const aiItem = (id, rec) => (rec?.plain && !rec.lrc && rec.source !== 'ai'
+  ? sheetItem('sparkle', 'Sincronizar con IA', 'ly-ai', { id }, '', 'El texto no cambia: solo le pone los tiempos')
+  : sheetItem('sparkle', rec?.source === 'ai' ? 'Volver a generar con IA' : 'Generar con IA', 'ly-ai', { id }));
+
+let lyricSheetToken = 0;
+async function openLyricsSheet(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const token = ++lyricSheetToken;
+  const job = jobs.get(id);
+  const rec = await getLyricsRec(id);
+  const parsed = rec ? parseLRC(rec.lrc || rec.plain) : null;
+  let body;
+  if (job) body = `<p class="note">${job.kind === 'search' ? 'Buscando la letra…' : 'Generando la letra con IA…'}</p>`;
+  else if (rec?.instrumental) body = '<p class="note">Instrumental: esta canción no tiene letra.</p>';
+  else if (parsed) body = `<p class="pad" style="white-space:pre-wrap;line-height:1.5;margin:0">${esc(parsed.plain)}</p><p class="note" style="margin-bottom:8px">${esc(sourceText(rec))}</p>`;
+  else body = '<p class="note">Esta canción aún no tiene letra.</p>';
+  const html = `${sheetHead(t)}<div class="sheet-body">${body}<div class="sheet-sep"></div>
+    ${sheetItem('search', parsed ? 'Buscar otra letra' : 'Buscar la letra', 'ly-search', { id })}
+    ${aiItem(id, rec)}
+    ${sheetItem('edit', parsed ? 'Editar la letra' : 'Escribir la letra', 'ly-edit', { id })}
+    ${rec ? sheetItem('trash', 'Borrar la letra', 'ly-delete', { id }, 'danger') : ''}
+  </div>`;
+  if (token !== lyricSheetToken) return;
+  openSheet(html, { kind: `lyrics-${id}` });
+  lyricSheetId = id;
+}
+
+async function lyricsOptions() {
+  const id = P.cur;
+  if (!id) return;
+  const rec = await getLyricsRec(id);
+  const synced = rec && rec.lrc;
+  const off = rec?.offset || 0;
+  openSheet(`${sheetHead(S.tracks.get(id))}<div class="sheet-body">
+    ${synced ? sheetItem('clock', 'Cuadrar con la música', 'ly-sync', {}, '', 'Toca la línea que esté sonando y se ajusta toda la letra') : ''}
+    ${sheetItem('search', rec ? 'Buscar otra letra' : 'Buscar la letra', 'ly-search', { id })}
+    ${aiItem(id, rec)}
+    ${sheetItem('edit', rec ? 'Editar la letra' : 'Escribir la letra', 'ly-edit', { id })}
+    ${synced ? sheetItem('clock', `Adelantar la letra 0,5 s${off ? ` (ahora ${off > 0 ? '+' : ''}${nf1.format(off)} s)` : ''}`, 'ly-offset', { d: 0.5 }) : ''}
+    ${synced ? sheetItem('clock', 'Retrasar la letra 0,5 s', 'ly-offset', { d: -0.5 }) : ''}
+    ${rec ? sheetItem('trash', 'Borrar la letra', 'ly-delete', { id }, 'danger') : ''}
+  </div>`, { kind: 'ly-options' });
+}
+
+function queueSheet() {
+  const t = curTrack();
+  if (!t) return;
+  const upNext = P.upNext.map((id) => S.tracks.get(id)).filter(Boolean);
+  const after = [];
+  for (let i = P.idx + 1; i < P.ctx.length; i++) { const x = S.tracks.get(P.ctx[i]); if (x) after.push([i, x]); }
+  const row = (x, extra, act, data) => `<div class="row" data-act="${act}" data-id="${x.id}" ${data}>${artHTML(x)}<div class="meta"><div class="t1"><span>${esc(x.title)}</span></div><div class="t2"><span>${esc(unknownArtist(x))}</span></div></div>${extra}</div>`;
+  const nextRow = ([i, x]) => row(x, '', 'q-play', `data-i="${i}"`);
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Cola</h3><p>${P.shuffle ? 'Aleatorio activado' : 'En orden'}${P.repeat !== 'off' ? (P.repeat === 'one' ? ', repitiendo esta canción' : ', repitiendo') : ''}</p></div></div>
+    <div class="sheet-body">
+      <div class="q-label">Sonando</div>
+      <div class="list">${row(t, '', 'sheet-cancel', '')}</div>
+      ${upNext.length ? `<div class="section-head" data-k="q-head" style="margin:16px 16px 4px"><span class="q-label" style="margin:0">En tu cola</span><button data-act="q-clear" style="font-size:15px">Vaciar</button></div>
+        <div class="list" data-k="q-list">${upNext.map((x, i) => row(x, `<button class="icon-btn more" data-act="q-remove" data-i="${i}" aria-label="Quitar de la cola">${icon('close')}</button>`, 'q-play-up', `data-i="${i}"`)).join('')}</div>` : ''}
+      ${after.length ? `<div class="q-label" data-k="q-label">${P.ctxName ? `A continuación de ${esc(P.ctxName)}` : 'A continuación'}</div>
+        ${after.length > 40 ? longList({ count: after.length, h: ROW, row: (i) => nextRow(after[i]) }) : `<div class="list" data-k="q-after">${after.map(nextRow).join('')}</div>`}` : ''}
+      ${!upNext.length && !after.length ? '<p class="note">No hay más canciones en la cola.</p>' : ''}
+    </div>`, { kind: 'queue' });
+}
+
+function sortSheet() {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Ordenar canciones</h3></div></div><div class="sheet-body">
+    ${Object.entries(SORTS).map(([k, l]) => sheetItem(S.settings.songSort === k ? 'check' : 'text', l, 'set-sort', { sort: k })).join('')}
+  </div>`);
+}
+
+function collectionMenu(kind, key) {
+  let ids = [];
+  let name = '';
+  if (kind === 'album') { const a = S.albums.get(key); if (!a) return; ids = a.ids; name = a.name; }
+  if (kind === 'artist') { const a = S.artists.get(key); if (!a) return; ids = a.ids; name = a.name; }
+  collectionIds = ids;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(name)}</h3><p>${plural(ids.length, 'canción', 'canciones')}</p></div></div><div class="sheet-body">
+    ${sheetItem('play-next', 'Reproducir a continuación', 'col-next')}
+    ${sheetItem('queue', 'Añadir a la cola', 'col-queue')}
+    ${sheetItem('list-plus', 'Añadir a una lista', 'col-playlist')}
+    ${kind === 'album' ? sheetItem('trash', 'Eliminar el álbum de la biblioteca', 'col-delete', {}, 'danger') : ''}
+  </div>`);
+}
+let collectionIds = [];
+
+function playlistMenu(id) {
+  const p = S.playlists.get(id);
+  if (!p) return;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(p.name)}</h3><p>${plural(p.ids.length, 'canción', 'canciones')}</p></div></div><div class="sheet-body">
+    ${sheetItem('plus', 'Añadir canciones', 'pl-add', { id })}
+    ${p.ids.length > 1 ? sheetItem('text', 'Ordenar canciones', 'pl-edit', { id }) : ''}
+    ${p.ids.length ? sheetItem('play-next', 'Reproducir a continuación', 'pl-next', { id }) : ''}
+    ${sheetItem('edit', 'Cambiar el nombre', 'pl-rename', { id })}
+    ${sheetItem('trash', 'Eliminar la lista', 'pl-delete', { id }, 'danger')}
+  </div>`);
+}
+
+let pickSel = new Set();
+let pickPid = null;
+function songPicker(pid) {
+  const p = S.playlists.get(pid);
+  if (!p) return;
+  pickPid = pid;
+  pickSel = new Set();
+  const mine = new Set(p.ids);
+  const songs = sortedSongs('added').filter((t) => !mine.has(t.id));
+  const rows = (list) => (list.length ? longList({
+    count: list.length,
+    h: ROW,
+    row: (i) => {
+      const t = list[i];
+      return `<div class="row check${pickSel.has(t.id) ? ' on' : ''}" data-act="pick-toggle" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1"><span>${esc(t.title)}</span></div><div class="t2"><span>${esc(unknownArtist(t))}</span></div></div><span class="tick">${icon('check')}</span></div>`;
+    },
+  }) : `<p class="note">${songs.length ? 'No hay canciones con ese nombre.' : 'Todas tus canciones ya están en esta lista.'}</p>`);
+  const el = openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir a «${esc(p.name)}»</h3><p id="pick-count">Elige canciones</p></div>
+      <button class="btn small primary" data-act="pick-done">Añadir</button></div>
+    <div class="pad" style="padding-bottom:4px"><label class="search-field">${icon('search')}<input id="pick-q" type="search" placeholder="Buscar" autocomplete="off"></label></div>
+    <div class="sheet-body tall"><div id="pick-list">${rows(songs)}</div></div>`);
+  $('#pick-q', el).addEventListener('input', (ev) => {
+    const words = fold(ev.target.value).trim().split(/\s+/).filter(Boolean);
+    const box = $('#pick-list', el);
+    const body = $('.sheet-body', el);
+    morph(box, rows(words.length ? songs.filter((t) => { const s = trackSearchText(t); return words.every((w) => s.includes(w)); }) : songs));
+    body.scrollTop = 0;
+    mountLists(box, hydrateNow, body);
+  });
+}
+
+// ═════════════════════════ Acciones ═════════════════════════
+
+async function toggleFavorite(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  t.favorite = !t.favorite;
+  t.favAt = t.favorite ? Date.now() : 0;
+  tick(t.favorite ? 12 : 6);
+  if (P.cur === id) updateFav(true);
+  toast(t.favorite ? 'Añadida a Favoritas' : 'Quitada de Favoritas', { ms: 1600 });
+  renderGlide(topEntry().v === 'favorites' && !t.favorite ? [id] : []);
+  await DB.put('tracks', t);
+}
+
+// Carátulas que ya no usa ninguna canción.
+function forgetArts(ids) {
+  for (const id of ids) {
+    artColors.delete(id);
+    artCache.get(id)?.free();
+    artCache.delete(id);
+    midQueue.delete(id);
+  }
+  saveArtColors();
+}
+
+async function deleteTracks(ids) {
+  if (S.folder) await folderIndex();
+  const wasPlaying = !audio.paused;
+  const curGone = ids.includes(P.cur);
+  const arts = new Set();
+  const gone = new Set();
+  // Primero desaparecen de la app, todas a la vez; después se borran del almacén en una sola operación.
+  for (const id of ids) {
+    const t = S.tracks.get(id);
+    if (!t) continue;
+    gone.add(id);
+    dropFromQueue(id);
+    S.tracks.delete(id);
+    if (S.keys.get(t.key) === id) S.keys.delete(t.key);
+    lyricsMem.delete(id);
+    pendingSaves.delete(t);
+    tellLyrics(id, null);
+    if (F.ix) F.ix.drop[t.key] = 1; // si el archivo sigue en la carpeta vinculada, que no vuelva a entrar solo
+    if (t.artId) arts.add(t.artId);
+  }
+  rebuild();
+  const lists = [...S.playlists.values()].filter((p) => p.ids.some((id) => gone.has(id)));
+  for (const p of lists) p.ids = p.ids.filter((id) => !gone.has(id));
+  for (const t of S.tracks.values()) arts.delete(t.artId); // carátulas que ya no usa ninguna canción
+  forgetArts(arts);
+  await DB.batch(['tracks', 'files', 'lyrics', 'playlists', 'art'], (s) => {
+    for (const id of gone) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); }
+    for (const p of lists) s('playlists').put(p);
+    for (const id of arts) { s('art').delete(id); s('art').delete(THUMB + id); }
+  });
+  if (S.folder) {
+    const ix = await folderIndex();
+    for (const f of Object.values(ix.files)) if (gone.has(f.id)) delete f.id;
+    saveFolder();
+    folderChanged();
+  }
+  if (curGone) {
+    const nextId = P.upNext[0] || P.ctx[P.idx + 1] || P.ctx[0];
+    if (nextId && S.tracks.has(nextId)) {
+      if (P.upNext[0] === nextId) { P.upNext.shift(); P.fromQueue = true; } else { P.idx = P.ctx.indexOf(nextId); P.fromQueue = false; }
+      await loadAndPlay(nextId, { autoplay: wasPlaying });
+    } else stopPlayer();
+  }
+  renderGlide(ids);
+  saveQueueSoon();
+}
+
+// Vuelve a pintar haciendo que las filas se deslicen a su nuevo sitio (gone: las que desaparecen).
+function renderGlide(gone = []) {
+  if (playerOpen || calm() || document.hidden || isBusy() || !shown?.el?.isConnected) { render(); return; }
+  staleAll();
+  const rows = () => $$('.row[data-id]', shown.el).map((r) => [r, r.getBoundingClientRect()]).filter(([, b]) => b.bottom > 0 && b.top < window.innerHeight);
+  const key = (r) => `${r.dataset.act}|${r.dataset.list || ''}|${r.dataset.id}`;
+  const before = new Map();
+  for (const [r, b] of rows()) {
+    before.set(key(r), b.top);
+    if (!gone.includes(r.dataset.id) || !r.matches('.track, [data-act="open-playlist"]')) continue;
+    const ghost = r.cloneNode(true);
+    ghost.classList.add('flyer');
+    ghost.classList.remove('pressed');
+    Object.assign(ghost.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px`, opacity: 0 });
+    document.body.append(ghost);
+    spring(ghost, { x: [0, -60], o: [1, 0] }, { response: 0.26, damping: 1 }).then(() => ghost.remove());
+  }
+  const y = window.scrollY;
+  refresh();
+  if (Math.abs(window.scrollY - y) > 1) return;
+  for (const [r, b] of rows()) {
+    const top = before.get(key(r));
+    if (top !== undefined && Math.abs(top - b.top) > 1) spring(r, { y: [top - b.top, 0] }, SPRING.snap);
+  }
+}
+
+async function saveInfo(id, data) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  const before = `${t.title}|${t.artist}`;
+  t.title = data.title.trim() || t.title;
+  t.artist = data.artist.trim();
+  t.album = data.album.trim();
+  t.albumArtist = data.albumArtist.trim();
+  t.genre = data.genre.trim();
+  t.year = parseInt(data.year, 10) || null;
+  t.trackNo = parseInt(data.trackNo, 10) || null;
+  t.edited = true; // lo que escribes aquí manda sobre las etiquetas del archivo
+  delete t.was;
+  await DB.put('tracks', t);
+  rebuild();
+  toast('Información guardada');
+  if (P.cur === id) { updatePlayerUI(); updateMini(); setMediaSession(t); }
+  if (before !== `${t.title}|${t.artist}` && (noLyrics(t) || t.lyAI)) {
+    t.lyV = 0; // con el nombre corregido puede que ahora sí aparezca
+    if (t.lyrics === 'notfound') t.lyrics = 'none';
+    await DB.put('tracks', t);
+    if (S.settings.autoLyrics) findFor(t, 1).catch(() => {});
+  }
+}
+
+async function exportBackup() {
+  const lyr = await DB.entries('lyrics');
+  const keyOf = (id) => S.tracks.get(id)?.key;
+  const data = {
+    app: 'onda',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    tracks: allTracks().map((t) => ({
+      key: t.key, title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist, genre: t.genre,
+      year: t.year, trackNo: t.trackNo, favorite: t.favorite, favAt: t.favAt, playCount: t.playCount, lastPlayedAt: t.lastPlayedAt,
+    })),
+    lyrics: Object.fromEntries(lyr.filter(([id]) => keyOf(id)).map(([id, rec]) => [keyOf(id), rec])),
+    playlists: [...S.playlists.values()].map((p) => ({ name: p.name, keys: p.ids.map(keyOf).filter(Boolean), createdAt: p.createdAt })),
+  };
+  const date = new Date().toISOString().slice(0, 10);
+  const name = `onda-copia-${date}.json`;
+  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Copia de Onda' });
+      return;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('Copia exportada');
+}
+
+async function importBackup(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { toast('El archivo no es una copia de Onda'); return; }
+  if (!data || data.app !== 'onda') { toast('El archivo no es una copia de Onda'); return; }
+  const byKey = new Map(allTracks().map((t) => [t.key, t]));
+  let matched = 0;
+  for (const x of data.tracks || []) {
+    const t = byKey.get(x.key);
+    if (!t) continue;
+    matched++;
+    for (const k of ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo']) if (x[k] !== undefined && x[k] !== null && x[k] !== '') t[k] = x[k];
+    t.favorite = !!x.favorite || t.favorite;
+    t.favAt = x.favAt || t.favAt;
+    t.playCount = Math.max(t.playCount || 0, x.playCount || 0);
+    t.lastPlayedAt = Math.max(t.lastPlayedAt || 0, x.lastPlayedAt || 0);
+    await DB.put('tracks', t);
+  }
+  for (const [key, rec] of Object.entries(data.lyrics || {})) {
+    const t = byKey.get(key);
+    if (t && rec && t.lyrics !== 'found') await setLyricsRec(t.id, rec);
+  }
+  let lists = 0;
+  for (const p of data.playlists || []) {
+    const ids = (p.keys || []).map((k) => byKey.get(k)?.id).filter(Boolean);
+    const existing = [...S.playlists.values()].find((x) => x.name === p.name);
+    if (existing) {
+      const fresh = ids.filter((id) => !existing.ids.includes(id));
+      existing.ids.push(...fresh);
+      existing.updatedAt = Date.now();
+      await DB.put('playlists', existing);
+    } else await createPlaylist(p.name, ids);
+    lists++;
+  }
+  rebuild();
+  render();
+  const missing = (data.tracks || []).length - matched;
+  toast(`Copia importada: ${plural(matched, 'canción reconocida', 'canciones reconocidas')}, ${plural(lists, 'lista', 'listas')}${missing ? `. Faltan ${nf.format(missing)}: añádelas y vuelve a importar` : ''}`, { ms: 6000 });
+}
+
+async function wipeAll() {
+  stopPlayer();
+  cancelAI();
+  stopLySearch();
+  for (const s of ['tracks', 'files', 'art', 'lyrics', 'playlists']) await DB.clear(s);
+  for (const k of ['queue', 'pos', 'recent', 'artColors']) await DB.del('kv', k).catch(() => {});
+  S.tracks.clear(); S.keys.clear(); S.playlists.clear(); S.recent = [];
+  for (const x of artCache.values()) x.free();
+  if (S.folder) await unlinkFolder(); // si no, al abrir la app volvería a entrar todo
+  midQueue.clear();
+  freeLyricIndex();
+  artColors.clear(); artCache.clear(); lyricsMem.clear(); pendingSaves.clear();
+  threads.forEach((w) => w?.close());
+  Object.assign(P, { ctx: [], orig: [], idx: -1, upNext: [], cur: null, fromQueue: false, ctxName: '', ctxRef: null });
+  rebuild();
+  for (const st of Object.values(NAV.stacks)) { st.length = 1; st[0].stale = true; st[0].scroll = 0; }
+  show(topEntry(), { kind: 'pop' });
+  syncHistory();
+  toast('Se ha borrado toda la música');
+}
+
+function listFrom(el) { return el.closest('.page')?._entry?.lists?.get(el.dataset.list) || { ids: [], name: '' }; }
+
+const ACTIONS = {
+  'play'(el) {
+    const L = listFrom(el);
+    const i = Number(el.dataset.i);
+    if (P.cur && L.ids[i] === P.cur && audio.src.startsWith('blob:')) {
+      if (audio.paused) { unlocked = true; audio.play().catch(() => {}); } else openPlayer();
+      return;
+    }
+    unlockAudio();
+    playContext(L.ids, i, L.name, L.ref);
+  },
+  'play-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: false }); },
+  'shuffle-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: true }); },
+  'shuffle-everything'() { unlockAudio(); playContext(sortedSongs('added').map((t) => t.id), 0, 'Toda tu música', { type: 'songs' }, { shuffle: true }); },
+  'track-menu'(el) { openTrackMenu(el.dataset.id, el.dataset.list); },
+  'open-album'(el) { go({ v: 'album', key: el.dataset.key }, el); },
+  'open-artist'(el) { go({ v: 'artist', key: el.dataset.key }, el); },
+  'open-playlist'(el) { go({ v: 'playlist', id: el.dataset.id }, el); },
+  'open-favorites'(el) { go({ v: 'favorites' }, el); },
+  'open-genre'(el) { go({ v: 'genre', key: el.dataset.key }, el); },
+  'open-list'(el) { go({ v: 'list', key: el.dataset.key }); },
+  'open-settings'() { go({ v: 'settings' }); },
+  'add-music'() { addMusicSheet(); },
+  // El selector de archivos tiene que abrirse dentro del mismo toque, antes de cerrar el menú.
+  'pick-files'() { bringing = false; $('#file-input').click(); if (sheet) closeSheet(); },
+  'pick-folder'() { bringing = false; $('#folder-input').click(); if (sheet) closeSheet(); },
+  async 'bring'() { if (sheet) await closeSheet(); if (BR?.state === 'done') BR = null; go({ v: 'bring' }); },
+  'bring-pick'() { bringing = true; $('#folder-input').click(); },
+  'bring-files'() { bringing = true; $('#file-input').click(); },
+  async 'bring-videos'() {
+    const r = BR;
+    const files = r.videos;
+    r.videos = [];
+    render();
+    await importFiles(files, { skipVideos: false, source: r.root, onFile: (f, st) => { if (st === 'new') r.new++; else if (st === 'known') r.known++; else { r.bad++; r.broken.push(f.name); } } });
+    render();
+  },
+  async 'bring-lists'() {
+    const r = BR;
+    const lists = r.lists;
+    r.lists = [];
+    r.made = lists.length;
+    for (const [name, ids] of lists) {
+      const p = [...S.playlists.values()].find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!p) { await createPlaylist(name, ids); continue; }
+      p.ids.push(...ids.filter((id) => !p.ids.includes(id)));
+      p.updatedAt = Date.now();
+      await DB.put('playlists', p);
+    }
+    staleAll();
+    render();
+  },
+  'link-folder'() { const p = linkFolder(); if (sheet) closeSheet(); return p; },
+  async 'open-folder'(el) { const path = el.dataset.path || ''; if (sheet) await closeSheet(); go({ v: 'folder', path }); },
+  'sync-folder'() { return syncFolder({ manual: true }); },
+  'ask-folder'() { return askFolder({ manual: true }); },
+  'folder-modes'() { folderModesSheet(); },
+  async 'folder-mode'(el) { const { mode } = el.dataset; await closeSheet(); await setFolderMode(mode); },
+  'folder-menu'() {
+    openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(S.folder.name)}</h3><p>Carpeta vinculada</p></div></div><div class="sheet-body">
+      ${sheetItem('folder', 'Cambiar de carpeta', 'link-folder')}
+      ${sheetItem('trash', 'Desvincular la carpeta', 'unlink-folder', {}, 'danger')}
+    </div>`);
+  },
+  // Añade un archivo concreto de la carpeta: uno que quitaste, un vídeo o uno que no se pudo leer.
+  async 'folder-add'(el) {
+    const { path } = el.dataset;
+    const ix = await folderIndex();
+    let file;
+    let handle;
+    try {
+      handle = await (await loadFolder()).handleAt(S.folder, path);
+      file = await handle.getFile();
+    } catch (e) { toast(e.name === 'NotAllowedError' ? 'Onda necesita permiso para leer la carpeta' : 'Ese archivo ya no está en la carpeta'); return; }
+    delete ix.drop[`${file.name}|${file.size}`];
+    await importFiles([file], {
+      refs: S.settings.folderMode === 'dir' ? () => handle : null,
+      onFile(f, st, id) { ix.files[path] = { s: f.size, m: f.lastModified, ...(id ? { id } : { st }) }; },
+    });
+    saveFolder();
+    folderChanged();
+  },
+  async 'dbx-open'() { await openDropboxSetup(); },
+  async 'dbx-sync'() { if (sheet) await closeSheet(); syncDropbox(true); },
+  'dbx-help'() { dropboxHelpSheet(); },
+  'cleanup-help'() { cleanupHelpSheet(); },
+  'cleanup-run'() { runCleanup(); if (sheet) closeSheet(); },
+  async 'dbx-disconnect'() {
+    const ok = await confirmSheet({ title: '¿Desconectar Dropbox?', text: 'Las canciones ya añadidas se quedan en Onda. Lo que dejes en Dropbox dejará de entrar solo.', yes: 'Desconectar' });
+    if (!ok) return;
+    await (await loadDropbox()).disconnect();
+    dbx = null;
+    render();
+    toast('Dropbox desconectado');
+  },
+  async 'unlink-folder'() {
+    const away = allTracks().filter((t) => t.src === 'dir').length;
+    const ok = await confirmSheet({
+      title: `¿Desvincular «${S.folder.name}»?`,
+      text: away
+        ? `${plural(away, 'canción suena', 'canciones suenan')} desde esa carpeta y ${away === 1 ? 'dejará' : 'dejarán'} de sonar hasta que la vuelvas a vincular. Si quieres conservarlas, elige antes «En Onda y en la carpeta».`
+        : 'Las canciones ya añadidas se quedan en Onda. Lo que guardes en la carpeta dejará de entrar solo.',
+      yes: 'Desvincular',
+    });
+    if (!ok) return;
+    await unlinkFolder();
+    if (topEntry().v === 'folder') {
+      const st = NAV.stacks[NAV.tab];
+      while (st.length > 2 && st[st.length - 2].v === 'folder') st.splice(st.length - 2, 1);
+      popView();
+    }
+    render();
+    toast('Carpeta desvinculada');
+  },
+  'seg'(el) {
+    const e = topEntry();
+    const order = ['playlists', 'songs', 'albums', 'artists'];
+    const dir = Math.sign(order.indexOf(el.dataset.seg) - order.indexOf(e.seg || 'playlists'));
+    if (!dir) return;
+    e.seg = el.dataset.seg;
+    refresh();
+    const body = $('.lib-body', e.el);
+    if (calm()) fade(body, 0, 1, 140);
+    else run(body, sample({ response: 0.3, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(dir * 28 * (1 - p)) })));
+  },
+  'seg-jump'(el) {
+    const st = NAV.stacks.library;
+    st.length = 1;
+    st[0].seg = el.dataset.seg;
+    st[0].stale = true;
+    st[0].scroll = 0;
+    switchTab('library');
+  },
+  'sort-songs'() { sortSheet(); },
+  async 'set-sort'(el) { S.settings.songSort = el.dataset.sort; saveSettings(); await closeSheet(); render(); fade($('.lib-body', topEntry().el) || view, 0.2, 1, 220); },
+  'new-playlist'() { nameSheet({ title: 'Nueva lista', button: 'Crear', form: 'new-pl', value: `Mi lista ${S.playlists.size + 1}` }); },
+  'pl-new-with'() { nameSheet({ title: 'Nueva lista', button: 'Crear y añadir', form: 'new-pl-with', value: `Mi lista ${S.playlists.size + 1}` }); },
+  async 'add-to-pl'(el) { await closeSheet(); await addToPlaylist(el.dataset.pl, pickerIds); },
+  'playlist-menu'(el) { playlistMenu(el.dataset.id); },
+  async 'pl-add'(el) { const id = el.dataset.id; if (sheet) await closeSheet(); songPicker(id); },
+  async 'pl-edit'(el) {
+    const { id } = el.dataset;
+    await closeSheet();
+    const e = topEntry();
+    if (e.v === 'playlist' && e.id === id) { e.edit = true; render(); } else go({ v: 'playlist', id, edit: true }); // desde el menú de la biblioteca
+  },
+  'pl-edit-done'() { topEntry().edit = false; render(); },
+  async 'pl-next'(el) { const p = S.playlists.get(el.dataset.id); await closeSheet(); if (p) playNextIds(p.ids); },
+  'pl-rename'(el) { const p = S.playlists.get(el.dataset.id); if (p) nameSheet({ title: 'Cambiar el nombre', button: 'Guardar', form: 'rename-pl', value: p.name, id: p.id }); },
+  async 'pl-delete'(el) {
+    const p = S.playlists.get(el.dataset.id);
+    if (!p) return;
+    const ok = await confirmSheet({ title: `¿Eliminar «${p.name}»?`, text: 'Las canciones seguirán en tu biblioteca.', yes: 'Eliminar la lista' });
+    if (!ok) return;
+    S.playlists.delete(p.id);
+    await DB.del('playlists', p.id);
+    S.recent = S.recent.filter((r) => !(r.type === 'playlist' && r.key === p.id));
+    DB.put('kv', S.recent, 'recent').catch(() => {});
+    staleAll();
+    const here = topEntry();
+    if (here.v === 'playlist' && here.id === p.id) popView(); else whenFree(() => renderGlide([p.id]));
+    toast('Lista eliminada');
+  },
+  async 'pl-move'(el) {
+    const i = Number(el.dataset.i);
+    await movePlaylistItem(i, i + Number(el.dataset.d));
+  },
+  async 'pl-remove'(el) {
+    const p = S.playlists.get(topEntry().id);
+    if (!p) return;
+    const [id] = p.ids.splice(Number(el.dataset.i), 1);
+    p.updatedAt = Date.now();
+    renderGlide([id]);
+    await DB.put('playlists', p);
+  },
+  'pick-toggle'(el) {
+    const id = el.dataset.id;
+    if (pickSel.has(id)) pickSel.delete(id); else pickSel.add(id);
+    el.classList.toggle('on', pickSel.has(id));
+    $('#pick-count').textContent = pickSel.size ? plural(pickSel.size, 'canción elegida', 'canciones elegidas') : 'Elige canciones';
+  },
+  async 'pick-done'() {
+    const ids = [...pickSel];
+    await closeSheet();
+    if (ids.length && pickPid) await addToPlaylist(pickPid, ids);
+  },
+  // Reproductor
+  'open-player'() { openPlayer(); },
+  'close-player'() { closePlayer(); },
+  'toggle'() { togglePlay(); },
+  'next'() { unlockAudio(); next(); },
+  'prev'() { unlockAudio(); prev(); },
+  'shuffle'() { toggleShuffle(); },
+  'repeat'() { cycleRepeat(); },
+  'queue'() { queueSheet(); },
+  'lyrics-toggle'() { setLyricsMode(!lyricsMode, true); },
+  'player-menu'() {
+    const t = curTrack();
+    if (!t) return;
+    const albumKey = albumKeyOf(t);
+    openSheet(sheetHead(t) + `<div class="sheet-body">
+      ${sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id: t.id })}
+      ${albumKey && S.albums.has(albumKey) ? sheetItem('disc', 'Ir al álbum', 'tm-album', { key: albumKey }) : ''}
+      ${t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryArtist(t.artist)) }) : ''}
+      ${sheetItem('lyrics', 'Opciones de la letra', 'ly-options')}
+      ${sheetItem('edit', 'Editar información', 'tm-edit', { id: t.id })}
+    </div>`);
+  },
+  async 'player-artist'() {
+    const t = curTrack();
+    if (!t || !t.artist) return;
+    const key = artistKeyOf(primaryArtist(t.artist));
+    if (!S.artists.has(key)) return;
+    await closePlayer();
+    go({ v: 'artist', key });
+  },
+  'fav-current'() { if (P.cur) toggleFavorite(P.cur); },
+  // Letras
+  'ly-seek'(el) { if (lySync) { syncTo(Number(el.dataset.t)); return; } seekTo(Math.max(0, Number(el.dataset.t) - lyOffset)); lyUser = 0; lyBox.classList.remove('free'); syncLyrics(); followLine(); lyricsTick(); if (audio.paused) togglePlay(); },
+  'ly-fetch'() { if (P.cur) fetchLyricsNow(P.cur); },
+  async 'ly-ai'(el) {
+    const id = el.dataset.id || P.cur;
+    if (sheet) await closeSheet();
+    if (!id || !(await aiAllowed())) return;
+    queueAI([id]);
+    if (!(playerOpen && lyricsMode && P.cur === id)) toast('Generando la letra con IA. Te aviso al terminar', { ms: 3000 });
+  },
+  async 'ly-sync'() {
+    if (sheet) await closeSheet();
+    if (!lyLines || !P.cur) return;
+    if (audio.paused) togglePlay();
+    clearTimeout(lySync);
+    lySync = setTimeout(endSync, 25000);
+    lyBox.classList.add('free', 'syncing');
+    toast('Toca la línea que está sonando ahora', { ms: 25000, action: { label: 'Cancelar', fn: endSync } });
+  },
+  'ly-stop'() { stopLySearch(); toast(S.settings.autoLyrics ? 'Búsqueda parada. Seguirá la próxima vez que abras Onda' : 'Búsqueda parada', { ms: 3500 }); },
+  async 'ai-missing'() {
+    const ids = aiTodo().sort((x, y) => (y.lastPlayedAt || 0) - (x.lastPlayedAt || 0)).map((t) => t.id);
+    if (!ids.length || !(await aiAllowed())) return;
+    const slow = S.settings.aiModel !== 'cloud';
+    if (ids.length > 3) {
+      const ok = await confirmSheet({
+        title: `¿Generar ${nf.format(ids.length)} letras con IA?`,
+        text: slow ? 'Cada canción puede tardar unos minutos y gasta batería. Deja Onda abierta o sonando y el móvil cargando. Puedes parar cuando quieras.' : 'Las canciones se envían a Groq. Si se llega al límite gratuito, espera y sigue sola mientras Onda esté abierta.',
+        yes: 'Generar',
+        danger: false,
+      });
+      if (!ok) return;
+    }
+    queueAI(ids);
+  },
+  // Títulos y artistas
+  'open-names'() { go({ v: 'names' }); },
+  'name-toggle'(el) {
+    const e = topEntry();
+    if (!e.off.delete(el.dataset.id)) e.off.add(el.dataset.id);
+    refresh();
+  },
+  async 'names-fix'() {
+    const { off } = topEntry();
+    const list = betterNames().filter((t) => !off.has(t.id));
+    if (!list.length) return;
+    await renameTracks(list, (t) => {
+      const b = betterOf(t);
+      t.was ||= [t.title, t.artist];
+      Object.assign(t, b, { edited: true }); // así no vuelve el nombre del archivo
+    });
+    toast(`${plural(list.length, 'canción arreglada', 'canciones arregladas')}`, { ms: 6000, action: { label: 'Deshacer', fn: () => undoNames(list) } });
+  },
+  'names-undo'() { undoNames(allTracks().filter((t) => t.was)); },
+  'groq-key'() { groqSheet(); },
+  async 'groq-forget'() {
+    groqKey = '';
+    await DB.del('kv', 'groq').catch(() => {});
+    S.settings.aiModel = 'small';
+    saveSettings();
+    await closeSheet();
+    toast('Clave borrada. Se usa la IA del dispositivo');
+    render();
+  },
+  async 'ly-edit'(el) { const id = el.dataset.id || P.cur; if (id) editLyricsSheet(id); },
+  'ly-search'(el) { const id = el.dataset.id || P.cur; if (id) lyricSearchSheet(id); },
+  'ly-options'() { lyricsOptions(); },
+  'ly-cancel'() { cancelAI(); },
+  async 'ly-offset'(el) {
+    const id = P.cur;
+    const rec = id && await getLyricsRec(id);
+    if (!rec) return;
+    rec.offset = Math.round(((rec.offset || 0) + Number(el.dataset.d)) * 10) / 10;
+    await setLyricsRec(id, rec);
+    lyOffset = rec.offset;
+    toast(`Ajuste de la letra: ${rec.offset > 0 ? '+' : ''}${nf1.format(rec.offset)} s`, { ms: 1500 });
+    lyricsOptions();
+  },
+  async 'ly-delete'(el) {
+    const id = el.dataset.id || P.cur;
+    const ok = await confirmSheet({ title: '¿Borrar la letra de esta canción?', yes: 'Borrar la letra' });
+    if (!ok) return;
+    await dropLyrics(id);
+    toast('Letra borrada');
+  },
+  async 'ly-pick'(el) {
+    const r = lyricResults[Number(el.dataset.i)];
+    const id = el.dataset.id;
+    if (!r || !id) return;
+    await closeSheet();
+    const rec = packResult(r);
+    const gap = Math.round((r.duration || 0) - (S.tracks.get(id)?.duration || 0));
+    if (rec.lrc && r.duration && Math.abs(gap) > 3) rec.loose = gap;
+    if (S.tracks.has(id)) knowReal(S.tracks.get(id), rec);
+    await setLyricsRec(id, rec);
+    toast('Letra guardada');
+  },
+  // Menú de canción
+  async 'tm-next'(el) { await closeSheet(); playNextIds([el.dataset.id]); },
+  async 'tm-queue'(el) { await closeSheet(); addToQueue([el.dataset.id]); },
+  'tm-playlist'(el) { openPlaylistPicker([el.dataset.id]); },
+  async 'tm-fav'(el) { await closeSheet(); toggleFavorite(el.dataset.id); },
+  async 'tm-album'(el) { await closeSheet(); if (playerOpen) await closePlayer(); go({ v: 'album', key: el.dataset.key }); },
+  async 'tm-artist'(el) { await closeSheet(); if (playerOpen) await closePlayer(); if (S.artists.has(el.dataset.key)) go({ v: 'artist', key: el.dataset.key }); },
+  'tm-lyrics'(el) { openLyricsSheet(el.dataset.id); },
+  'tm-edit'(el) { editInfoSheet(el.dataset.id); },
+  async 'tm-remove-pl'(el) {
+    await closeSheet();
+    const p = S.playlists.get(topEntry().id);
+    if (!p) return;
+    const [id] = p.ids.splice(Number(el.dataset.i), 1);
+    p.updatedAt = Date.now();
+    renderGlide([id]);
+    toast(`Quitada de «${p.name}»`);
+    await DB.put('playlists', p);
+  },
+  async 'tm-delete'(el) {
+    const t = S.tracks.get(el.dataset.id);
+    if (!t) return;
+    const ok = await confirmSheet({ title: `¿Eliminar «${t.title}»?`, text: 'Se borrará de este dispositivo, junto con su letra.', yes: 'Eliminar' });
+    if (!ok) return;
+    await deleteTracks([t.id]);
+    toast('Canción eliminada');
+  },
+  'album-menu'(el) { collectionMenu('album', el.dataset.key); },
+  'artist-menu'(el) { collectionMenu('artist', el.dataset.key); },
+  async 'col-next'() { const ids = collectionIds; await closeSheet(); playNextIds(ids); },
+  async 'col-queue'() { const ids = collectionIds; await closeSheet(); addToQueue(ids); },
+  'col-playlist'() { openPlaylistPicker(collectionIds); },
+  async 'col-delete'() {
+    const ids = collectionIds.slice();
+    const ok = await confirmSheet({ title: `¿Eliminar ${plural(ids.length, 'canción', 'canciones')}?`, text: 'Se borrarán de este dispositivo.', yes: 'Eliminar' });
+    if (!ok) return;
+    await deleteTracks(ids);
+    if (topEntry().v === 'album') popView();
+    toast('Álbum eliminado');
+  },
+  // Cola
+  async 'q-play'(el) {
+    unlockAudio();
+    const i = Number(el.dataset.i);
+    await closeSheet();
+    P.idx = i;
+    P.fromQueue = false;
+    loadAndPlay(P.ctx[i]);
+  },
+  async 'q-play-up'(el) {
+    unlockAudio();
+    const i = Number(el.dataset.i);
+    await closeSheet();
+    const [id] = P.upNext.splice(i, 1);
+    P.fromQueue = true;
+    if (id) loadAndPlay(id);
+  },
+  'q-remove'(el) { P.upNext.splice(Number(el.dataset.i), 1); saveQueueSoon(); prepareNext(); queueSheet(); },
+  'q-clear'() { P.upNext = []; saveQueueSoon(); prepareNext(); queueSheet(); },
+  // Ajustes
+  'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); render(); },
+  async 'persist'() {
+    const ok = await navigator.storage.persist().catch(() => false);
+    toast(ok ? 'Protección activada'
+      : IS_IOS && IS_STANDALONE ? 'iOS no la ha concedido esta vez. Tus canciones siguen guardadas'
+        : IS_IOS ? 'Añade Onda a la pantalla de inicio para protegerla' : 'El navegador no lo ha permitido todavía. Instala la app y vuelve a intentarlo', { ms: 4000 });
+    render();
+  },
+  async 'ai-free'() {
+    if (aiBusy()) { toast('La IA está trabajando. Espera a que acabe'); return; }
+    transcriber.free();
+    const { cache, keys, bytes } = await aiFiles();
+    await Promise.all(keys.map((r) => cache.delete(r)));
+    disk.ai = 0;
+    toast(bytes ? `IA borrada: ${fmtBytes(bytes)} libres` : 'IA borrada');
+    render();
+  },
+  'export'() { exportBackup().catch(() => toast('No se ha podido exportar')); },
+  'import'() { $('#backup-input').click(); },
+  async 'wipe'() {
+    const ok = await confirmSheet({ title: '¿Borrar toda la música?', text: `Se borrarán las canciones, listas y letras de este dispositivo${S.folder ? `, y se desvinculará la carpeta «${S.folder.name}» (sus archivos no se tocan)` : ''}. No se puede deshacer.`, yes: 'Borrar todo' });
+    if (ok) wipeAll();
+  },
+  'fetch-missing'() {
+    const ids = dueIds();
+    if (!ids.length) return;
+    if (navigator.onLine === false) toast('Sin conexión: se buscarán en cuanto vuelva', { ms: 3500 });
+    if (!S.settings.autoLyrics) { S.settings.lyJob = true; saveSettings(); } // para seguir la próxima vez si se corta
+    queueLyrics(ids, { asked: true });
+  },
+  'dismiss-ios-tip'() { S.settings.iosTipDismissed = true; saveSettings(); render(); },
+  'clear-search'() { const i = $('#q'); i.value = ''; i.dispatchEvent(new Event('input')); i.focus(); },
+  // Hojas
+  'sheet-cancel'() { closeSheet(); },
+  async 'confirm-yes'() { const r = confirmResolve; confirmResolve = null; await closeSheet(); r?.(true); },
+};
+
+const FORMS = {
+  async 'dbx-connect'(form) {
+    const appKey = form.elements.appKey.value.trim();
+    const code = form.elements.code.value.trim();
+    if (!appKey) { toast('Pega la App key de tu app de Dropbox'); return; }
+    if (!code) { toast('Pega el código que te ha dado Dropbox'); return; }
+    const btn = form.querySelector('button.primary');
+    btn.disabled = true;
+    toast('Conectando con Dropbox…', { ms: 30000 });
+    try {
+      const Dropbox = await loadDropbox();
+      await Dropbox.prepareAuth(appKey);
+      dbx = await Dropbox.finishAuth(code, form.elements.folder.value || '/Onda');
+    } catch (e) {
+      btn.disabled = false;
+      toast(e.message || 'No se ha podido conectar con Dropbox', { ms: 6500 });
+      return;
+    }
+    await closeSheet();
+    toast('Dropbox conectado');
+    render();
+    syncDropbox(true);
+  },
+  async 'new-pl'(form) {
+    const name = form.elements.name.value;
+    await closeSheet();
+    const p = await createPlaylist(name);
+    go({ v: 'playlist', id: p.id });
+  },
+  async 'new-pl-with'(form) {
+    const name = form.elements.name.value;
+    const ids = pickerIds.slice();
+    await closeSheet();
+    const p = await createPlaylist(name, ids);
+    toast(`Lista «${p.name}» creada`);
+    render();
+  },
+  async 'rename-pl'(form) {
+    const p = S.playlists.get(form.dataset.id);
+    const name = form.elements.name.value.trim();
+    await closeSheet();
+    if (!p || !name) return;
+    p.name = name;
+    p.updatedAt = Date.now();
+    await DB.put('playlists', p);
+    render();
+  },
+  async 'edit-info'(form) {
+    const id = form.dataset.id;
+    const data = Object.fromEntries(new FormData(form));
+    await closeSheet();
+    await saveInfo(id, data);
+    render();
+  },
+  async 'edit-lyrics'(form) {
+    const id = form.dataset.id;
+    const text = form.elements.text.value.trim();
+    await closeSheet();
+    if (!text) { await dropLyrics(id); toast('Letra borrada'); return; }
+    const parsed = parseLRC(text);
+    const old = await getLyricsRec(id);
+    const offset = (parsed?.synced && old?.lrc && old.offset) || 0; // al corregir una palabra no se pierde el ajuste
+    await setLyricsRec(id, { lrc: parsed && parsed.synced ? text : null, plain: parsed && parsed.synced ? null : text, source: 'manual', offset });
+    toast('Letra guardada');
+  },
+  async 'groq-key'(form) {
+    const key = form.elements.key.value.trim();
+    if (!key) { toast('Pega la clave que te ha dado Groq'); return; }
+    const btn = form.querySelector('button.primary');
+    btn.disabled = true;
+    try {
+      const { checkKey } = await import('./cloud.js');
+      if (!(await checkKey(key))) { toast('Groq no reconoce esa clave. Cópiala otra vez entera', { ms: 4500 }); return; }
+      groqKey = key;
+      await DB.put('kv', key, 'groq');
+      S.settings.aiModel = 'cloud';
+      saveSettings();
+      await closeSheet();
+      toast('Listo: las letras se generan con Groq');
+      render();
+    } catch {
+      toast('No se ha podido conectar con Groq. Revisa la conexión', { ms: 4500 });
+    } finally { btn.disabled = false; }
+  },
+  'ly-search'(form) {
+    const q = form.elements.q.value.trim();
+    if (q) runLyricSearch(form.dataset.id, q);
+    form.elements.q.blur();
+  },
+};
+
+
+// ═════════════════════════ Aviso flotante ═════════════════════════
+
+const toastEl = $('#toast');
+const toastText = $('.tx', toastEl);
+const toastBar = $('.pg', toastEl);
+let toastTimer = 0;
+// progress: de 0 a 1, para trabajos largos.
+function toast(msg, { ms = 2600, action = null, progress = null } = {}) {
+  if (toastText.textContent !== msg) toastText.textContent = msg;
+  toastBar.hidden = progress == null;
+  if (progress != null) toastBar.firstElementChild.style.transform = `scaleX(${clamp(progress).toFixed(3)})`;
+  toastEl.querySelector('button')?.remove();
+  toastEl.classList.toggle('action', !!action);
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { toastEl.classList.remove('show'); action.fn(); });
+    toastEl.append(b);
+  }
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+}
+
+// ═════════════════════════ Ordenar una lista arrastrando ═════════════════════════
+
+async function movePlaylistItem(from, to) {
+  const p = S.playlists.get(topEntry().id);
+  if (!p || from === to || to < 0 || to >= p.ids.length) return;
+  const [id] = p.ids.splice(from, 1);
+  p.ids.splice(to, 0, id);
+  p.updatedAt = Date.now();
+  renderGlide();
+  await DB.put('playlists', p);
+}
+
+function startReorder(ev, grip) {
+  const row = grip.closest('.row');
+  const list = row.parentElement;
+  const rows = [...list.children];
+  const from = rows.indexOf(row);
+  const h = row.offsetHeight;
+  const y0 = ev.clientY;
+  const s0 = window.scrollY;
+  let to = from;
+  let y = y0;
+  let raf = 0;
+  let dy = 0;
+  grip.setPointerCapture(ev.pointerId);
+  row.classList.add('lifted');
+  tick(10);
+  const frame = () => {
+    raf = requestAnimationFrame(frame);
+    // Cerca de los bordes, la lista se desliza sola.
+    const top = 150;
+    const bottom = window.innerHeight - 190;
+    const v = y < top ? (y - top) / 9 : y > bottom ? (y - bottom) / 9 : 0;
+    if (v) window.scrollBy(0, clamp(v, -16, 16));
+    dy = y - y0 + (window.scrollY - s0);
+    row.style.transform = tf(0, dy, 1.02);
+    const k = clamp(Math.round(from + dy / h), 0, rows.length - 1);
+    if (k === to) return;
+    to = k;
+    tick(4);
+    rows.forEach((r, i) => {
+      if (r === row) return;
+      const shift = i > from && i <= to ? -h : i < from && i >= to ? h : 0;
+      r.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : '';
+    });
+  };
+  frame();
+  const onMove = (e) => { y = e.clientY; };
+  const onEnd = async (e) => {
+    cancelAnimationFrame(raf);
+    grip.removeEventListener('pointermove', onMove);
+    grip.removeEventListener('pointerup', onEnd);
+    grip.removeEventListener('pointercancel', onEnd);
+    if (e.type === 'pointercancel') to = from;
+    const target = (to - from) * h;
+    row.style.transform = tf(0, target);
+    if (!calm()) await spring(row, { y: [dy, target], s: [1.02, 1] }, SPRING.snap);
+    list.classList.add('still'); // las filas ya están en su sitio: se ordenan de verdad sin moverse
+    rows.forEach((r) => { r.style.transform = ''; });
+    row.classList.remove('lifted');
+    const p = S.playlists.get(topEntry().id);
+    if (p && to !== from) {
+      const [id] = p.ids.splice(from, 1);
+      p.ids.splice(to, 0, id);
+      p.updatedAt = Date.now();
+      refresh();
+      DB.put('playlists', p).catch(() => {});
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => list.classList.remove('still')));
+  };
+  grip.addEventListener('pointermove', onMove);
+  grip.addEventListener('pointerup', onEnd);
+  grip.addEventListener('pointercancel', onEnd);
+}
+
+// ═════════════════════════ Índice alfabético ═════════════════════════
+
+function startIndex(ev, az) {
+  const marks = JSON.parse(az.dataset.marks);
+  const list = $('.lib-body .vl', shown.el)?._list;
+  if (!list || !marks.length) return;
+  const bubble = $('#letter');
+  const top = az.firstElementChild.getBoundingClientRect().top;
+  const height = az.lastElementChild.getBoundingClientRect().bottom - top;
+  let last = '';
+  az.setPointerCapture(ev.pointerId);
+  const go = (e) => {
+    const k = clamp(Math.floor(((e.clientY - top) / height) * marks.length), 0, marks.length - 1);
+    const [letter, index] = marks[k];
+    if (letter === last) return;
+    last = letter;
+    tick(4);
+    bubble.textContent = letter;
+    bubble.classList.add('show');
+    list.ensure(index);
+    window.scrollTo(0, list.el.getBoundingClientRect().top + window.scrollY + index * ROW - bar.el.offsetHeight);
+  };
+  const end = () => {
+    bubble.classList.remove('show');
+    az.removeEventListener('pointermove', go);
+    az.removeEventListener('pointerup', end);
+    az.removeEventListener('pointercancel', end);
+  };
+  az.addEventListener('pointermove', go);
+  az.addEventListener('pointerup', end);
+  az.addEventListener('pointercancel', end);
+  go(ev);
+}
+
+// ═════════════════════════ Arranque ═════════════════════════
+
+// Menú de lo que haya bajo el dedo (pulsación larga) o el ratón (botón derecho).
+const MENU_FOR = '.page .row.track, .page .tile, .page .row[data-act="open-playlist"], .quick button[data-key], .quick button[data-id]';
+function openMenuFor(el) {
+  const { act, id, key, list } = el.dataset;
+  if (act === 'play') openTrackMenu(id, list);
+  else if (act === 'open-album') collectionMenu('album', key);
+  else if (act === 'open-artist') collectionMenu('artist', key);
+  else if (act === 'open-playlist') playlistMenu(id);
+}
+
+function wireEvents() {
+  document.addEventListener('click', (ev) => {
+    const tab = ev.target.closest('#tabs [data-tab]');
+    if (tab) { switchTab(tab.dataset.tab); return; }
+    const el = ev.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    const fn = ACTIONS[el.dataset.act];
+    if (!fn) return;
+    ev.preventDefault();
+    Promise.resolve(fn(el, ev)).catch((e) => { console.error(e); toast('Algo ha fallado. Inténtalo otra vez'); });
+  });
+  document.addEventListener('submit', (ev) => {
+    const form = ev.target.closest('form[data-form]');
+    if (!form) return;
+    ev.preventDefault();
+    const fn = FORMS[form.dataset.form];
+    if (fn) Promise.resolve(fn(form)).catch((e) => { console.error(e); toast('Algo ha fallado. Inténtalo otra vez'); });
+  });
+  document.addEventListener('change', (ev) => {
+    const dbxInput = ev.target.closest('[data-dbx]');
+    if (dbxInput) {
+      loadDropbox().then((D) => D.setOptions({ [dbxInput.dataset.dbx]: dbxInput.checked })).then((cfg) => { if (cfg) dbx = cfg; });
+      return;
+    }
+    const input = ev.target.closest('[data-setting]');
+    if (!input) return;
+    const key = input.dataset.setting;
+    const prev = S.settings[key];
+    if (key === 'aiModel' && input.value === 'cloud' && !groqKey) { input.value = prev; groqSheet(); return; } // se activa al guardar la clave
+    S.settings[key] = input.type === 'checkbox' ? input.checked : input.value;
+    saveSettings();
+    if (key === 'aiModel') { aiAsked = false; render(); }
+    if (key === 'folderAuto' && input.checked) checkFolder();
+    if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); }
+    if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
+    if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
+    if (key === 'autoAI' && input.checked && curTrack()) maybeAutoAI(curTrack());
+  });
+  $('#back').addEventListener('click', () => popView());
+  $('#file-input').addEventListener('change', async (ev) => {
+    const files = [...ev.target.files];
+    ev.target.value = '';
+    if (!files.length) return;
+    if (bringing) await bringSongs(files); else await importFromPicker(files, false);
+  });
+  $('#folder-input').addEventListener('change', async (ev) => {
+    const files = [...ev.target.files];
+    ev.target.value = '';
+    if (!files.length) toast('Esa carpeta está vacía');
+    else if (bringing) await bringSongs(files);
+    else await importFromPicker(files, true);
+  });
+  $('#backup-input').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0];
+    ev.target.value = '';
+    if (f) await importBackup(f);
+  });
+  // Arrastrar archivos (ordenador)
+  window.addEventListener('dragover', (ev) => { if ([...ev.dataTransfer.types].includes('Files')) ev.preventDefault(); });
+  window.addEventListener('drop', async (ev) => {
+    if (!ev.dataTransfer.files.length) return;
+    ev.preventDefault();
+    const files = [...ev.dataTransfer.files];
+    const items = [...ev.dataTransfer.items];
+    // Una carpeta suelta se vincula.
+    const one = CAN_LINK_FOLDER && items.length === 1 ? await items[0].getAsFileSystemHandle?.().catch(() => null) : null;
+    if (one?.kind !== 'directory') { importFiles(files); return; }
+    if (S.folder && !(await S.folder.isSameEntry(one).catch(() => false))) {
+      const ok = await confirmSheet({ title: `¿Vincular «${one.name}»?`, text: `Sustituirá a «${S.folder.name}». Las canciones que ya tienes en Onda se quedan.`, yes: 'Vincular', danger: false });
+      if (!ok) return;
+    }
+    await useFolder(one);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.target.closest('input, textarea, select') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (ev.code === 'Space') { ev.preventDefault(); togglePlay(); }
+    else if (ev.key === 'Escape') { if (sheet) closeSheet(); else if (playerOpen) closePlayer(); }
+  });
+
+  // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
+  pressFeedback(document, {
+    selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .genre, .quick button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .ly',
+    longSelector: MENU_FOR,
+    onLongPress: openMenuFor,
+  });
+  document.addEventListener('contextmenu', (ev) => {
+    const el = ev.target.closest(MENU_FOR);
+    if (!el) return;
+    ev.preventDefault(); // en el móvil ya lo abre la pulsación larga
+    if (!sheet && ev.pointerType === 'mouse') openMenuFor(el);
+  });
+  document.addEventListener('pointerdown', (ev) => {
+    const grip = ev.target.closest('.grip');
+    if (grip) { ev.preventDefault(); startReorder(ev, grip); return; }
+    const az = ev.target.closest('.az');
+    if (az) { ev.preventDefault(); startIndex(ev, az); }
+  });
+  const touched = () => { lastTouch = Date.now(); };
+  document.addEventListener('touchstart', touched, { passive: true });
+  window.addEventListener('scroll', touched, { passive: true });
+
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(trimTimer);
+    if (aiMark) markAI(document.hidden ? `${aiMark}|` : aiMark);
+    if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); reloadIfNew(); trimTimer = setTimeout(trimMemory, 4000); return; }
+    if (wakeWanted) stayAwake(true);
+    LY.wake?.();
+    pumpLyrics();
+    updateProgress();
+    if (lyricsMode && playerOpen) { syncLyrics(true); lyricsTick(); }
+    autoImport();
+  });
+  window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); markAI(''); });
+  darkMQ.addEventListener?.('change', () => applyColors(currentColor));
+  let resizeTimer = 0;
+  let width = window.innerWidth;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (lyLines && lyricsMode) { measureLyrics(); syncLyrics(true); followLine(true); }
+      if (window.innerWidth === width) return;
+      width = window.innerWidth;
+      render(); // cambia el número de columnas
+    }, 160);
+  });
+}
+
+// Con la app en segundo plano se suelta todo lo que se puede volver a crear. Cuanto menos ocupa, menos veces la cierra
+// el móvil mientras suena la música.
+let trimTimer = 0;
+function trimMemory() {
+  if (!document.hidden) return;
+  threads.forEach((w) => { if (w && !w.jobs.size) w.close(); });
+  transcriber.free();
+  for (const st of Object.values(NAV.stacks)) st.forEach((_, i) => dropPage(st, i));
+  trimArts(3, 60);
+  lyricsMem.clear();
+  freeLyricIndex();
+  warmed.clear();
+}
+
+// Hasta la 2.0, una canción que llegaba por dos sitios a la vez se podía añadir dos veces. Aquí se quedan en una,
+// con las listas, las favoritas y las reproducciones de las dos.
+const twice = []; // canciones cuyo archivo ya tiene otra
+function joinTwice(queue, pos) {
+  const swap = new Map();
+  const changed = new Set();
+  for (const t of twice) {
+    const k = S.tracks.get(S.keys.get(t.key));
+    if (!k || k === t) continue;
+    k.playCount = (k.playCount || 0) + (t.playCount || 0);
+    k.lastPlayedAt = Math.max(k.lastPlayedAt || 0, t.lastPlayedAt || 0);
+    k.addedAt = Math.min(k.addedAt, t.addedAt);
+    if (t.favorite && !k.favorite) { k.favorite = true; k.favAt = t.favAt; }
+    S.tracks.delete(t.id);
+    swap.set(t.id, k.id);
+    changed.add(k);
+  }
+  if (!swap.size) return;
+  const to = (id) => swap.get(id) || id;
+  const lists = [...S.playlists.values()].filter((p) => p.ids.some((id) => swap.has(id)));
+  for (const p of lists) p.ids = [...new Set(p.ids.map(to))];
+  if (queue) {
+    for (const k of ['ctx', 'orig', 'upNext']) queue[k] = [...new Set((queue[k] || []).map(to))];
+    queue.cur = to(queue.cur);
+  }
+  if (pos) pos.id = to(pos.id);
+  // Se guarda con calma, cuando ya se ve la app.
+  setTimeout(async () => {
+    const lyr = new Map();
+    for (const t of twice) {
+      const k = S.tracks.get(swap.get(t.id));
+      if (!k || k.lyrics === 'found' || t.lyrics !== 'found') continue;
+      const rec = await DB.get('lyrics', t.id).catch(() => null);
+      if (rec) { lyr.set(k.id, rec); k.lyrics = 'found'; }
+    }
+    await DB.batch(['tracks', 'files', 'lyrics', 'playlists'], (s) => {
+      for (const k of changed) s('tracks').put(k);
+      for (const p of lists) s('playlists').put(p);
+      for (const [id, rec] of lyr) s('lyrics').put(rec, id);
+      for (const id of swap.keys()) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); }
+    });
+    twice.length = 0;
+    toast(swap.size === 1 ? 'Había una canción repetida: ahora está una sola vez' : `Había ${swap.size} canciones repetidas: ahora están una sola vez`, { ms: 4000 });
+  }, 1500);
+}
+
+// Lo mínimo para enseñar la primera pantalla: ni carátulas ni letras.
+async function loadAll() {
+  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox, groq] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
+    const kv = s('kv');
+    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq'].map((k) => kv.get(k))];
+  });
+  if (settings) Object.assign(S.settings, settings);
+  groqKey = groq || '';
+  S.settings.aiModel = aiModel(S.settings.aiModel);
+  if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small';
+  if (S.settings.folderCleanup) { if (!settings.folderMode) S.settings.folderMode = 'move'; delete S.settings.folderCleanup; } // hasta la 2.0 era un interruptor
+  for (const t of tracks) {
+    S.tracks.set(t.id, t);
+    const same = S.tracks.get(S.keys.get(t.key));
+    if (!same) S.keys.set(t.key, t.id);
+    else if (t.key && same.size === t.size && Math.abs((same.duration || 0) - (t.duration || 0)) < 1) twice.push(t);
+  }
+  for (const p of playlists) S.playlists.set(p.id, p);
+  S.recent = Array.isArray(recent) ? recent : [];
+  S.folder = folder || null;
+  if (Array.isArray(videoKeys)) S.videoKeys = new Set(videoKeys);
+  if (colors) for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
+  dbx = dropbox || null;
+  joinTwice(queue, pos);
+  rebuild();
+  return { needColors: !colors && tracks.some((t) => t.artId), queue, pos };
+}
+
+// Bibliotecas de versiones anteriores: los colores estaban dentro de cada carátula.
+async function readColors() {
+  let colors = null;
+  try { ({ colors } = await background().call('art-colors')); } catch {
+    colors = Object.fromEntries((await DB.entries('art').catch(() => [])).filter(([, rec]) => rec.color).map(([id, rec]) => [id, rec.color]));
+  }
+  for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
+  saveArtColors();
+  const t = curTrack();
+  if (t) applyColors(artColors.get(t.artId) || null);
+}
+
+// Cuando hay versión nueva, se cambia al instante si acabas de abrir la app; si ya la estás usando, al dejarla.
+const opened = Date.now();
+let newVersion = false;
+function reloadIfNew() {
+  if (!newVersion || importing || dropboxBusy || F.run || aiBusy() || !audio.paused) return;
+  newVersion = false;
+  location.reload();
+}
+function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service worker:', e));
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    newVersion = true;
+    if (Date.now() - opened < 12000 && !lastTouch && !sheet && !playerOpen) reloadIfNew();
+  });
+  setTimeout(() => whenIdle(() => { if (navigator.onLine && !newVersion) navigator.serviceWorker.controller?.postMessage('revisar'); }), 9000);
+}
+
+const painted = () => new Promise((r) => { if (document.hidden) r(); else requestAnimationFrame(() => setTimeout(r, 0)); });
+
+async function init() {
+  history.scrollRestoration = 'manual';
+  wireEvents();
+  let last = null;
+  let start = {};
+  try {
+    start = await loadAll();
+    last = restoreQueue(start.queue, start.pos);
+  } catch (e) {
+    console.error(e);
+    toast('No se ha podido abrir la biblioteca. Revisa que el navegador no esté en modo privado', { ms: 6000 });
+  }
+  applyLite();
+  applyTheme();
+  updateTabs();
+  updateControls();
+  if (last) {
+    pendingSeek = last.at;
+    updateMini();
+    applyColors(artColors.get(curTrack().artId) || null);
+  }
+  show(topEntry());
+  // Al recargar en una pantalla interior quedan pasos de más en el historial: se vuelve al principio.
+  if (history.state?.onda) { hDepth = history.state.onda; syncHistory(); }
+  await painted();
+
+  // A partir de aquí la app ya se puede usar; el resto llega sin prisa.
+  if (last) loadAndPlay(last.id, { autoplay: false, at: last.at, dir: 0 }).catch((e) => console.warn(e));
+  if (new URLSearchParams(location.search).has('compartido')) history.replaceState(history.state, '', location.pathname);
+  if (start.needColors) readColors();
+  await processInbox();
+  autoImport(true);
+  registerSW();
+  if (S.tracks.size && navigator.storage?.persisted) {
+    navigator.storage.persisted().then((p) => p || navigator.storage.persist()).catch(() => {});
+  }
+  checkAICrash();
+  // Las letras que faltan se buscan solas en cuanto la app está en calma. Sigue por donde iba la última vez.
+  setTimeout(() => whenIdle(async () => {
+    await lyricsUpgrade().catch((e) => console.warn(e));
+    const ids = S.settings.autoLyrics || S.settings.lyJob ? dueIds() : [];
+    if (ids.length) queueLyrics(ids); else paintLyJob(true);
+  }), 3500);
+  // Con la app en reposo se deja preparado lo que se suele abrir después.
+  setTimeout(() => whenIdle(async () => {
+    sortedSongs();
+    await warmArt();
+  }), 900);
+}
+
+init();
