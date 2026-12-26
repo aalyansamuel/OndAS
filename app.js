@@ -1,9 +1,12 @@
 // Onda — reproductor de música personal (PWA). Todo se guarda en este dispositivo.
 import * as DB from './db.js';
-import { parseLRC, toLRC, findLyrics, searchLyrics, packResult, flat, plainOf, lyricTexts, snippet, Transcriber, AI_MODELS } from './lyrics.js';
+import {
+  parseLRC, toLRC, findLyrics, searchLyrics, packResult, flat, plainOf, lyricTexts, snippet, timeLines, Transcriber, AI_MODELS, aiModel, SEARCH_V,
+} from './lyrics.js';
+import { readName, betterName } from './names.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
-  SPRING, calm, setLite, clamp, lerp, sample, tf, run, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, pressFeedback,
+  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, pressFeedback,
 } from './motion.js';
 
 // Lo que no hace falta para arrancar se carga cuando se usa.
@@ -92,7 +95,7 @@ const S = {
   settings: {
     autoLyrics: true,
     autoAI: false,
-    aiModel: 'tiny',
+    aiModel: 'small',
     aiLang: 'auto',
     theme: 'auto',
     songSort: 'added',
@@ -107,6 +110,7 @@ const S = {
 const artColors = new Map();   // id de carátula → color dominante
 const lyricsMem = new Map();   // id → registro de letra (o null)
 const jobs = new Map();        // id → tarea de letra en curso
+let groqKey = '';              // clave de la IA por internet (se guarda aparte: nunca sale en la copia de seguridad)
 
 const pendingSaves = new Set();
 let saveTimer = 0;
@@ -1754,6 +1758,30 @@ const artDataURLs = new Map();
 function blobToDataURL(blob) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
 }
+// El sistema enseña la carátula entera: las miniaturas de vídeo salían con franjas negras a los lados. Se recorta al cuadrado
+// del centro y, si es un vídeo apaisado metido en una foto 4:3, también se quitan las franjas de arriba y abajo.
+async function squareArt(blob) {
+  if (typeof createImageBitmap !== 'function') return blobToDataURL(blob);
+  const bmp = await createImageBitmap(blob);
+  const { width: w, height: h } = bmp;
+  let side = Math.min(w, h);
+  if (Math.abs(w / h - 4 / 3) < 0.02) {
+    const c = document.createElement('canvas');
+    c.width = 24;
+    c.height = 48;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0, 24, 48);
+    const dark = (from, to) => { const d = g.getImageData(0, from, 24, to - from).data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, d[i], d[i + 1], d[i + 2]); return m < 26; };
+    if (dark(0, 5) && dark(43, 48) && !dark(8, 40)) side = Math.round(h * 0.75);
+  }
+  if (side === w && side === h) { bmp.close?.(); return blobToDataURL(blob); }
+  const c = document.createElement('canvas');
+  c.width = side;
+  c.height = side;
+  c.getContext('2d', { alpha: false }).drawImage(bmp, (w - side) / 2, (h - side) / 2, side, side, 0, 0, side, side);
+  bmp.close?.();
+  return c.toDataURL('image/jpeg', 0.9);
+}
 function setMediaSession(t) {
   if (!('mediaSession' in navigator)) return;
   const set = (artwork) => {
@@ -1768,7 +1796,7 @@ function setMediaSession(t) {
   const load = async () => {
     const a = await loadArt(t.artId, 'full');
     if (!a || P.cur !== t.id) return;
-    const src = await blobToDataURL(a.blob('full'));
+    const src = await squareArt(a.blob('full'));
     artDataURLs.set(t.artId, src);
     if (artDataURLs.size > 3) artDataURLs.delete(artDataURLs.keys().next().value);
     if (P.cur === t.id) set([{ src, sizes: '900x900', type: 'image/jpeg' }]);
@@ -1854,11 +1882,12 @@ function onPlayState() {
 // ═════════════════════════ Letras ═════════════════════════
 
 const transcriber = new Transcriber();
-const lrcQueue = [];
-const lrcRetries = new Map();
-let lrcBusy = false;
-const aiQueue = [];
-let aiBusy = false;
+const noLyrics = (t) => t.lyrics !== 'found' && t.lyrics !== 'instrumental';
+// En cada canción se apunta con qué buscador (lyV) y cuándo (lyAt) se miró en internet, si la letra la hizo la IA (lyAI;
+// 'old' es la de antes de la 2.3, que fallaba mucho) y los resultados que se han descartado (lyNo).
+const LY_AGAIN = 21 * 864e5; // la colección crece a diario: lo que hoy no está puede estar dentro de unas semanas
+const lyDue = (t) => (noLyrics(t) || !!t.lyAI) && (t.lyV !== SEARCH_V || Date.now() - (t.lyAt || 0) > LY_AGAIN);
+const dueIds = () => allTracks().filter(lyDue).sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || b.addedAt - a.addedAt).map((t) => t.id); // primero, lo que más se escucha
 
 async function getLyricsRec(id) {
   if (lyricsMem.has(id)) return lyricsMem.get(id);
@@ -1882,7 +1911,29 @@ async function setLyricsRec(id, rec) {
     lyricsMem.set(id, null);
     t.lyrics = 'none';
   }
+  if (rec?.source === 'ai') t.lyAI = rec.v ? 'new' : 'old'; else delete t.lyAI;
   tellLyrics(id, rec); // para encontrarla al buscar
+  await DB.put('tracks', t);
+  emitLyrics(id);
+}
+
+// Con la letra encontrada se sabe cómo se llama de verdad la canción y de quién es (para «Arreglar títulos y artistas»).
+function knowReal(t, rec) {
+  if (rec.source === 'lrclib' && rec.ref?.trackName && rec.ref.artistName && !rec.guess) t.real = [rec.ref.trackName, rec.ref.artistName];
+}
+
+// Una letra que se borra no debe volver sola: si vino de internet, ese resultado queda descartado.
+async function dropLyrics(id) {
+  const t = S.tracks.get(id);
+  const rec = await getLyricsRec(id);
+  if (!t) return;
+  delete t.real;
+  if (rec?.ref?.id) {
+    t.lyNo = [...new Set([...(t.lyNo || []), rec.ref.id])];
+    Object.assign(t, { lyV: SEARCH_V, lyAt: Infinity });
+  }
+  await setLyricsRec(id, null);
+  t.lyrics = 'notfound';
   await DB.put('tracks', t);
   emitLyrics(id);
 }
@@ -1892,140 +1943,363 @@ function emitLyrics(id) {
   if (lyricSheetId === id && sheet) openLyricsSheet(id);
 }
 
-function lyricsOnPlay(t) {
-  if (t.lyrics === 'none' && S.settings.autoLyrics) queueLyrics([t.id], true);
-  else if (t.lyrics === 'notfound') maybeAutoAI(t);
-}
+// ─── En internet ───
 
-function maybeAutoAI(t) {
-  if (S.settings.autoAI && t.lyrics === 'notfound' && P.cur === t.id) queueAI(t.id);
-}
-
-function queueLyrics(ids, front = false) {
-  for (const id of ids) {
-    const i = lrcQueue.indexOf(id);
-    if (i >= 0) { if (!front) continue; lrcQueue.splice(i, 1); }
-    if (front) lrcQueue.unshift(id); else lrcQueue.push(id);
-  }
-  pumpLyrics();
-}
-
-async function pumpLyrics() {
-  if (lrcBusy) return;
-  lrcBusy = true;
-  try {
-    while (lrcQueue.length && navigator.onLine !== false) {
-      const id = lrcQueue.shift();
-      const t = S.tracks.get(id);
-      if (!t || t.lyrics === 'found' || t.lyrics === 'instrumental') continue;
-      jobs.set(id, { kind: 'lrclib' });
-      emitLyrics(id);
-      try {
-        const rec = await findLyrics(t);
-        jobs.delete(id);
-        if (rec) await setLyricsRec(id, rec);
-        else {
-          t.lyrics = 'notfound';
-          await DB.put('tracks', t);
-          emitLyrics(id);
-          maybeAutoAI(t);
-        }
-      } catch (e) {
-        jobs.delete(id);
-        emitLyrics(id);
-        const n = (lrcRetries.get(id) || 0) + 1;
-        lrcRetries.set(id, n);
-        if (e.transient && n < 3) {
-          lrcQueue.push(id);
-          await sleep(/429/.test(e.message) ? 12000 : 4000);
-        }
+// Busca la letra de una canción. rank: 0 en segundo plano, 1 la que suena, 2 la que se pide a mano (pasan delante).
+// Devuelve si la ha encontrado. Si falla la conexión da error y la canción sigue pendiente.
+const finding = new Map();   // id → búsqueda en marcha
+function findFor(t, rank = 1, signal = undefined) {
+  const { id } = t;
+  if (finding.has(id)) return finding.get(id);
+  const work = async () => {
+    let told = noLyrics(t) && !jobs.has(id); // si ya hay una letra, se sigue viendo mientras tanto
+    if (told) { jobs.set(id, { kind: 'search' }); emitLyrics(id); }
+    try {
+      let rec = null;
+      try { rec = await findLyrics(t, { rank, signal, skip: t.lyNo }); } catch (e) {
+        if (e.transient || e.cancelled) throw e;
+        console.warn('Letra:', t.title, e); // el servicio no admite esta consulta: como si no estuviera
       }
-      await sleep(300);
+      if (S.tracks.get(id) !== t) return false; // se ha borrado mientras tanto
+      Object.assign(t, { lyV: SEARCH_V, lyAt: Date.now() });
+      if (jobs.get(id)?.kind === 'search') jobs.delete(id);
+      if (rec && (noLyrics(t) || t.lyAI)) { told = false; knowReal(t, rec); await setLyricsRec(id, { ...rec, v: SEARCH_V }); return true; }
+      if (noLyrics(t)) t.lyrics = 'notfound';
+      await DB.put('tracks', t);
+      return false;
+    } finally {
+      finding.delete(id);
+      if (jobs.get(id)?.kind === 'search') jobs.delete(id);
+      if (told) emitLyrics(id);
     }
-  } finally {
-    lrcBusy = false;
-  }
+  };
+  const p = work();
+  finding.set(id, p);
+  return p;
 }
-window.addEventListener('online', () => pumpLyrics());
 
 async function fetchLyricsNow(id) {
   const t = S.tracks.get(id);
   if (!t) return;
   if (navigator.onLine === false) { toast('Sin conexión: no se puede buscar la letra'); return; }
-  jobs.set(id, { kind: 'lrclib' });
-  emitLyrics(id);
   try {
-    const rec = await findLyrics(t);
-    jobs.delete(id);
-    if (rec) { await setLyricsRec(id, rec); toast('Letra encontrada'); }
-    else {
-      t.lyrics = 'notfound';
-      await DB.put('tracks', t);
-      emitLyrics(id);
-      toast('No se ha encontrado la letra en LRCLIB');
-    }
+    toast(await findFor(t, 2) ? 'Letra encontrada' : 'No aparece en internet. Prueba con otro nombre o genérala con IA', { ms: 3500 });
   } catch (e) {
-    jobs.delete(id);
-    emitLyrics(id);
-    toast('No se ha podido conectar con LRCLIB. Inténtalo más tarde');
+    if (!e.cancelled) toast('No se ha podido buscar la letra. Inténtalo más tarde');
   }
 }
 
-function queueAI(id) {
-  if (aiQueue.includes(id) || jobs.get(id)?.kind === 'ai') return;
-  aiQueue.push(id);
+// Al poner una canción se busca su letra, y también la de la siguiente para que esté lista cuando empiece.
+function lyricsOnPlay(t) {
+  if (!S.settings.autoLyrics || navigator.onLine === false) { maybeAutoAI(t); return; }
+  const soon = () => { const n = S.tracks.get(peekNext()); if (n && n !== t && P.cur === t.id && lyDue(n)) findFor(n, 0).catch(() => {}); };
+  if (lyDue(t)) findFor(t, 1).then(() => maybeAutoAI(t)).catch(() => {}).then(soon);
+  else { maybeAutoAI(t); soon(); }
+}
+
+// Buscar en segundo plano: una canción detrás de otra, al ritmo que admite el servicio. Lo pendiente está apuntado en cada
+// canción, así que si se corta (sin conexión, app cerrada) sigue por donde iba.
+const LY = { list: [], now: null, total: 0, done: 0, found: 0, run: null, asked: false };
+
+function queueLyrics(ids, { asked = false } = {}) {
+  if (!LY.run && !LY.list.length) Object.assign(LY, { total: 0, done: 0, found: 0, asked: false });
+  const have = new Set([LY.now, ...LY.list]);
+  const fresh = ids.filter((id) => !have.has(id));
+  LY.list.push(...fresh);
+  LY.total += fresh.length;
+  LY.asked ||= asked;
+  pumpLyrics();
+}
+
+async function pumpLyrics() {
+  if (LY.run) return;
+  if (!LY.list.length || navigator.onLine === false) { paintLyJob(); return; }
+  const run = LY.run = new AbortController();
+  const tries = new Map();
+  let bad = 0; // fallos de conexión seguidos
+  paintLyJob();
+  while (LY.list.length && !run.signal.aborted && navigator.onLine !== false) {
+    const id = LY.now = LY.list.shift();
+    const t = S.tracks.get(id);
+    let again = false;
+    if (t && lyDue(t)) {
+      try { await findFor(t, 0, run.signal); bad = 0; } catch (e) {
+        if (run.signal.aborted) break;
+        bad++;
+        tries.set(id, (tries.get(id) || 0) + 1);
+        again = tries.get(id) < 4; // más tarde se vuelve a intentar; y si no, la próxima vez que se abra Onda
+      }
+    }
+    LY.now = null;
+    if (again) LY.list.push(id); else { LY.done++; if (t && !noLyrics(t) && !t.lyAI) LY.found++; }
+    paintLyJob();
+    if (bad) await pause(Math.min(60000, 1200 * 2 ** bad), run.signal);
+  }
+  if (LY.run === run) LY.run = null;
+  if (!LY.list.length && !run.signal.aborted) {
+    const { found, total, asked } = LY;
+    if (S.settings.lyJob) { S.settings.lyJob = false; saveSettings(); }
+    if (total && !document.hidden && (asked || found > 4)) toast(found ? `${plural(found, 'letra encontrada', 'letras encontradas')}${found < total ? `. ${plural(total - found, 'canción no aparece', 'canciones no aparecen')} en internet` : ''}` : 'No aparecen en internet', { ms: 4500 });
+    Object.assign(LY, { total: 0, done: 0, found: 0, asked: false });
+  }
+  paintLyJob(true);
+}
+// Espera que se acaba antes si se cancela, vuelve la conexión o se vuelve a la app.
+const pause = (ms, signal) => new Promise((r) => {
+  const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); LY.wake = null; r(); };
+  const timer = setTimeout(end, ms);
+  signal.addEventListener('abort', end);
+  LY.wake = end;
+});
+function stopLySearch() {
+  LY.run?.abort();
+  Object.assign(LY, { list: [], now: null, total: 0, done: 0, found: 0, run: null });
+  if (S.settings.lyJob) { S.settings.lyJob = false; saveSettings(); }
+  paintLyJob(true);
+}
+window.addEventListener('online', () => { LY.wake?.(); pumpLyrics(); });
+window.addEventListener('offline', () => paintLyJob());
+
+// Las celdas de Ajustes y de «Sin letra» que cuentan cómo va el trabajo.
+function lyCells() {
+  const meter = (k) => `<span class="meter"><i style="transform:scaleX(${clamp(k).toFixed(3)})"></i></span>`;
+  const cells = [];
+  if (LY.run || LY.list.length) {
+    const off = navigator.onLine === false;
+    cells.push(`<div class="cell" data-k="ly-run"><span class="grow">${off ? 'Búsqueda de letras en pausa' : 'Buscando letras'}<small>${off ? 'Sin conexión. Sigue sola cuando vuelva.' : `${plural(LY.found, 'encontrada', 'encontradas')}. Puedes seguir usando Onda.`}</small>${meter(LY.done / (LY.total || 1))}</span><span class="val">${nf.format(LY.done)} de ${nf.format(LY.total)}</span><button class="btn small" data-act="ly-stop">Parar</button></div>`);
+  } else {
+    const n = dueIds().length;
+    if (n) cells.push(`<button class="cell action" data-k="ly-due" data-act="fetch-missing"><span class="grow">Buscar las letras que faltan</span><span class="val">${nf.format(n)}</span></button>`);
+  }
+  if (AIQ.total > 1) {
+    const { id } = AIQ.now || {};
+    const job = jobs.get(id);
+    const pct = job?.phase === 'transcribe' ? job.progress || 0 : 0;
+    const what = AIQ.wait || (job?.phase === 'download' ? `Descargando la IA: ${Math.round(job.progress || 0)} %` : S.tracks.get(id)?.title) || 'Preparando…';
+    cells.push(`<div class="cell" data-k="ai-run"><span class="grow">Generando letras con IA<small>${esc(what)}</small>${meter((AIQ.done + pct / 100) / AIQ.total)}</span><span class="val">${nf.format(Math.min(AIQ.total, AIQ.done + 1))} de ${nf.format(AIQ.total)}</span><button class="btn small" data-act="ly-cancel">Parar</button></div>`);
+  } else if (!LY.run) {
+    const n = aiTodo().length;
+    if (n) cells.push(`<button class="cell action" data-k="ai-due" data-act="ai-missing"><span class="grow">Generar con IA las que no están en internet</span><span class="val">${nf.format(n)}</span></button>`);
+  }
+  return cells.join('');
+}
+
+let lyPaint = 0;
+let lyListAt = 0;
+function paintLyJob(end = false) {
+  if (end) staleAll();
+  if (lyPaint && !end) return;
+  clearTimeout(lyPaint);
+  lyPaint = setTimeout(() => {
+    lyPaint = 0;
+    if (document.hidden || !shown?.el) return;
+    if (playerOpen) { viewDirty = true; return; }
+    // En «Sin letra» van desapareciendo las que ya la tienen, y en Ajustes crece la cuenta de nombres por arreglar. Cada
+    // varios segundos y sin mover nada mientras se usa.
+    const live = shown.v === 'settings' || (shown.v === 'list' && shown.key === 'nolyrics');
+    if (live && (end || (Date.now() - lyListAt > 5000 && Date.now() - lastTouch > 2500))) { lyListAt = Date.now(); render(); return; }
+    const box = $('.ly-job', shown.el);
+    if (box) morph(box, lyCells());
+  }, end ? 0 : 250);
+}
+
+// ─── Con IA ───
+
+const AIQ = { list: [], now: null, total: 0, done: 0, ok: 0, wait: '' };   // list: [{ id, auto }]
+const aiBusy = () => !!AIQ.now;
+// Una sesión de una hora no cabe en la memoria de un móvil.
+const AI_MAX = 15 * 60;
+const tooLong = (t) => S.settings.aiModel !== 'cloud' && t.duration > AI_MAX;
+// Las que la IA puede hacer: no están en internet, o las hizo la IA de antes, que casi nunca acertaba.
+const aiTodo = () => allTracks().filter((t) => !lyDue(t) && !t.lyMute && !tooLong(t) && (t.lyrics === 'notfound' || t.lyAI === 'old'));
+const whenSeen = () => new Promise((r) => {
+  if (!document.hidden) { r(); return; }
+  const f = () => { if (document.hidden) return; document.removeEventListener('visibilitychange', f); r(); };
+  document.addEventListener('visibilitychange', f);
+});
+
+let aiAsked = false;
+async function maybeAutoAI(t) {
+  if (!S.settings.autoAI || t.lyrics !== 'notfound' || t.lyMute || tooLong(t) || P.cur !== t.id) return;
+  if (await aiReady()) { queueAI([t.id], { auto: true }); return; }
+  if (aiAsked) return;
+  aiAsked = true; // no se descargan cientos de megas sin preguntar
+  toast(`Para generar esta letra hay que descargar la IA (${AI_MODELS[S.settings.aiModel].size})`, { ms: 7000, action: { label: 'Descargar', fn: () => queueAI([t.id]) } });
+}
+
+// ¿Está descargado el modelo elegido?
+async function aiReady() {
+  if (S.settings.aiModel === 'cloud') return true;
+  const { keys } = await aiFiles().catch(() => ({ keys: [] }));
+  return keys.some((r) => r.url.includes(`${AI_MODELS[S.settings.aiModel].id}/`) && /decoder/.test(r.url));
+}
+
+async function aiAllowed() {
+  if (await aiReady()) return true;
+  if (navigator.onLine === false) { toast('La primera vez la IA necesita internet para descargarse', { ms: 3500 }); return false; }
+  const m = AI_MODELS[S.settings.aiModel];
+  return confirmSheet({ title: '¿Descargar la IA?', text: `Ocupa ${m.size.replace('≈ ', 'unos ')} y solo se descarga una vez: después funciona sin conexión. Mejor con wifi.`, yes: 'Descargar', danger: false });
+}
+
+function queueAI(ids, { auto = false } = {}) {
+  if (!aiBusy() && !AIQ.list.length) Object.assign(AIQ, { total: 0, done: 0, ok: 0, wait: '' });
+  for (const id of ids) {
+    if (AIQ.now?.id === id) continue;
+    const i = AIQ.list.findIndex((x) => x.id === id);
+    if (i < 0) { AIQ.list.push({ id, auto }); AIQ.total++; } else if (ids.length === 1) AIQ.list.unshift(...AIQ.list.splice(i, 1)); // la que se pide suelta, la siguiente
+  }
   pumpAI();
+  if (ids.length === 1) emitLyrics(ids[0]);
 }
 
 function aiErrorText(e) {
   const m = String(e && e.message);
-  if (e && e.code === 'load') return navigator.onLine === false ? 'La primera vez la IA necesita internet para descargarse' : 'No se ha podido descargar la IA. Revisa la conexión e inténtalo otra vez';
+  if (e?.code === 'key') return 'Groq no acepta la clave. Revísala en Ajustes';
+  if (e?.code === 'limit') return `Has llegado al límite gratuito de Groq. ${e.after > 90 ? `Podrás seguir dentro de ${plural(Math.ceil(e.after / 60), 'minuto', 'minutos')}` : 'Inténtalo dentro de un momento'}`;
+  if (e?.code === 'long') return `Es demasiado larga para la IA del dispositivo (máximo ${AI_MAX / 60} minutos)`;
+  if (e?.code === 'size') return 'Es demasiado larga para la IA por internet';
+  if (e?.code === 'net') return 'No se ha podido conectar con Groq. Inténtalo más tarde';
+  if (e?.code === 'load') return navigator.onLine === false ? 'La primera vez la IA necesita internet para descargarse' : 'No se ha podido descargar la IA. Revisa la conexión e inténtalo otra vez';
   if (navigator.onLine === false || /fetch|network|import|load/i.test(m)) return 'La primera vez la IA necesita internet para descargar el modelo';
   if (/decode|EncodingError|audio/i.test(m)) return 'No se ha podido leer el audio de esta canción';
-  if (/memory|allocation|OOM/i.test(m)) return 'El dispositivo se ha quedado sin memoria. Prueba con el modelo rápido';
+  if (/memory|allocation|OOM/i.test(m)) return 'El dispositivo se ha quedado sin memoria. Prueba con la IA rápida, en Ajustes';
   return 'No se ha podido generar la letra';
 }
 
-async function pumpAI() {
-  if (aiBusy) return;
-  aiBusy = true;
-  try {
-    while (aiQueue.length) {
-      const id = aiQueue.shift();
-      const t = S.tracks.get(id);
-      if (!t) continue;
-      const blob = await audioOf(t).catch(() => null);
-      if (!blob) { toast(`No se puede leer «${t.title}»`); continue; }
-      jobs.set(id, { kind: 'ai', phase: 'decode' });
-      emitLyrics(id);
-      try {
-        const lines = await transcriber.transcribe(blob, {
-          model: S.settings.aiModel,
-          language: S.settings.aiLang,
-          onProgress: (p) => { jobs.set(id, { kind: 'ai', ...p }); emitLyrics(id); },
-        });
-        jobs.delete(id);
-        if (lines.length) {
-          await setLyricsRec(id, { lrc: toLRC(lines), plain: null, source: 'ai', model: S.settings.aiModel, offset: 0 });
-          toast(`Letra generada para «${t.title}»`);
-        } else {
-          emitLyrics(id);
-          toast('La IA no ha encontrado voz en esta canción');
-        }
-      } catch (e) {
-        jobs.delete(id);
-        emitLyrics(id);
-        if (!e.cancelled) { console.warn(e); toast(aiErrorText(e), { ms: 4500 }); }
-      }
-    }
-  } finally {
-    aiBusy = false;
+// Si el móvil se queda sin memoria, cierra la app a mitad de camino. Se apunta antes de empezar para saberlo al volver a abrirla.
+const AI_MARK = 'onda-ia';
+let aiMark = ''; // modelo que está trabajando ahora mismo
+function markAI(v) { try { if (v) localStorage.setItem(AI_MARK, v); else localStorage.removeItem(AI_MARK); } catch { /* sin localStorage */ } }
+function checkAICrash() {
+  let v = null;
+  try { v = localStorage.getItem(AI_MARK); } catch { /* nada */ }
+  markAI('');
+  if (!v || v.endsWith('|')) return; // no estaba trabajando, o la app no estaba a la vista: la cerró el usuario
+  if (v === 'small' && S.settings.aiModel === 'small') {
+    S.settings.aiModel = 'base';
+    saveSettings();
+    toast('La IA precisa no cabe en la memoria de este dispositivo. A partir de ahora se usa la rápida', { ms: 7000 });
+  } else toast('La IA se ha quedado sin memoria. En Ajustes puedes usar la que funciona por internet', { ms: 7000 });
+}
+
+async function hearSong(blob, long, onProgress) {
+  const { aiModel: model, aiLang: language } = S.settings;
+  if (model === 'cloud' && groqKey) {
+    const { transcribeCloud } = await import('./cloud.js');
+    AIQ.stop = new AbortController();
+    return { model, ...(await transcribeCloud(blob, { key: groqKey, language, onProgress, signal: AIQ.stop.signal })) };
   }
+  if (long) throw Object.assign(new Error('Demasiado larga'), { code: 'long' });
+  const k = model === 'cloud' ? 'small' : model;
+  markAI(document.hidden ? `${k}|` : k);
+  aiMark = k;
+  try { return { model: k, ...(await transcriber.transcribe(blob, { model: k, language, onProgress })) }; } finally { aiMark = ''; markAI(''); }
+}
+
+async function pumpAI() {
+  if (aiBusy()) return;
+  let last = null;
+  while ((AIQ.now = AIQ.list.shift())) {
+    const { id, auto } = AIQ.now;
+    if (auto) await whenSeen(); // con la app detrás, la memoria que gasta la IA podría cortar la música
+    const t = S.tracks.get(id);
+    const before = t && await getLyricsRec(id);
+    // Si la petición es automática y mientras tanto ha aparecido en internet, no hace falta.
+    if (!t || (auto && !noLyrics(t) && t.lyAI !== 'old')) { AIQ.done++; continue; }
+    const blob = await audioOf(t).catch(() => null);
+    if (!blob) { AIQ.done++; toast(`No se puede leer «${t.title}»`); continue; }
+    if (audio.paused) stayAwake(true); // si no suena nada, al apagarse la pantalla se pararía
+    jobs.set(id, { kind: 'ai', phase: 'decode' });
+    emitLyrics(id);
+    if (AIQ.list.some((x) => x.id === P.cur)) emitLyrics(P.cur); // la que se mira está en la cola: ha avanzado un puesto
+    paintLyJob();
+    try {
+      const r = await hearSong(blob, tooLong(t), (p) => { jobs.set(id, { kind: 'ai', ...p }); emitLyrics(id); paintLyJob(); });
+      jobs.delete(id);
+      const ok = await keepAI(t, before, r);
+      last = ok[1];
+      if (ok[0]) AIQ.ok++;
+    } catch (e) {
+      jobs.delete(id);
+      emitLyrics(id);
+      if (e.cancelled) { AIQ.now = null; break; }
+      console.warn(e);
+      last = aiErrorText(e);
+      if (e.code === 'limit' && AIQ.list.length) { AIQ.list.unshift({ id, auto }); AIQ.now = null; waitLimit(e.after); break; }
+      if (['key', 'net', 'load'].includes(e.code)) AIQ.list.length = 0; // a las demás les pasaría lo mismo
+      if (auto && AIQ.total === 1) last = null;
+    }
+    AIQ.done++;
+    if (last && !AIQ.list.length) toast(AIQ.total === 1 || !AIQ.ok ? last : `${plural(AIQ.ok, 'letra generada', 'letras generadas')} con IA${AIQ.ok < AIQ.total ? `, de ${nf.format(AIQ.total)}` : ''}`, { ms: 4500 });
+  }
+  if (!importing) stayAwake(false);
+  if (!AIQ.wait) Object.assign(AIQ, { now: null, total: 0, done: 0, ok: 0 });
+  paintLyJob(true);
+}
+
+// Guarda lo que ha oído la IA. Devuelve si ha servido y lo que hay que decirle al usuario.
+async function keepAI(t, before, r) {
+  const { id } = t;
+  const now = await getLyricsRec(id);
+  if (S.tracks.get(id) !== t) return [false, '']; // se ha borrado mientras tanto
+  if (now && now.updatedAt !== before?.updatedAt) return [true, 'Ha aparecido la letra en internet: se queda esa']; // mejor que la de la IA
+  const text = before && !before.lrc && before.source !== 'ai' ? before.plain : '';
+  if (text) {
+    // La letra ya era buena pero sin tiempos: solo se le ponen.
+    const timed = timeLines(text, r.segments || r.lines.map((l) => ({ start: l.t, end: l.t + 3, text: l.text })), t.duration);
+    emitLyrics(id);
+    if (!timed) return [false, 'La IA no ha podido seguir esta letra. Se queda como estaba'];
+    await setLyricsRec(id, { ...before, lrc: toLRC(timed), timed: true, offset: 0 });
+    return [true, `La letra de «${t.title}» ya va con la música`];
+  }
+  if (!r.lines.length) {
+    t.lyMute = true;
+    if (t.lyAI === 'old') await dropLyrics(id); // lo que había tampoco servía
+    await DB.put('tracks', t);
+    emitLyrics(id);
+    return [false, 'La IA no distingue la voz en esta canción'];
+  }
+  await setLyricsRec(id, { lrc: toLRC(r.lines), plain: null, source: 'ai', model: r.model, lang: r.lang, weak: r.sure < -0.75, v: SEARCH_V, offset: 0 });
+  return [true, `Letra generada para «${t.title}»`];
+}
+
+let limitTimer = 0;
+function waitLimit(after = 60) {
+  const at = new Date(Date.now() + after * 1000);
+  AIQ.wait = `Límite gratuito de Groq. Sigue a las ${at.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}`;
+  clearTimeout(limitTimer);
+  limitTimer = setTimeout(() => { AIQ.wait = ''; pumpAI(); }, after * 1000 + 1500);
 }
 
 function cancelAI() {
-  aiQueue.length = 0;
+  clearTimeout(limitTimer);
+  Object.assign(AIQ, { list: [], total: 0, done: 0, ok: 0, wait: '' });
+  AIQ.stop?.abort();
   transcriber.cancel();
+  markAI('');
+  paintLyJob(true);
+}
+
+// Una sola vez, al llegar de la 2.2: se apunta qué letras hizo la IA de antes y se borra el modelo que usaba.
+async function lyricsUpgrade() {
+  if (S.settings.lyUp === SEARCH_V) return;
+  const changed = [];
+  for (let after = null, part; ; after = part[part.length - 1][0]) {
+    part = await DB.page('lyrics', after, 60);
+    for (const [id, rec] of part) {
+      const t = S.tracks.get(id);
+      if (!t || !rec) continue;
+      if (rec.source === 'ai' && !rec.v && !t.lyAI) { t.lyAI = 'old'; changed.push(t); } else if (rec.source === 'lrclib' && !t.real) { knowReal(t, rec); changed.push(t); }
+    }
+    if (part.length < 60) break;
+  }
+  if (changed.length) await DB.batch(['tracks'], (s) => changed.forEach((t) => s('tracks').put(t)));
+  if (self.caches && await caches.has('transformers-cache')) {
+    const cache = await caches.open('transformers-cache');
+    for (const r of await cache.keys()) if (/whisper-tiny|ort-wasm[^/]*asyncify/.test(r.url)) await cache.delete(r);
+  }
+  S.settings.lyUp = SEARCH_V;
+  saveSettings();
 }
 
 
@@ -2510,11 +2784,11 @@ const trackSearchText = (t) => searchText(t.id);
 
 function explore() {
   const genres = [...S.genres.values()].sort((a, b) => b.ids.length - a.ids.length).slice(0, 20);
-  const noLyrics = allTracks().filter((t) => t.lyrics !== 'found' && t.lyrics !== 'instrumental').length;
+  const without = allTracks().filter(noLyrics).length;
   const tiles = [
     '<button class="genre" style="--h:200" data-act="open-list" data-key="added">Añadido hace poco</button>',
     '<button class="genre" style="--h:20" data-act="open-list" data-key="top">Más escuchadas</button>',
-    `<button class="genre" style="--h:280" data-act="open-list" data-key="nolyrics">Sin letra<small>${plural(noLyrics, 'canción', 'canciones')}</small></button>`,
+    `<button class="genre" style="--h:280" data-act="open-list" data-key="nolyrics">Sin letra<small>${plural(without, 'canción', 'canciones')}</small></button>`,
     ...genres.map((g) => `<button class="genre" style="--h:${hue(g.name)}" data-act="open-genre" data-key="${esc(g.key)}">${esc(g.name)}<small>${plural(g.ids.length, 'canción', 'canciones')}</small></button>`),
   ];
   return `<div data-k="explore"><div class="section-head"><h2>Explorar</h2></div><div class="genres">${tiles.join('')}</div></div>`;
@@ -2736,17 +3010,15 @@ const SMART = {
   added: { title: 'Añadido hace poco', get: () => sortedSongs('added').slice(0, 100) },
   top: { title: 'Más escuchadas', get: () => allTracks().filter((t) => t.playCount > 0).sort((a, b) => b.playCount - a.playCount).slice(0, 100) },
   recent: { title: 'Escuchado hace poco', get: () => allTracks().filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 100) },
-  nolyrics: { title: 'Sin letra', get: () => allTracks().filter((t) => t.lyrics !== 'found' && t.lyrics !== 'instrumental').sort(byAdded) },
+  nolyrics: { title: 'Sin letra', get: () => allTracks().filter(noLyrics).sort(byAdded) },
 };
 
 VIEWS.list = (e) => {
   const def = SMART[e.key] || SMART.added;
   const tracks = def.get();
   let extra = '';
-  if (e.key === 'nolyrics' && tracks.some((t) => t.lyrics === 'none')) {
-    extra = `<div class="btn-row one"><button class="btn" data-act="fetch-missing">${icon('lyrics')}Buscar sus letras en LRCLIB</button></div>`;
-  }
-  const empty = tracks.length ? '' : '<p class="note">No hay canciones aquí todavía.</p>';
+  if (e.key === 'nolyrics' && tracks.length) extra = `<div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
+  const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : 'No hay canciones aquí todavía.'}</p>`;
   return {
     title: def.title,
     html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t) => ({ sub: e.key === 'top' ? `${t.artist || 'Artista desconocido'}, ${plural(t.playCount, 'vez', 'veces')}` : null }))}`,
@@ -2951,12 +3223,68 @@ VIEWS.bring = () => {
   return { title: 'Traer de Lark Player', html };
 };
 
+// ─── Títulos y artistas ───
+// Las canciones descargadas suelen llamarse como el vídeo y llevar de artista el nombre del canal.
+const nameMem = new WeakMap(); // canción → [de qué se sacó, propuesta]
+function betterOf(t) {
+  if (!t.real || t.edited || t.asIs) return null;
+  const from = [t.title, t.artist, ...t.real].join('|');
+  let m = nameMem.get(t);
+  if (!m || m[0] !== from) { m = [from, betterName(t, t.real)]; nameMem.set(t, m); }
+  return m[1];
+}
+const betterNames = () => allTracks().filter(betterOf).sort((a, b) => collator.compare(a.title, b.title));
+
+VIEWS.names = (e) => {
+  const list = betterNames();
+  const renamed = allTracks().filter((t) => t.was).length;
+  e.off ||= new Set(); // las que se han desmarcado
+  const n = list.filter((t) => !e.off.has(t.id)).length;
+  const row = (t) => {
+    const b = betterOf(t) || t;
+    return `<div class="row check${e.off.has(t.id) ? '' : ' on'}" data-act="name-toggle" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1"><span>${esc(b.title)}</span></div><div class="t2"><span>${esc(b.artist)}. Antes: ${esc(t.title)}</span></div></div><span class="tick">${icon('check')}</span></div>`;
+  };
+  const html = `<h1 class="large-title">Títulos y artistas</h1>
+    ${list.length ? `<p class="lead" style="margin-bottom:14px">Al encontrar las letras, Onda ha reconocido estas canciones. Desmarca las que quieras dejar como están. Los archivos no se tocan.</p>
+      <div class="btn-row one"><button class="btn primary" data-act="names-fix"${n ? '' : ' disabled'}>${n === 1 ? 'Arreglar 1 canción' : `Arreglar ${nf.format(n)} canciones`}</button></div>
+      ${list.length > 30 ? longList({ count: list.length, h: ROW, row: (i) => row(list[i]) }) : `<div class="list">${list.map(row).join('')}</div>`}`
+    : '<p class="lead">No hay nada que arreglar: los títulos y artistas que Onda ha reconocido ya están bien.</p>'}
+    ${renamed ? `<div class="group" style="margin-top:22px"><button class="cell action" data-act="names-undo"><span class="grow">Volver a los nombres de antes</span><span class="val">${nf.format(renamed)}</span></button></div>` : ''}`;
+  return { title: 'Títulos y artistas', html };
+};
+
+async function undoNames(list) {
+  const back = list.filter((t) => t.was && S.tracks.get(t.id) === t);
+  await renameTracks(back, (t) => {
+    [t.title, t.artist] = t.was;
+    delete t.was;
+    delete t.edited;
+  });
+  toast(`${plural(back.length, 'canción vuelve', 'canciones vuelven')} a llamarse como antes`);
+}
+
+async function renameTracks(list, how) {
+  const now = curTrack();
+  for (const t of list) how(t);
+  await DB.batch(['tracks'], (s) => list.forEach((t) => s('tracks').put(t)));
+  rebuild();
+  if (now && list.includes(now)) { updatePlayerUI(); updateMini(); setMediaSession(now); }
+  render();
+}
+
+const AI_NOTE = {
+  small: 'Se descarga una vez y después funciona sin conexión. Puede tardar tanto como dura la canción.',
+  base: 'Se descarga una vez y después funciona sin conexión. Se equivoca bastante más que la precisa.',
+  cloud: 'La canción se envía a Groq, que devuelve la letra en unos segundos. Es la que menos se equivoca y no gasta batería, pero la cuenta gratuita tiene un límite por hora y por día.',
+};
+
 VIEWS.settings = () => {
   const st = S.settings;
   const tracks = allTracks();
   const size = tracks.reduce((n, t) => n + (t.src === 'dir' ? 0 : t.size || 0), 0);
   const away = tracks.filter((t) => t.src === 'dir');
-  const missing = tracks.filter((t) => t.lyrics === 'none').length;
+  const names = betterNames().length;
+  const fixed = tracks.filter((t) => t.was).length;
   const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${(key === 'lite' ? isLite() : st[key]) ? ' checked' : ''}><span></span></span></label>`;
   const langs = [['auto', 'Detectar'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán']];
   const folderCell = !CAN_LINK_FOLDER ? '' : S.folder
@@ -2971,6 +3299,7 @@ VIEWS.settings = () => {
       ${CAN_BRING ? `<button class="cell action" data-act="bring">${icon('note')}<span class="grow">Traer tu música de Lark Player<small>${IS_IOS ? 'Toda de una vez y sin ordenador.' : 'Toda de una vez.'}</small></span>${icon('back', 'chev')}</button>` : ''}
       ${CAN_LINK_FOLDER ? '' : `<label class="cell"><span class="grow">Borrar los originales al importar<small>Con un atajo del iPhone. Solo se borran los archivos que ya están en Onda.</small></span><select data-setting="cleanup">${[['off', 'No'], ['ask', 'Preguntar'], ['auto', 'Siempre']].map(([k, l]) => `<option value="${k}"${st.cleanup === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
            <button class="cell action" data-act="cleanup-help"><span class="grow">Crear el atajo para borrar</span></button>`}
+      ${names || fixed ? `<button class="cell action" data-act="open-names">${icon('edit')}<span class="grow">${names ? 'Arreglar títulos y artistas<small>Los de los vídeos y canales, por los de verdad.</small>' : 'Títulos y artistas arreglados'}</span><span class="val">${nf.format(names || fixed)}</span>${icon('back', 'chev')}</button>` : ''}
     </div>
     <p class="note" style="margin:6px 32px 0">${IS_IOS ? 'En iPhone, las canciones y carpetas se eligen desde la app Archivos.' : IS_ANDROID ? 'Con la app instalada, también puedes compartir canciones con Onda desde otras apps. Android no deja vincular la carpeta Descargas entera: usa una subcarpeta o Música.' : CAN_LINK_FOLDER ? 'Puedes arrastrar a esta ventana archivos de audio, o una carpeta para vincularla.' : 'Puedes arrastrar a esta ventana archivos de audio o una carpeta entera.'}</p>
 
@@ -2987,13 +3316,16 @@ VIEWS.settings = () => {
 
     <div class="group-title">Letras</div>
     <div class="group">
-      ${sw('autoLyrics', 'Buscar letras automáticamente', 'En LRCLIB, al añadir canciones y al ponerlas.')}
-      ${sw('autoAI', 'Generar con IA si no aparecen', 'La IA escucha la canción en el propio móvil. Tarda un poco y gasta batería.')}
-      <label class="cell"><span class="grow">Modelo de IA</span><select data-setting="aiModel">${Object.entries(AI_MODELS).map(([k, m]) => `<option value="${k}"${st.aiModel === k ? ' selected' : ''}>${m.label} (${m.size})</option>`).join('')}</select></label>
-      <label class="cell"><span class="grow">Idioma de las canciones</span><select data-setting="aiLang">${langs.map(([k, l]) => `<option value="${k}"${st.aiLang === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      <button class="cell action" data-act="fetch-missing"${missing ? '' : ' disabled'}><span class="grow">Buscar las letras que faltan</span><span class="val">${nf.format(missing)}</span></button>
+      ${sw('autoLyrics', 'Buscar letras automáticamente', 'En internet y en segundo plano: las de las canciones nuevas y todas las que falten.')}
+      <div class="ly-job">${lyCells()}</div>
     </div>
-    <p class="note" style="margin:6px 32px 0">El modelo de IA se descarga una vez y después funciona sin conexión.</p>
+    <div class="group">
+      ${sw('autoAI', 'Generar con IA si no aparecen', 'Al poner una canción que no está en internet, la IA la escucha y escribe su letra.')}
+      <label class="cell"><span class="grow">Qué IA usar</span><select data-setting="aiModel">${Object.entries(AI_MODELS).map(([k, m]) => `<option value="${k}"${st.aiModel === k ? ' selected' : ''}>${m.label}${m.size ? ` (${m.size})` : ''}</option>`).join('')}</select></label>
+      ${st.aiModel === 'cloud' ? '<button class="cell action" data-act="groq-key"><span class="grow">Clave de Groq</span><span class="val">Guardada</span></button>' : ''}
+      <label class="cell"><span class="grow">Idioma de las canciones</span><select data-setting="aiLang">${langs.map(([k, l]) => `<option value="${k}"${st.aiLang === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    </div>
+    <p class="note" style="margin:6px 32px 0">${AI_NOTE[st.aiModel]}</p>
 
     <div class="group-title">Apariencia</div>
     <div class="group"><div class="cell"><div class="seg grow">
@@ -3006,9 +3338,9 @@ VIEWS.settings = () => {
     <div class="group">
       <div class="cell"><span class="grow">Canciones guardadas en Onda</span><span class="val">${nf.format(tracks.length - away.length)}, ${fmtBytes(size)}</span></div>
       ${away.length ? `<div class="cell"><span class="grow">Canciones que suenan desde la carpeta<small>No gastan espacio en Onda.</small></span><span class="val">${nf.format(away.length)}, ${fmtBytes(away.reduce((n, t) => n + (t.size || 0), 0))}</span></div>` : ''}
-      <div class="cell"><span class="grow">Espacio del dispositivo</span><span class="val" id="storage-est">${disk.used}</span></div>
-      ${navigator.storage?.persisted ? `<div class="cell" id="persist-cell"><span class="grow">Protección contra borrado</span><span class="val">${disk.safe}</span></div>` : ''}
-      <button class="cell action" id="ai-cell" data-act="ai-free"${disk.ai ? '' : ' hidden'}><span class="grow">Borrar el modelo de IA descargado<small>Si vuelves a generar una letra, se descargará otra vez.</small></span><span class="val">${disk.ai > 1 ? fmtBytes(disk.ai) : ''}</span></button>
+      <div class="cell"><span class="grow">Espacio que ocupa Onda</span><span class="val" id="storage-est">${disk.used}</span></div>
+      ${navigator.storage?.persisted ? `<div class="cell" id="persist-cell"><span class="grow">Protección contra borrado<small>${disk.safe === 'Activada' ? '' : disk.why}</small></span><span class="val">${disk.safe}</span></div>` : ''}
+      <button class="cell action" id="ai-cell" data-act="ai-free"${disk.ai ? '' : ' hidden'}><span class="grow">Borrar la IA descargada<small>Si vuelves a generar una letra, se descargará otra vez.</small></span><span class="val">${disk.ai > 1 ? fmtBytes(disk.ai) : ''}</span></button>
     </div>
 
     <div class="group-title">Copia de seguridad</div>
@@ -3021,7 +3353,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.2. Tus canciones se guardan solo en este dispositivo y no se suben a ningún sitio. Las letras vienen de LRCLIB (lrclib.net) o las genera la IA en el propio dispositivo.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.3. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -3040,7 +3372,11 @@ const MOUNT = {
   },
 };
 
-const disk = { used: '…', safe: '…', ai: 0 };
+const disk = {
+  used: '…', safe: '…', ai: 0,
+  // En el iPhone lo decide el sistema: el botón no siempre sirve, y no por eso se pierden las canciones.
+  why: IS_IOS && IS_STANDALONE ? 'La concede iOS. Sin ella, podría borrar canciones si el iPhone se queda sin espacio.' : 'Evita que el navegador borre tus canciones para ganar espacio.',
+};
 
 // Lo que ocupa la IA de las letras: el modelo y el motor que lo ejecuta se descargan la primera vez y se quedan guardados.
 async function aiFiles() {
@@ -3066,9 +3402,12 @@ const AFTER = {
       if (el && el.innerHTML !== html) el.innerHTML = html;
     };
     const [est, ok] = await Promise.all([navigator.storage?.estimate?.().catch(() => null), navigator.storage?.persisted?.().catch(() => false)]);
-    put('#storage-est', 'used', est ? `${fmtBytes(est.usage || 0)} usados de ${fmtBytes(est.quota || 0)}` : 'No disponible');
-    if (navigator.storage?.persisted) put('#persist-cell .val', 'safe', ok ? 'Activada' : '<button class="btn small" data-act="persist">Activar</button>');
     const ai = await aiFiles().catch(() => null);
+    // Safari no cuenta los archivos de audio en lo que dice que ocupa la app: como mínimo es lo que suman.
+    const songs = allTracks().reduce((n, t) => n + (t.src === 'dir' ? 0 : t.size || 0), 0);
+    const used = Math.max(est?.usage || 0, songs + (ai?.bytes || 0));
+    put('#storage-est', 'used', est ? `${fmtBytes(used)}${est.quota > used ? ` de ${fmtBytes(est.quota)}` : ''}` : fmtBytes(used));
+    if (navigator.storage?.persisted) put('#persist-cell .val', 'safe', ok ? 'Activada' : '<button class="btn small" data-act="persist">Activar</button>');
     disk.ai = ai?.keys.length ? ai.bytes || 1 : 0;
     const cell = $('#ai-cell', e.el);
     if (cell) { cell.hidden = !disk.ai; $('.val', cell).textContent = disk.ai > 1 ? fmtBytes(disk.ai) : ''; }
@@ -3465,6 +3804,13 @@ function playerNow() {
   return lerp(PM.run.from, PM.run.to, 1 - PM.run.x(t));
 }
 
+// Con el reproductor delante, lo de detrás no se dibuja: así no gasta.
+function setFull(on) {
+  if (document.body.classList.contains('player-full') === on) return;
+  document.body.classList.toggle('player-full', on);
+  renewMoving();
+}
+
 // Deja el reproductor quieto donde esté (para cogerlo con el dedo a mitad de una animación).
 function grabPlayer() {
   if (!PM.geo) PM.geo = measurePlayer();
@@ -3473,7 +3819,7 @@ function grabPlayer() {
   playerMoving = true;
   for (const [el] of playerParts()) stop(el);
   pl.classList.add('vis', 'moving');
-  document.body.classList.remove('player-full');
+  setFull(false);
   pShade.hidden = false;
   paintPlayer(p);
   return p;
@@ -3508,7 +3854,7 @@ function playerRest(to) {
   pl.classList.remove('moving');
   pl.classList.toggle('vis', to === 1);
   pShade.hidden = true;
-  document.body.classList.toggle('player-full', to === 1); // lo de detrás no se ve: que no gaste
+  setFull(to === 1);
   if (to === 1) marquee();
   else if (viewDirty) whenFree(render);
 }
@@ -3544,7 +3890,7 @@ function dismissPlayer({ velocity = 0, native = false } = {}) {
     PM.run = null;
     playerRest(0);
   } else if (calm()) {
-    document.body.classList.remove('player-full');
+    setFull(false);
     pl.style.opacity = 0;
     fade(pl, 1, 0, 140).then(() => { if (!playerOpen) playerRest(0); pl.style.opacity = ''; });
   } else movePlayer(0, velocity);
@@ -3737,7 +4083,8 @@ function setLyricsMode(on, animate = false) {
 }
 
 function jobHTML(job) {
-  if (job.kind === 'lrclib') return '<div class="ly-empty"><div class="progress-ring"></div><p>Buscando la letra en LRCLIB…</p></div>';
+  if (job.kind === 'search') return '<div class="ly-empty"><div class="progress-ring"></div><p>Buscando la letra…</p></div>';
+  if (job.phase === 'queue') return `<div class="ly-empty"><div class="progress-ring"></div><p>${job.n ? `En cola: la IA tiene antes ${plural(job.n, 'canción', 'canciones')}` : 'Es la siguiente en la cola de la IA'}</p></div>`;
   let text = 'Preparando…';
   let pct = null;
   if (job.phase === 'decode') text = 'Preparando el audio…';
@@ -3745,32 +4092,54 @@ function jobHTML(job) {
   else if (job.phase === 'download') {
     pct = job.progress || 0;
     text = `Descargando la IA (solo la primera vez)${job.total ? `: ${fmtBytes(job.loaded || 0)} de ${fmtBytes(job.total)}` : '…'}`;
-  } else if (job.phase === 'transcribe') {
+  } else if (job.phase === 'upload') {
+    pct = job.progress || 0;
+    text = 'Enviando la canción a Groq…';
+  } else if (job.phase === 'cloud') text = 'Groq está escuchando la canción…';
+  else if (job.phase === 'transcribe') {
     pct = job.progress || 0;
     text = `Escuchando la canción: ${Math.round(pct)} %`;
   }
+  const heard = job.segments?.length ? job.segments[job.segments.length - 1].text : '';
   return `<div class="ly-empty">${pct == null ? '<div class="progress-ring"></div>' : `<div class="bar"><span style="transform:scaleX(${(pct / 100).toFixed(3)})"></span></div>`}
-    <p>${esc(text)}</p><button class="btn small" data-act="ly-cancel">Cancelar</button></div>`;
+    <p>${esc(text)}</p>${heard ? `<p class="ly-heard">${esc(heard)}</p>` : ''}<button class="btn small" data-act="ly-cancel">Cancelar</button></div>`;
 }
 
 function noLyricsHTML(t) {
-  const notFound = t.lyrics === 'notfound';
-  const model = AI_MODELS[S.settings.aiModel] || AI_MODELS.tiny;
+  const looked = !lyDue(t); // ya se ha buscado con el buscador de ahora
   return `<div class="ly-empty">
     <h3>Sin letra</h3>
-    <p>${notFound ? 'No está en LRCLIB. Puedes generarla con la IA del móvil o escribirla tú.' : 'Búscala en LRCLIB o genérala con la IA del móvil.'}</p>
-    <button class="btn${notFound ? '' : ' primary'}" data-act="ly-fetch">${icon('search')}Buscar la letra</button>
-    <button class="btn${notFound ? ' primary' : ''}" data-act="ly-ai">${icon('sparkle')}Generar con IA</button>
+    <p>${t.lyMute ? 'La IA no distingue la voz en esta canción.' : looked ? 'No aparece en internet. Puedes buscarla con otro nombre o generarla con IA.' : 'Búscala en internet o genérala con IA.'}</p>
+    <button class="btn${looked ? '' : ' primary'}" data-act="${looked ? 'ly-search' : 'ly-fetch'}">${icon('search')}${looked ? 'Buscar con otro nombre' : 'Buscar la letra'}</button>
+    <button class="btn${looked ? ' primary' : ''}" data-act="ly-ai">${icon('sparkle')}Generar con IA</button>
     <button class="btn" data-act="ly-edit">${icon('edit')}Escribir la letra</button>
-    <p style="font-size:13px;margin-top:6px">La primera vez se descarga el modelo de IA (${model.size}).</p>
   </div>`;
 }
 
 function sourceText(rec) {
-  if (rec.source === 'lrclib') return 'Letra de LRCLIB';
+  const name = rec.ref?.trackName ? `: «${rec.ref.trackName}»${rec.ref.artistName ? `, de ${rec.ref.artistName}` : ''}` : '';
+  if (rec.source === 'lrclib') return `Letra de LRCLIB${name}`;
+  if (rec.source === 'ovh') return `Letra de lyrics.ovh${name}`;
   if (rec.source === 'embedded') return 'Letra incluida en el archivo';
   if (rec.source === 'manual') return 'Letra añadida por ti';
-  if (rec.source === 'ai') return `Transcrita con Whisper (${(AI_MODELS[rec.model] || AI_MODELS.tiny).label.toLowerCase()})`;
+  if (rec.source === 'ai') return rec.model === 'cloud' ? 'Transcrita por Groq con Whisper' : `Transcrita con Whisper en este dispositivo${rec.v ? '' : ' (IA antigua)'}`;
+  return '';
+}
+
+// Segundos de más o de menos que dura la versión de la que es la letra.
+const gapOf = (rec, t) => rec.loose ?? (rec.source === 'lrclib' && rec.ref?.duration && t?.duration ? Math.round(rec.ref.duration - t.duration) : 0);
+
+// Aviso de encima de la letra: qué puede fallar y cómo arreglarlo con un toque.
+function lyricNote(rec, t) {
+  const note = (ic, text, act, label) => `<div class="ly-tag">${icon(ic)}<span>${text}</span>${act ? `<button data-act="${act}">${label}</button>` : ''}</div>`;
+  if (rec.source === 'ai') {
+    if (!rec.v) return note('sparkle', 'Hecha con la IA antigua, que fallaba mucho', 'ly-ai', 'Rehacer');
+    return note('sparkle', rec.weak ? 'La IA no la ha oído bien: puede fallar bastante' : 'Generada con IA, puede tener errores');
+  }
+  if (rec.guess) return note('search', 'Puede no ser la de esta canción', 'ly-search', 'Buscar otra');
+  const gap = rec.lrc && !rec.tuned && !rec.offset ? gapOf(rec, t) : 0;
+  if (Math.abs(gap) > 3) return note('clock', `Es de una versión ${Math.abs(gap)} s más ${gap > 0 ? 'larga' : 'corta'}. ¿No va a la vez?`, 'ly-sync', 'Cuadrar');
+  if (rec.plain && !rec.lrc) return note('text', 'Sin sincronizar', 'ly-ai', 'Sincronizar con IA');
   return '';
 }
 
@@ -3779,10 +4148,12 @@ async function renderLyrics() {
   if (!id || !lyricsMode) return;
   const token = ++lyRenderToken;
   const t = S.tracks.get(id);
-  const job = jobs.get(id);
+  const queued = AIQ.list.findIndex((x) => x.id === id);
+  const job = jobs.get(id) || (queued >= 0 && noLyrics(t) ? { kind: 'ai', phase: 'queue', n: queued } : null);
   const rec = job ? null : await getLyricsRec(id);
   if (token !== lyRenderToken || P.cur !== id) return;
   stopLyrics();
+  endSync();
   lyLines = null;
   lyEls = [];
   lyActive = -1;
@@ -3796,7 +4167,7 @@ async function renderLyrics() {
   if (job) { put(jobHTML(job)); return; }
   if (rec && rec.instrumental) { put('<div class="ly-empty"><h3>Instrumental</h3><p>Esta canción no tiene letra.</p></div>'); return; }
   if (!parsed) { put(noLyricsHTML(t)); return; }
-  const tag = rec.source === 'ai' ? `<div class="ly-tag">${icon('sparkle')}Generada con IA, puede tener errores</div>` : '';
+  const tag = lyricNote(rec, t);
   const foot = `<div class="ly-source">${esc(sourceText(rec))}${rec.offset ? `. Ajuste: ${rec.offset > 0 ? '+' : ''}${nf1.format(rec.offset)} s` : ''}</div>`;
   if (parsed.synced) {
     lyLines = parsed.synced;
@@ -3812,6 +4183,25 @@ async function renderLyrics() {
     lyBox.innerHTML = `${tag}<p class="ly-plain">${esc(parsed.plain)}</p>${foot}`;
     lyBox.scrollTop = 0;
   }
+}
+
+// Cuadrar la letra: se toca la línea que está sonando y todas las demás se mueven con ella.
+let lySync = 0;
+function endSync() {
+  if (!lySync) return;
+  clearTimeout(lySync);
+  lySync = 0;
+  lyBox.classList.remove('syncing');
+  toastEl.classList.remove('show');
+}
+async function syncTo(t) {
+  const id = P.cur;
+  const rec = await getLyricsRec(id);
+  if (!rec) return;
+  const REACT = 0.25; // lo que se tarda en tocar la pantalla después de oírla
+  endSync();
+  await setLyricsRec(id, { ...rec, tuned: true, offset: Math.round((t - (curTime() - REACT)) * 10) / 10 });
+  toast('Letra cuadrada');
 }
 
 function measureLyrics() {
@@ -3839,7 +4229,7 @@ function syncLyrics(force = false) {
     const len = clamp(((lyLines[i + 1]?.t ?? lyLines[i].t + 4) - lyLines[i].t), 1, 40);
     lyEls[i].style.setProperty('--len', `${len.toFixed(1)}s`);
   }
-  if (Date.now() - lyUser > 3400) followLine(force);
+  if (Date.now() - lyUser > 3400 && !lySync) followLine(force);
 }
 
 // Lleva la línea activa a su sitio. Las líneas suben una detrás de otra, como una ola.
@@ -3883,7 +4273,7 @@ function lyricsTouched() {
   lyUser = Date.now();
   lyBox.classList.add('free');
   clearTimeout(lyBack);
-  lyBack = setTimeout(() => { lyBox.classList.remove('free'); if (lyLines && playerOpen && lyricsMode) followLine(); }, 3500);
+  lyBack = setTimeout(() => { if (lySync) return; lyBox.classList.remove('free'); if (lyLines && playerOpen && lyricsMode) followLine(); }, 3500);
 }
 lyBox.addEventListener('touchmove', lyricsTouched, { passive: true });
 lyBox.addEventListener('wheel', lyricsTouched, { passive: true });
@@ -4200,13 +4590,30 @@ async function editLyricsSheet(id) {
   </form></div>`);
 }
 
+function groqSheet() {
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>IA por internet</h3><p>Groq, con el modelo grande de Whisper</p></div></div><div class="sheet-body">
+    <p class="pad" style="margin:0 0 12px;line-height:1.45">Es la que menos se equivoca y tarda unos segundos. La canción se envía a Groq para escucharla. La cuenta es gratuita, con un límite por hora y por día.</p>
+    <ol class="steps" style="margin:0 16px 14px">
+      <li>Entra en <b>console.groq.com</b> y crea una cuenta.</li>
+      <li>En <b>API Keys</b>, toca <b>Create API Key</b> y copia la clave.</li>
+      <li>Pégala aquí.</li>
+    </ol>
+    <form data-form="groq-key" class="pad">
+      <a class="btn" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="width:100%;margin-bottom:12px">Abrir Groq</a>
+      <label class="field"><span>Clave</span><input name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gsk_…"></label>
+      <p class="note" style="margin:0 4px 12px">Se guarda solo en este dispositivo y no sale en la copia de seguridad.</p>
+      <div class="actions" style="padding:0"><button type="button" class="btn" data-act="${groqKey ? 'groq-forget' : 'sheet-cancel'}">${groqKey ? 'Borrar la clave' : 'Cancelar'}</button><button class="btn primary">Guardar</button></div>
+    </form></div>`);
+}
+
 let lyricResults = [];
 function lyricSearchSheet(id, q) {
   const t = S.tracks.get(id);
   if (!t) return;
-  const query = q ?? [t.artist, t.title].filter(Boolean).join(' ');
+  const n = readName(t);
+  const query = q ?? [n.pairs[0]?.title || t.title, n.pairs[0]?.artist || ''].filter(Boolean).join(' '); // sin «(Official Video)» ni el nombre del canal
   openSheet(`${sheetHead(t)}<div class="sheet-body"><form data-form="ly-search" data-id="${esc(id)}" class="pad">
-      <label class="field"><span>Buscar en LRCLIB</span><input name="q" type="search" value="${esc(query)}" autocomplete="off" enterkeyhint="search"></label>
+      <label class="field"><span>Título y artista</span><input name="q" type="search" value="${esc(query)}" autocomplete="off" enterkeyhint="search"></label>
       <button class="btn primary" style="width:100%">${icon('search')}Buscar</button>
     </form><div id="ly-results"></div></div>`);
   if (query) runLyricSearch(id, query);
@@ -4223,9 +4630,13 @@ async function runLyricSearch(id, q) {
       <div class="meta"><div class="t1"><span>${esc(r.trackName || r.name)}</span></div>
       <div class="t2"><span>${esc(r.artistName || '')}${r.albumName ? `, ${esc(r.albumName)}` : ''}${r.duration ? `, ${fmtTime(r.duration)}` : ''}${r.syncedLyrics ? ', sincronizada' : r.instrumental ? ', instrumental' : ''}</span></div></div></div>`).join('')}</div>`;
   } catch {
-    box.innerHTML = '<p class="note">No se ha podido conectar con LRCLIB.</p>';
+    box.innerHTML = '<p class="note">No se ha podido buscar. Revisa la conexión e inténtalo otra vez.</p>';
   }
 }
+
+const aiItem = (id, rec) => (rec?.plain && !rec.lrc && rec.source !== 'ai'
+  ? sheetItem('sparkle', 'Sincronizar con IA', 'ly-ai', { id }, '', 'El texto no cambia: solo le pone los tiempos')
+  : sheetItem('sparkle', rec?.source === 'ai' ? 'Volver a generar con IA' : 'Generar con IA', 'ly-ai', { id }));
 
 let lyricSheetToken = 0;
 async function openLyricsSheet(id) {
@@ -4236,13 +4647,13 @@ async function openLyricsSheet(id) {
   const rec = await getLyricsRec(id);
   const parsed = rec ? parseLRC(rec.lrc || rec.plain) : null;
   let body;
-  if (job) body = `<p class="note">${job.kind === 'lrclib' ? 'Buscando la letra…' : 'Generando la letra con IA…'}</p>`;
+  if (job) body = `<p class="note">${job.kind === 'search' ? 'Buscando la letra…' : 'Generando la letra con IA…'}</p>`;
   else if (rec?.instrumental) body = '<p class="note">Instrumental: esta canción no tiene letra.</p>';
   else if (parsed) body = `<p class="pad" style="white-space:pre-wrap;line-height:1.5;margin:0">${esc(parsed.plain)}</p><p class="note" style="margin-bottom:8px">${esc(sourceText(rec))}</p>`;
   else body = '<p class="note">Esta canción aún no tiene letra.</p>';
   const html = `${sheetHead(t)}<div class="sheet-body">${body}<div class="sheet-sep"></div>
     ${sheetItem('search', parsed ? 'Buscar otra letra' : 'Buscar la letra', 'ly-search', { id })}
-    ${sheetItem('sparkle', 'Generar con IA', 'ly-ai', { id })}
+    ${aiItem(id, rec)}
     ${sheetItem('edit', parsed ? 'Editar la letra' : 'Escribir la letra', 'ly-edit', { id })}
     ${rec ? sheetItem('trash', 'Borrar la letra', 'ly-delete', { id }, 'danger') : ''}
   </div>`;
@@ -4258,8 +4669,9 @@ async function lyricsOptions() {
   const synced = rec && rec.lrc;
   const off = rec?.offset || 0;
   openSheet(`${sheetHead(S.tracks.get(id))}<div class="sheet-body">
+    ${synced ? sheetItem('clock', 'Cuadrar con la música', 'ly-sync', {}, '', 'Toca la línea que esté sonando y se ajusta toda la letra') : ''}
     ${sheetItem('search', rec ? 'Buscar otra letra' : 'Buscar la letra', 'ly-search', { id })}
-    ${sheetItem('sparkle', 'Generar con IA', 'ly-ai', { id })}
+    ${aiItem(id, rec)}
     ${sheetItem('edit', rec ? 'Editar la letra' : 'Escribir la letra', 'ly-edit', { id })}
     ${synced ? sheetItem('clock', `Adelantar la letra 0,5 s${off ? ` (ahora ${off > 0 ? '+' : ''}${nf1.format(off)} s)` : ''}`, 'ly-offset', { d: 0.5 }) : ''}
     ${synced ? sheetItem('clock', 'Retrasar la letra 0,5 s', 'ly-offset', { d: -0.5 }) : ''}
@@ -4461,14 +4873,16 @@ async function saveInfo(id, data) {
   t.year = parseInt(data.year, 10) || null;
   t.trackNo = parseInt(data.trackNo, 10) || null;
   t.edited = true; // lo que escribes aquí manda sobre las etiquetas del archivo
+  delete t.was;
   await DB.put('tracks', t);
   rebuild();
   toast('Información guardada');
   if (P.cur === id) { updatePlayerUI(); updateMini(); setMediaSession(t); }
-  if (before !== `${t.title}|${t.artist}` && t.lyrics === 'notfound') {
-    t.lyrics = 'none';
+  if (before !== `${t.title}|${t.artist}` && (noLyrics(t) || t.lyAI)) {
+    t.lyV = 0; // con el nombre corregido puede que ahora sí aparezca
+    if (t.lyrics === 'notfound') t.lyrics = 'none';
     await DB.put('tracks', t);
-    if (S.settings.autoLyrics) queueLyrics([id], true);
+    if (S.settings.autoLyrics) findFor(t, 1).catch(() => {});
   }
 }
 
@@ -4550,6 +4964,7 @@ async function importBackup(file) {
 async function wipeAll() {
   stopPlayer();
   cancelAI();
+  stopLySearch();
   for (const s of ['tracks', 'files', 'art', 'lyrics', 'playlists']) await DB.clear(s);
   for (const k of ['queue', 'pos', 'recent', 'artColors']) await DB.del('kv', k).catch(() => {});
   S.tracks.clear(); S.keys.clear(); S.playlists.clear(); S.recent = [];
@@ -4787,20 +5202,80 @@ const ACTIONS = {
   },
   'fav-current'() { if (P.cur) toggleFavorite(P.cur); },
   // Letras
-  'ly-seek'(el) { seekTo(Math.max(0, Number(el.dataset.t) - lyOffset)); lyUser = 0; lyBox.classList.remove('free'); syncLyrics(); followLine(); lyricsTick(); if (audio.paused) togglePlay(); },
+  'ly-seek'(el) { if (lySync) { syncTo(Number(el.dataset.t)); return; } seekTo(Math.max(0, Number(el.dataset.t) - lyOffset)); lyUser = 0; lyBox.classList.remove('free'); syncLyrics(); followLine(); lyricsTick(); if (audio.paused) togglePlay(); },
   'ly-fetch'() { if (P.cur) fetchLyricsNow(P.cur); },
   async 'ly-ai'(el) {
     const id = el.dataset.id || P.cur;
     if (sheet) await closeSheet();
-    if (!id) return;
-    if (navigator.onLine === false) toast('Si es la primera vez, la IA necesita conexión para descargarse');
-    queueAI(id);
+    if (!id || !(await aiAllowed())) return;
+    queueAI([id]);
     if (!(playerOpen && lyricsMode && P.cur === id)) toast('Generando la letra con IA. Te aviso al terminar', { ms: 3000 });
+  },
+  async 'ly-sync'() {
+    if (sheet) await closeSheet();
+    if (!lyLines || !P.cur) return;
+    if (audio.paused) togglePlay();
+    clearTimeout(lySync);
+    lySync = setTimeout(endSync, 25000);
+    lyBox.classList.add('free', 'syncing');
+    toast('Toca la línea que está sonando ahora', { ms: 25000, action: { label: 'Cancelar', fn: endSync } });
+  },
+  'ly-stop'() { stopLySearch(); toast(S.settings.autoLyrics ? 'Búsqueda parada. Seguirá la próxima vez que abras Onda' : 'Búsqueda parada', { ms: 3500 }); },
+  async 'ai-missing'() {
+    const ids = aiTodo().sort((x, y) => (y.lastPlayedAt || 0) - (x.lastPlayedAt || 0)).map((t) => t.id);
+    if (!ids.length) return;
+    if (ids.length > 3) {
+      const m = AI_MODELS[S.settings.aiModel];
+      const ready = await aiReady();
+      if (!ready && navigator.onLine === false) { toast('La primera vez la IA necesita internet para descargarse', { ms: 3500 }); return; }
+      const ok = await confirmSheet({
+        title: `¿Generar ${nf.format(ids.length)} letras con IA?`,
+        text: S.settings.aiModel === 'cloud' ? 'Las canciones se envían a Groq. Si se llega al límite gratuito, espera y sigue sola mientras Onda esté abierta.'
+          : `${ready ? '' : `Primero se descarga la IA (${m.size.replace('≈ ', 'unos ')}, mejor con wifi). `}Cada canción puede tardar unos minutos y gasta batería: deja Onda abierta y el móvil cargando. Puedes parar cuando quieras.`,
+        yes: 'Generar',
+        danger: false,
+      });
+      if (!ok) return;
+    } else if (!(await aiAllowed())) return;
+    queueAI(ids);
+  },
+  // Títulos y artistas
+  'open-names'() { go({ v: 'names' }); },
+  'name-toggle'(el) {
+    const e = topEntry();
+    if (!e.off.delete(el.dataset.id)) e.off.add(el.dataset.id);
+    refresh();
+  },
+  async 'names-fix'() {
+    const { off } = topEntry();
+    const list = betterNames().filter((t) => !off.has(t.id));
+    if (!list.length) return;
+    await renameTracks(list, (t) => {
+      const b = betterOf(t);
+      t.was ||= [t.title, t.artist];
+      Object.assign(t, b, { edited: true }); // así no vuelve el nombre del archivo
+    });
+    toast(`${plural(list.length, 'canción arreglada', 'canciones arregladas')}`, { ms: 6000, action: { label: 'Deshacer', fn: () => undoNames(list) } });
+  },
+  'names-undo'() { undoNames(allTracks().filter((t) => t.was)); },
+  'groq-key'() { groqSheet(); },
+  async 'groq-forget'() {
+    groqKey = '';
+    await DB.del('kv', 'groq').catch(() => {});
+    S.settings.aiModel = 'small';
+    saveSettings();
+    await closeSheet();
+    toast('Clave borrada. Se usa la IA del dispositivo');
+    render();
   },
   async 'ly-edit'(el) { const id = el.dataset.id || P.cur; if (id) editLyricsSheet(id); },
   'ly-search'(el) { const id = el.dataset.id || P.cur; if (id) lyricSearchSheet(id); },
   'ly-options'() { lyricsOptions(); },
-  'ly-cancel'() { cancelAI(); },
+  'ly-cancel'() {
+    const many = AIQ.total > 1;
+    cancelAI();
+    if (many) toast('IA parada. Las letras ya generadas se quedan');
+  },
   async 'ly-offset'(el) {
     const id = P.cur;
     const rec = id && await getLyricsRec(id);
@@ -4815,7 +5290,7 @@ const ACTIONS = {
     const id = el.dataset.id || P.cur;
     const ok = await confirmSheet({ title: '¿Borrar la letra de esta canción?', yes: 'Borrar la letra' });
     if (!ok) return;
-    await setLyricsRec(id, null);
+    await dropLyrics(id);
     toast('Letra borrada');
   },
   async 'ly-pick'(el) {
@@ -4823,7 +5298,11 @@ const ACTIONS = {
     const id = el.dataset.id;
     if (!r || !id) return;
     await closeSheet();
-    await setLyricsRec(id, packResult(r));
+    const rec = packResult(r);
+    const gap = Math.round((r.duration || 0) - (S.tracks.get(id)?.duration || 0));
+    if (rec.lrc && r.duration && Math.abs(gap) > 3) rec.loose = gap;
+    if (S.tracks.has(id)) knowReal(S.tracks.get(id), rec);
+    await setLyricsRec(id, rec);
     toast('Letra guardada');
   },
   // Menú de canción
@@ -4889,16 +5368,18 @@ const ACTIONS = {
   'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); render(); },
   async 'persist'() {
     const ok = await navigator.storage.persist().catch(() => false);
-    toast(ok ? 'Protección activada' : (IS_IOS ? 'Añade Onda a la pantalla de inicio para protegerla' : 'El navegador no lo ha permitido todavía. Instala la app y vuelve a intentarlo'), { ms: 4000 });
+    toast(ok ? 'Protección activada'
+      : IS_IOS && IS_STANDALONE ? 'iOS no la ha concedido esta vez. Tus canciones siguen guardadas'
+        : IS_IOS ? 'Añade Onda a la pantalla de inicio para protegerla' : 'El navegador no lo ha permitido todavía. Instala la app y vuelve a intentarlo', { ms: 4000 });
     render();
   },
   async 'ai-free'() {
-    if (aiBusy) { toast('La IA está trabajando. Espera a que acabe'); return; }
+    if (aiBusy()) { toast('La IA está trabajando. Espera a que acabe'); return; }
     transcriber.free();
     const { cache, keys, bytes } = await aiFiles();
     await Promise.all(keys.map((r) => cache.delete(r)));
     disk.ai = 0;
-    toast(bytes ? `Modelo de IA borrado: ${fmtBytes(bytes)} libres` : 'Modelo de IA borrado');
+    toast(bytes ? `IA borrada: ${fmtBytes(bytes)} libres` : 'IA borrada');
     render();
   },
   'export'() { exportBackup().catch(() => toast('No se ha podido exportar')); },
@@ -4908,10 +5389,11 @@ const ACTIONS = {
     if (ok) wipeAll();
   },
   'fetch-missing'() {
-    const ids = allTracks().filter((t) => t.lyrics === 'none').map((t) => t.id);
+    const ids = dueIds();
     if (!ids.length) return;
-    queueLyrics(ids);
-    toast(`Buscando ${plural(ids.length, 'letra', 'letras')} en segundo plano`);
+    if (navigator.onLine === false) toast('Sin conexión: se buscarán en cuanto vuelva', { ms: 3500 });
+    if (!S.settings.autoLyrics) { S.settings.lyJob = true; saveSettings(); } // para seguir la próxima vez si se corta
+    queueLyrics(ids, { asked: true });
   },
   'dismiss-ios-tip'() { S.settings.iosTipDismissed = true; saveSettings(); render(); },
   'clear-search'() { const i = $('#q'); i.value = ''; i.dispatchEvent(new Event('input')); i.focus(); },
@@ -4978,10 +5460,31 @@ const FORMS = {
     const id = form.dataset.id;
     const text = form.elements.text.value.trim();
     await closeSheet();
-    if (!text) { await setLyricsRec(id, null); toast('Letra borrada'); return; }
+    if (!text) { await dropLyrics(id); toast('Letra borrada'); return; }
     const parsed = parseLRC(text);
-    await setLyricsRec(id, { lrc: parsed && parsed.synced ? text : null, plain: parsed && parsed.synced ? null : text, source: 'manual', offset: 0 });
+    const old = await getLyricsRec(id);
+    const offset = (parsed?.synced && old?.lrc && old.offset) || 0; // al corregir una palabra no se pierde el ajuste
+    await setLyricsRec(id, { lrc: parsed && parsed.synced ? text : null, plain: parsed && parsed.synced ? null : text, source: 'manual', offset });
     toast('Letra guardada');
+  },
+  async 'groq-key'(form) {
+    const key = form.elements.key.value.trim();
+    if (!key) { toast('Pega la clave que te ha dado Groq'); return; }
+    const btn = form.querySelector('button.primary');
+    btn.disabled = true;
+    try {
+      const { checkKey } = await import('./cloud.js');
+      if (!(await checkKey(key))) { toast('Groq no reconoce esa clave. Cópiala otra vez entera', { ms: 4500 }); return; }
+      groqKey = key;
+      await DB.put('kv', key, 'groq');
+      S.settings.aiModel = 'cloud';
+      saveSettings();
+      await closeSheet();
+      toast('Listo: las letras se generan con Groq');
+      render();
+    } catch {
+      toast('No se ha podido conectar con Groq. Revisa la conexión', { ms: 4500 });
+    } finally { btn.disabled = false; }
   },
   'ly-search'(form) {
     const q = form.elements.q.value.trim();
@@ -5165,13 +5668,15 @@ function wireEvents() {
     if (!input) return;
     const key = input.dataset.setting;
     const prev = S.settings[key];
+    if (key === 'aiModel' && input.value === 'cloud' && !groqKey) { input.value = prev; groqSheet(); return; } // se activa al guardar la clave
     S.settings[key] = input.type === 'checkbox' ? input.checked : input.value;
     saveSettings();
+    if (key === 'aiModel') { aiAsked = false; render(); }
     if (key === 'folderAuto' && input.checked) checkFolder();
     if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); }
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
-    if (key === 'autoLyrics' && input.checked) ACTIONS['fetch-missing']();
-    if (key === 'autoAI' && input.checked) toast('Se generará la letra al poner una canción que no esté en LRCLIB', { ms: 3500 });
+    if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
+    if (key === 'autoAI' && input.checked && curTrack()) maybeAutoAI(curTrack());
   });
   $('#back').addEventListener('click', () => popView());
   $('#file-input').addEventListener('change', async (ev) => {
@@ -5238,13 +5743,16 @@ function wireEvents() {
 
   document.addEventListener('visibilitychange', () => {
     clearTimeout(trimTimer);
+    if (aiMark) markAI(document.hidden ? `${aiMark}|` : aiMark);
     if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); reloadIfNew(); trimTimer = setTimeout(trimMemory, 4000); return; }
     if (wakeWanted) stayAwake(true);
+    LY.wake?.();
+    pumpLyrics();
     updateProgress();
     if (lyricsMode && playerOpen) { syncLyrics(true); lyricsTick(); }
     autoImport();
   });
-  window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); });
+  window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); markAI(''); });
   darkMQ.addEventListener?.('change', () => applyColors(currentColor));
   let resizeTimer = 0;
   let width = window.innerWidth;
@@ -5321,11 +5829,14 @@ function joinTwice(queue, pos) {
 
 // Lo mínimo para enseñar la primera pantalla: ni carátulas ni letras.
 async function loadAll() {
-  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
+  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox, groq] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
     const kv = s('kv');
-    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox'].map((k) => kv.get(k))];
+    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq'].map((k) => kv.get(k))];
   });
   if (settings) Object.assign(S.settings, settings);
+  groqKey = groq || '';
+  S.settings.aiModel = aiModel(S.settings.aiModel);
+  if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small';
   if (S.settings.folderCleanup) { if (!settings.folderMode) S.settings.folderMode = 'move'; delete S.settings.folderCleanup; } // hasta la 2.0 era un interruptor
   for (const t of tracks) {
     S.tracks.set(t.id, t);
@@ -5360,7 +5871,7 @@ async function readColors() {
 const opened = Date.now();
 let newVersion = false;
 function reloadIfNew() {
-  if (!newVersion || importing || dropboxBusy || F.run || !audio.paused) return;
+  if (!newVersion || importing || dropboxBusy || F.run || aiBusy() || !audio.paused) return;
   newVersion = false;
   location.reload();
 }
@@ -5414,10 +5925,13 @@ async function init() {
   if (S.tracks.size && navigator.storage?.persisted) {
     navigator.storage.persisted().then((p) => p || navigator.storage.persist()).catch(() => {});
   }
-  if (S.settings.autoLyrics) {
-    const pending = allTracks().filter((t) => t.lyrics === 'none').map((t) => t.id);
-    if (pending.length) setTimeout(() => queueLyrics(pending), 4000);
-  }
+  checkAICrash();
+  // Las letras que faltan se buscan solas en cuanto la app está en calma. Sigue por donde iba la última vez.
+  setTimeout(() => whenIdle(async () => {
+    await lyricsUpgrade().catch((e) => console.warn(e));
+    const ids = S.settings.autoLyrics || S.settings.lyJob ? dueIds() : [];
+    if (ids.length) queueLyrics(ids); else paintLyJob(true);
+  }), 3500);
   // Con la app en reposo se deja preparado lo que se suele abrir después.
   setTimeout(() => whenIdle(async () => {
     sortedSongs();

@@ -383,6 +383,10 @@ body.paused .eq i { animation-play-state: paused; }
   min-height: 48px; padding: 10px 16px; text-align: left; font-size: 16px;
 }
 .cell + .cell::before { content: ''; position: absolute; top: 0; left: 16px; right: 0; height: 0.5px; background: var(--sep); }
+.cell + .ly-job > .cell:first-child::before { content: ''; position: absolute; top: 0; left: 16px; right: 0; height: 0.5px; background: var(--sep); }
+.ly-job:empty { display: none; }
+.meter { display: block; height: 4px; margin: 8px 0 3px; border-radius: 2px; background: var(--fill-2); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 2px; background: var(--accent); transform-origin: 0 50%; transition: transform 0.4s; }
 .cell .grow { flex: 1; min-width: 0; }
 .cell .val { color: var(--text-2); font-size: 15px; text-align: right; }
 .cell.action { color: var(--accent-ink); }
@@ -564,7 +568,10 @@ body.player-full #app, body.player-full #mini, body.player-full #tabs { visibili
   color: rgba(255, 255, 255, 0.72); background: rgba(255, 255, 255, 0.12);
   padding: 6px 10px; border-radius: 14px; margin-bottom: 22px;
 }
-.ly-tag svg { width: 14px; height: 14px; }
+.ly-tag svg { flex: none; width: 14px; height: 14px; }
+.ly-tag button { flex: none; margin: -6px -10px -6px 2px; padding: 6px 12px 6px 6px; font-size: 13px; font-weight: 700; color: #fff; }
+.ly-heard { font-style: italic; min-height: 2.9em; }
+.p-lyrics.syncing .ly > span { opacity: 0.85; }
 .ly-source { font-size: 13px; color: rgba(255, 255, 255, 0.5); margin-top: 26px; }
 .p-lyrics.is-empty { padding: 0; -webkit-mask-image: none; mask-image: none; display: flex; }
 .ly-empty { flex: 1; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; padding: 12px 8px; }

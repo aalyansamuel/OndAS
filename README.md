@@ -8,8 +8,10 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 - **Reproductor tipo Spotify**: cola, reproducir a continuación, aleatorio, repetir, favoritas, lo más escuchado, controles en la pantalla de bloqueo y en los auriculares.
 - **Letras**:
   1. Si el archivo ya trae la letra, se usa esa.
-  2. Si no, se busca automáticamente en [LRCLIB](https://lrclib.net) (letras sincronizadas gratuitas).
+  2. Si no, se busca sola en internet, en [LRCLIB](https://lrclib.net) (letras sincronizadas gratuitas) y lyrics.ovh. Entiende títulos como «The Anthem - Pitbull feat, Lil Jon (Official Video)», aunque el artista del archivo sea el nombre de un canal.
   3. Si tampoco está, la puedes **generar con IA** (Whisper) en el propio móvil, o escribirla o pegarla tú.
+  Las que faltan se buscan **en segundo plano** cada vez que abres la app, siguiendo por donde iba.
+- **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum y también por frases de la letra.
 - **Copia de seguridad** de listas, favoritas y letras en un archivo JSON.
 - **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
@@ -154,27 +156,46 @@ Onda no ve tu contraseña: el permiso se guarda solo en ese dispositivo y puedes
 
 Arrastra canciones a la carpeta `Onda` de tu Dropbox en el ordenador, o súbelas desde la app de Dropbox. Aparecerán en Onda en todos tus dispositivos conectados. Si usas Onda en varios dispositivos, deja desactivado «Borrar de Dropbox después de importar».
 
-## Letras con IA
+## Letras
 
-- La primera vez se descarga el modelo (Rápido ≈ 41 MB, Más preciso ≈ 77 MB). Después funciona sin conexión.
-- Tarda más o menos lo que dura la canción en un móvil reciente y gasta batería.
-- Con mucha instrumentación puede equivocarse: la app marca estas letras como «Generada con IA».
-- Puedes elegir el modelo y el idioma en **Ajustes › Letras**, y activar que se genere sola cuando LRCLIB no tenga la letra.
-- Si ya no la usas, **Ajustes › Almacenamiento › Borrar el modelo de IA descargado** recupera ese espacio.
-- Si una letra sincronizada va adelantada o retrasada, ajústala desde el reproductor: **⋯ › Opciones de la letra**.
+### En internet
+
+- Con **Ajustes › Buscar letras automáticamente** activado, Onda busca las letras de las canciones nuevas y todas las que falten. Va a una consulta por segundo, que es lo que admite el servicio: unas 25 canciones por minuto. Puedes seguir usando la app; si la cierras o te quedas sin conexión, sigue la próxima vez.
+- Las letras que hizo la IA se vuelven a buscar en internet y, si aparecen, se cambian por las buenas. Las que hayas escrito o corregido tú no se tocan.
+- Si una letra no es la de la canción: **⋯ › Opciones de la letra › Buscar otra letra**. Si la borras, no vuelve sola.
+- Si va adelantada o retrasada: **⋯ › Opciones de la letra › Cuadrar con la música** y toca la línea que esté sonando.
+
+### Con IA
+
+En **Ajustes › Qué IA usar** hay tres:
+
+| IA | Dónde funciona | Palabras que falla cantando* |
+|---|---|---|
+| **Precisa** (≈ 250 MB) | En el dispositivo, sin conexión | 19 % en español, 29 % en inglés |
+| **Rápida** (≈ 77 MB) | En el dispositivo, sin conexión | Alrededor de la mitad |
+| **Máxima, por internet** | En Groq, con una clave gratuita | Sin medir: usa el modelo grande de Whisper |
+
+\* Medido con canciones de licencia libre. Con voces muy tapadas por la música, falla más.
+
+- La IA del dispositivo se descarga la primera vez. Puede tardar tanto como dura la canción y gasta batería.
+- Si el móvil se queda sin memoria con la precisa, Onda pasa sola a la rápida.
+- Para la IA por internet, crea una cuenta en [console.groq.com](https://console.groq.com/keys), copia una clave en **API Keys** y pégala en Onda. La cuenta gratuita tiene un límite por hora y por día.
+- Si una letra está escrita pero sin sincronizar, **Sincronizar con IA** le pone los tiempos sin cambiar el texto.
+- **Ajustes › Generar con IA las que no están en internet** las hace todas seguidas.
+- Si ya no la usas, **Ajustes › Almacenamiento › Borrar la IA descargada** recupera ese espacio.
 
 ## Privacidad
 
 - La música, las listas y las letras viven en el almacenamiento del navegador de cada dispositivo. No hay servidor ni cuentas.
-- Para buscar letras, la app envía a LRCLIB el título, el artista, el álbum y la duración de la canción.
+- Para buscar letras, la app envía a LRCLIB y a lyrics.ovh el título, el artista y la duración de la canción.
 - Si conectas Dropbox, Onda solo habla con Dropbox desde tu dispositivo para leer la carpeta que elijas; no hay ningún servidor intermedio.
-- La transcripción con IA se hace en el propio dispositivo; el audio no sale de él.
+- La transcripción con IA se hace en el propio dispositivo y el audio no sale de él, salvo que elijas la IA por internet: entonces la canción se envía a Groq. La clave se guarda solo en tu dispositivo y no sale en la copia de seguridad.
 
 ## Actualizar la app
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.2.0`; por ejemplo, pásalo a `onda-2.2.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.3.0`; por ejemplo, pásalo a `onda-2.3.1`).
 
 ### Qué hay en cada archivo
 
@@ -184,7 +205,8 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `motion.js` | Animaciones con muelles y gestos. |
 | `view.js` | Pinta solo lo que cambia y solo las filas que se ven. |
 | `media.js`, `tags.js`, `bg-worker.js` | Leen las canciones y sus carátulas en segundo plano. |
-| `lyrics.js`, `whisper-worker.js` | Letras de LRCLIB y con IA. |
+| `lyrics.js`, `names.js` | Buscan la letra en internet a partir del nombre de la canción. |
+| `whisper-worker.js`, `cloud.js` | IA que escribe la letra: en el dispositivo y por internet. |
 | `db.js`, `db-schema.js` | Guardan la música en el dispositivo. |
 | `folder.js` | Carpeta vinculada: qué hay dentro y qué ha cambiado. |
 | `dropbox.js` | Importación automática desde Dropbox. |
@@ -193,10 +215,11 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 ## Límites conocidos
 
 - En iPhone, la reproducción con la pantalla bloqueada funciona, pero es menos fiable que en una app nativa.
+- En iPhone, si tienes varias apps web en la pantalla de inicio, tocar la carátula en el Centro de control puede abrir otra distinta de la que suena. Es un fallo de iOS y una web no puede elegir qué se abre: vuelve a Onda desde su icono o el selector de apps.
 - El fundido entre canciones no está incluido porque iOS no permite cambiar el volumen desde una web.
 - Algunos formatos dependen del dispositivo (por ejemplo, OGG en versiones antiguas de iOS).
 - Si borras los datos de Safari o Chrome, se borra también la música de la app. Usa la copia de seguridad para conservar listas y letras.
 
 ## Créditos
 
-Letras de [LRCLIB](https://lrclib.net). Transcripción con Whisper (OpenAI) mediante [Transformers.js](https://github.com/huggingface/transformers.js) de Hugging Face.
+Letras de [LRCLIB](https://lrclib.net) y [lyrics.ovh](https://lyrics.ovh). Transcripción con Whisper (OpenAI) mediante [Transformers.js](https://github.com/huggingface/transformers.js) de Hugging Face.

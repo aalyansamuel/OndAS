@@ -56,6 +56,14 @@ export const tf = (x = 0, y = 0, s = 1) => `translate3d(${x.toFixed(2)}px, ${y.t
 
 const running = new WeakMap();
 
+// Chrome guarda el estilo de lo que se está moviendo. Si justo entonces cambia algo heredado, como la visibilidad de lo que
+// tapa el reproductor, se queda con el de antes y el elemento no se vuelve a ver. Tocar su estilo le obliga a calcularlo.
+let fresh = 0;
+const renew = (el) => el.style.setProperty('--n', (fresh = (fresh + 1) % 10));
+export function renewMoving() {
+  for (const a of document.getAnimations?.() || []) if (a.effect?.target?.style && !a.effect.pseudoElement) renew(a.effect.target);
+}
+
 // Lanza una animación sobre un elemento (cancela la anterior). El estado final es siempre el del CSS.
 // Devuelve una promesa: true si terminó, false si se interrumpió.
 export function run(el, { frames, duration }, { delay = 0, easing = 'linear' } = {}) {
@@ -63,6 +71,7 @@ export function run(el, { frames, duration }, { delay = 0, easing = 'linear' } =
   if (document.hidden || !el.animate) return Promise.resolve(true);
   const a = el.animate(frames, { duration, delay, easing, fill: 'backwards' });
   running.set(el, a);
+  renew(el);
   return new Promise((resolve) => {
     let timer = 0;
     const end = (ok) => {
