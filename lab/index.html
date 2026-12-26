@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>lab</title><pre id="o"></pre>
+<script type="module">
+const o = document.getElementById('o');
+window.say = (...a) => { o.textContent += a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + '\n'; };
+addEventListener('error', (e) => say('ERROR ' + e.message)); addEventListener('unhandledrejection', (e) => say('RECHAZO ' + (e.reason?.stack || e.reason)));
+const t = new URLSearchParams(location.search).get('t');
+import(`./${t}.js`).then((m) => m.default?.()).catch((e) => say('NO CARGA ' + (e.stack || e))).finally(() => say('FIN'));
+</script>
