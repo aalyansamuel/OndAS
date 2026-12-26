@@ -48,30 +48,6 @@ async function load(name, id) {
   return ai;
 }
 
-// Corta la canción en tramos de hasta 30 s por el punto más silencioso entre los segundos 22 y 30, para no partir palabras.
-function windows(audio) {
-  const MIN = 22 * SR;
-  const frame = Math.round(0.05 * SR);
-  const out = [];
-  let start = 0;
-  while (start < audio.length) {
-    let end = Math.min(audio.length, start + SPAN);
-    if (end < audio.length) {
-      let best = end;
-      let bestE = Infinity;
-      for (let i = start + MIN; i + frame <= end; i += frame) {
-        let e = 0;
-        for (let j = i; j < i + frame; j++) e += audio[j] * audio[j];
-        if (e < bestE) { bestE = e; best = i + (frame >> 1); }
-      }
-      end = best;
-    }
-    if (end - start > SR) out.push([start, end]);
-    start = end;
-  }
-  return out;
-}
-
 function rms(a) {
   let s = 0;
   for (let i = 0; i < a.length; i += 4) s += a[i] * a[i];
@@ -204,38 +180,48 @@ function segmentsOf(a, ids, offset, len) {
   return out;
 }
 
+// Segundo en que acaba la última frase completa del tramo (0 si no hay ninguna).
+function lastWhole(a, ids) {
+  for (let i = ids.length - 1; i > 0; i--) if (ids[i] >= a.t0 && ids[i - 1] >= a.t0) return (ids[i - 1] - a.t0) * 0.02;
+  return 0;
+}
+
 self.onmessage = async (e) => {
   const { type, id, audio, model, language } = e.data || {};
   if (type !== 'transcribe') return;
   try {
     postMessage({ type: 'progress', id, phase: 'load' });
     const a = await load(model, id);
-    const parts = windows(audio).filter(([s, end]) => rms(audio.subarray(s, end)) >= 0.004);
+    const total = audio.length;
     const segments = [];
-    const votes = {};
+    const tell = (at) => postMessage({ type: 'progress', id, phase: 'transcribe', progress: (at / total) * 100, segments });
+    tell(0);
+    const quiet = (from) => rms(audio.subarray(from, Math.min(total, from + SPAN))) < 0.004;
+    // Si no se sabe el idioma, votan hasta tres trozos repartidos por la canción.
     let main = language || '';
-    // Si no se sabe el idioma, votan tres tramos repartidos por la canción.
-    const early = new Map();
-    if (!main && parts.length) {
-      for (const k of new Set([0.35, 0.6, 0.15].map((x) => Math.min(parts.length - 1, Math.floor(parts.length * x))))) {
-        postMessage({ type: 'progress', id, phase: 'transcribe', progress: 0, part: 0, parts: parts.length });
-        const h = await hear(a, audio.subarray(...parts[k]));
-        early.set(k, h);
+    if (!main) {
+      const votes = {};
+      let n = 0;
+      for (const k of [0.35, 0.6, 0.15, 0]) {
+        const from = Math.max(0, Math.min(total - SPAN, Math.floor(total * k)));
+        if (quiet(from)) continue;
+        const h = await hear(a, audio.subarray(from, from + SPAN));
         for (const [l, p] of h.langs) votes[l] = (votes[l] || 0) + p * (1.05 - h.silence);
         const [x, y = 0] = Object.values(votes).sort((p, q) => q - p);
-        if (early.size > 1 && x > y * 4) break;
+        if (++n > 2 || total <= SPAN || (n > 1 && x > y * 4)) break;
       }
-      main = Object.entries(votes).sort((x, y) => y[1] - x[1])[0][0];
+      main = Object.entries(votes).sort((x, y) => y[1] - x[1])[0]?.[0] || 'es';
     }
+    let parts = 0;
     let trouble = 0;
     let sum = 0;
-    let n = 0;
-    for (let k = 0; k < parts.length; k++) {
-      postMessage({ type: 'progress', id, phase: 'transcribe', progress: (k / parts.length) * 100, part: k + 1, parts: parts.length, segments });
-      const [s, end] = parts[k];
-      const len = (end - s) / SR;
-      const h = early.get(k) || await hear(a, audio.subarray(s, end));
-      early.delete(k);
+    let words = 0;
+    for (let at = 0; at < total - SR;) {
+      const end = Math.min(total, at + SPAN);
+      if (quiet(at)) { at = end; continue; }
+      tell(at);
+      parts++;
+      const h = await hear(a, audio.subarray(at, end));
       const [best, p] = h.langs[0];
       const lang = !language && best !== main && p > 0.8 && h.silence < 0.5 ? best : main; // estrofas en otro idioma
       let r = await write(a, h, lang);
@@ -250,13 +236,20 @@ self.onmessage = async (e) => {
           if (ok(q, t)) break;
         }
       }
-      if ((h.silence > 0.6 && r.sure < -0.8) || r.sure < -1.4 || r.loop) { trouble++; continue; } // tramo sin voz o ininteligible: mejor nada que inventado
+      if ((h.silence > 0.6 && r.sure < -0.8) || r.sure < -1.4 || r.loop) { trouble++; at = end; continue; } // sin voz o ininteligible: mejor nada que inventado
       sum += r.sure * r.words;
-      n += r.words;
-      segments.push(...segmentsOf(a, r.ids, s / SR, len));
+      words += r.words;
+      let segs = segmentsOf(a, r.ids, at / SR, (end - at) / SR);
+      // Se sigue escuchando donde acabó la última frase entera: así ninguna queda partida entre dos tramos.
+      const last = end < total && segs.length > 1 ? lastWhole(a, r.ids) : 0;
+      if (last > 8) {
+        segs = segs.filter((x) => x.start < at / SR + last - 0.05);
+        at += Math.round(last * SR);
+      } else at = end;
+      segments.push(...segs);
     }
-    postMessage({ type: 'progress', id, phase: 'transcribe', progress: 100 });
-    postMessage({ type: 'result', id, segments, lang: main, sure: n ? sum / n : -9, trouble, parts: parts.length });
+    tell(total);
+    postMessage({ type: 'result', id, segments, lang: main, sure: words ? sum / words : -9, trouble, parts });
   } catch (err) {
     postMessage({ type: 'error', id, message: String(err && err.message ? err.message : err) });
   }

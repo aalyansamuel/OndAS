@@ -1,5 +1,5 @@
 // lyrics.js — Letras: formato LRC, búsqueda en internet y transcripción con IA (Whisper).
-import { flat, words, readName, people, covered, bare, versionOf } from './names.js';
+import { flat, words, near, readName, people, covered, bare, versionOf } from './names.js';
 
 // ───────────────────────── LRC ─────────────────────────
 
@@ -92,7 +92,7 @@ export function judge(r, n, duration = 0) {
   let artist = Math.max(0, ...names.map((p) => covered(p, n.bag)));
   // «Despacito», de «Despacito»: repetir el título no es acertar el artista.
   if (artist && names.length && names[0].every((w) => title.includes(w)) && !(n.whoWords.length && covered(names[0], new Set(n.whoWords)) === 1)) artist = 0;
-  const found = new Set([...words(name), ...words(r.artistName)]);
+  const found = new Set([...words(name), ...words(r.artistName), ...words(r.albumName)]);
   const key = n.main.filter((w) => !FILLER.test(w));
   const left = key.length ? 1 - covered(key, found) : 0;   // palabras nuestras que el resultado no explica
   const gap = duration > 0 && r.duration > 0 ? r.duration - duration : null;
@@ -111,6 +111,8 @@ export function judge(r, n, duration = 0) {
 }
 
 const PASS = 0.84;
+// Sube cuando el buscador mejora: las canciones que no se encontraron con uno anterior se vuelven a buscar.
+export const SEARCH_V = 3;
 const sure = (m) => m && m.r.syncedLyrics && m.d != null && m.d <= 3 && m.s >= 1;
 const lineCount = (r) => String(r.syncedLyrics || r.plainLyrics || '').split('\n').filter((x) => x.replace(/^\[[^\]]*\]/, '').trim()).length;
 
@@ -234,15 +236,16 @@ export function packResult(r, m = null, duration = 0, n = null) {
 }
 
 // Busca la letra de una canción. Devuelve el registro listo para guardar o null.
-// rank: 0 en segundo plano, 1 la canción que suena, 2 lo que se pide a mano. onStep: para medir cuántas consultas hacen falta.
-export async function findLyrics({ title, artist, fileName, duration }, { signal, rank = 1, onStep } = {}) {
+// rank: 0 en segundo plano, 1 la canción que suena, 2 lo que se pide a mano. skip: resultados que el usuario ya ha descartado.
+// onStep: para medir cuántas consultas hacen falta.
+export async function findLyrics({ title, artist, fileName, duration }, { signal, rank = 1, skip = [], onStep } = {}) {
   const n = readName({ title, artist, fileName });
   if (!n.known || !n.main.length) return null;
   const dur = duration >= 1 && duration <= 7200 ? duration : 0;
   let best = null;
   const seen = [];
   const take = (list, who = n) => {
-    const l = (Array.isArray(list) ? list : [list]).filter(Boolean);
+    const l = (Array.isArray(list) ? list : [list]).filter((r) => r && !skip.includes(r.id));
     seen.push(...l);
     const m = chooseBest(l, who, dur);
     if (m && (!best || m.s > best.s)) best = m;
@@ -296,11 +299,12 @@ export async function findLyrics({ title, artist, fileName, duration }, { signal
   best = byTitle(seen, n, dur);
   if (best) return done(best);
   // 5. Otra colección, sin sincronizar.
+  if (skip.includes('ovh')) return null;
   for (const p of n.pairs.filter((x) => x.artist).slice(0, 2)) {
     onStep?.('ovh');
     const j = await ask(`${OVH}/v1/${encodeURIComponent(people(p.artist)[1] || p.artist)}/${encodeURIComponent(bare(p.title))}`, signal, 9000).catch(() => null);
     const text = String(j?.lyrics || '').replace(/^Paroles de la chanson .*\r?\n/i, '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-    if (text.length > 80) return { lrc: null, plain: text, instrumental: false, source: 'ovh', ref: { trackName: p.title, artistName: p.artist } };
+    if (text.length > 80) return { lrc: null, plain: text, instrumental: false, source: 'ovh', ref: { id: 'ovh', trackName: p.title, artistName: p.artist } };
   }
   return null;
 }
@@ -350,13 +354,16 @@ function splitLong(text) {
 // segments: [{start, end, text}] (segundos) → [{t, text}]
 export function segmentsToLines(segments) {
   const out = [];
+  let prev = 0;
   for (const seg of segments) {
     let text = String(seg.text || '').replace(/[♪♫♬]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!text || /^[\p{P}\s]+$/u.test(text)) continue;
     if (HALLUCINATIONS.some((re) => re.test(text))) continue;
-    const start = Number(seg.start) || 0;
-    const end = Number.isFinite(seg.end) && seg.end > start ? seg.end : start + 3;
     text = text.replace(/^[-–—]\s*/, '');
+    let start = Math.max(prev, Number(seg.start) || 0); // nunca hacia atrás
+    const end = Number.isFinite(seg.end) && seg.end > start ? seg.end : start + 3;
+    // Si la frase dura mucho más de lo que se tarda en cantarla, es que antes había música: empieza más tarde.
+    start = Math.max(start, end - (1.5 + 0.9 * words(text).length));
     const parts = splitLong(text);
     const total = parts.reduce((n, p) => n + p.length, 0) || 1;
     let t = start;
@@ -364,16 +371,97 @@ export function segmentsToLines(segments) {
       out.push({ t: Math.round(t * 100) / 100, text: p });
       t += (end - start) * (p.length / total);
     }
+    prev = start;
   }
   // Whisper a veces repite la misma frase en bucle: se dejan como mucho 3 seguidas.
   const clean = [];
   let run = 0;
   for (const l of out) {
-    const prev = clean[clean.length - 1];
-    run = prev && flat(prev.text) === flat(l.text) ? run + 1 : 0;
+    const before = clean[clean.length - 1];
+    run = before && flat(before.text) === flat(l.text) ? run + 1 : 0;
     if (run < 3) clean.push(l);
   }
   return clean;
+}
+
+// Pone tiempos a una letra que no los tiene con lo que ha oído la IA. El texto no cambia: solo se averigua cuándo se canta
+// cada línea, emparejando las palabras de una y otra en orden. Devuelve [{t, text}] o null si casi nada coincide.
+export function timeLines(plain, segments, duration = 0) {
+  const rows = String(plain || '').split('\n').map((x) => x.trim()).filter((x) => x && !/^[[(].*[\])]$/.test(x));
+  const want = [];
+  rows.forEach((text, i) => words(text).forEach((w, k) => want.push({ w, i, k })));
+  const heard = [];
+  const voice = []; // cuándo se oye cantar
+  for (const g of segments) {
+    const ws = words(g.text);
+    if (!ws.length) continue;
+    const from = Math.max(g.start, voice.length ? voice[voice.length - 1][0] : 0, g.end - (1.5 + 0.9 * ws.length));
+    if (g.end > from) voice.push([from, g.end]);
+    ws.forEach((w, k) => heard.push({ w, t: from + ((Math.max(g.end, from) - from) * k) / ws.length }));
+  }
+  const n = want.length;
+  const m = heard.length;
+  if (n < 8 || m < 8 || n * m > 4e6) return null;
+  // Emparejado de mayor puntuación (como al comparar dos textos), guardando de dónde viene cada casilla.
+  const W = m + 1;
+  const from = new Uint8Array((n + 1) * W);
+  let up = new Float32Array(W);
+  for (let i = 1; i <= n; i++) {
+    const row = new Float32Array(W);
+    for (let j = 1; j < W; j++) {
+      const a = want[i - 1].w;
+      const b = heard[j - 1].w;
+      const hit = a === b ? (a.length > 3 ? 3 : 2) : near(a, b) ? 1.5 : -1;
+      const d = up[j - 1] + hit;
+      const u = up[j] - 0.6;
+      const l = row[j - 1] - 0.6;
+      if (d >= u && d >= l) { row[j] = d; from[i * W + j] = hit > 0 ? 1 : 2; } else if (u >= l) { row[j] = u; from[i * W + j] = 3; } else { row[j] = l; from[i * W + j] = 4; }
+    }
+    up = row;
+  }
+  const at = new Array(rows.length).fill(null);
+  const hits = new Array(rows.length).fill(0);
+  let all = 0;
+  for (let i = n, j = m; i > 0 && j > 0;) {
+    const f = from[i * W + j];
+    if (f === 1) {
+      const x = want[i - 1];
+      at[x.i] = heard[j - 1].t - x.k * 0.28; // la última que se guarda es la primera palabra acertada de la línea
+      hits[x.i]++;
+      all++;
+    }
+    if (f === 1 || f === 2) { i--; j--; } else if (f === 3) i--; else j--;
+  }
+  if (all < n * 0.3) return null;
+  rows.forEach((r, i) => { if (hits[i] < Math.max(1, words(r).length * 0.25)) at[i] = null; });
+  // Los tiempos tienen que ir hacia delante: fuera los que se adelantan a los de antes.
+  const good = [];
+  for (let i = 0; i < rows.length; i++) if (at[i] != null) { while (good.length && at[good[good.length - 1]] >= at[i]) at[good.pop()] = null; good.push(i); }
+  if (good.length < rows.length * 0.3) return null;
+  // Las líneas que la IA no ha entendido se reparten entre las que sí, según lo largas que son y contando solo los ratos en
+  // que se oye cantar, para que no caigan en mitad de un solo de guitarra.
+  const len = (i) => rows[i].length + 6;
+  const spread = (a, b, k) => {
+    const on = voice.map(([x, y]) => [Math.max(x, a), Math.min(y, b)]).filter(([x, y]) => y - x > 0.05);
+    let left = on.reduce((z, [x, y]) => z + y - x, 0) * k;
+    if (!on.length) return a + (b - a) * k;
+    for (const [x, y] of on) { if (left <= y - x + 1e-6) return x + left; left -= y - x; }
+    return b;
+  };
+  const lead = good[0];
+  for (let i = lead - 1; i >= 0; i--) at[i] = Math.max(0, at[i + 1] - len(i) * 0.075);
+  for (let g = 0; g < good.length; g++) {
+    const a = good[g];
+    const b = good[g + 1] ?? rows.length;
+    const quiet = voice.length ? voice[voice.length - 1][1] : 0; // cuándo se calla del todo
+    const stop = b < rows.length ? at[b] : quiet > at[a] + (b - a) ? quiet : Math.min(duration || Infinity, at[a] + 3 * (b - a));
+    let sum = 0;
+    for (let i = a; i < b; i++) sum += len(i);
+    const t0 = at[a];
+    let done = 0;
+    for (let i = a; i < b; i++) { if (i > a) at[i] = Math.max(at[i - 1] + 0.1, spread(t0, stop, done / sum)); done += len(i); }
+  }
+  return rows.map((text, i) => ({ t: Math.max(0, Math.round(at[i] * 100) / 100), text }));
 }
 
 // ───────────────────────── Audio para la IA (16 kHz, mono) ─────────────────────────
@@ -468,7 +556,7 @@ export class Transcriber {
     if (!this.jobs.size && this.worker) { this.worker.terminate(); this.worker = null; }
   }
 
-  // Devuelve { lines: [{ t, text }], lang, sure }: sure es la confianza media de la IA (0 perfecta, -1 mala).
+  // Devuelve { lines: [{ t, text }], segments, lang, sure }. sure: lo segura que está la IA (0 del todo, -1 casi nada).
   async transcribe(blob, { model = 'small', language = 'auto', onProgress } = {}) {
     onProgress?.({ phase: 'decode' });
     const { turn } = this;
@@ -486,7 +574,7 @@ export class Transcriber {
         language: language === 'auto' ? null : language,
       }, [audio.buffer]);
     });
-    return { lines: segmentsToLines(r.segments), lang: r.lang, sure: r.sure };
+    return { lines: segmentsToLines(r.segments), segments: r.segments, lang: r.lang, sure: r.sure };
   }
 
   cancel() {

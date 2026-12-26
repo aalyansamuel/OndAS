@@ -88,10 +88,14 @@ export function readName({ title = '', artist = '', fileName = '' } = {}) {
   let text = splitFeat(base, feats);
   const who = cleanArtist(artist);
   // «Título | Disco», «SHAKIRA || BZRP Music Sessions #53»
-  const segs = text.split(/\s*(?:\|+|\/\/|•|·)\s*/).map(trimNoise).filter((x) => flat(x));
+  const segs = text.split(/\s*(?:\|+|\/\/|•|·)\s*/).map(trimNoise).filter((x, i) => flat(x) && (!i || !words(x).every(isNoise)));
   const first = segs[0] || text;
   const parts = first.split(/\s+[-–—~]\s+|\s+[-–—]|[–—]\s+|(?<=\p{L}\p{L})-\s+/u).map((x) => trimNoise(splitFeat(x, feats))).filter((x) => flat(x));
-  if (parts.length < 2 && segs.length > 1) parts.push(...segs.slice(1, 3));
+  const same = (a, b) => { const x = flat(a).replace(/ /g, ''); const y = flat(b).replace(/ /g, ''); return !!x && !!y && (x === y || (Math.min(x.length, y.length) > 3 && (x.includes(y) || y.includes(x)))); };
+  // «Título | Disco», subido por el propio artista: lo de detrás no es el artista. Si lo sube un canal, puede que sí.
+  const others = parts.length < 2 ? segs.slice(1, 3) : [];
+  const official = who && !channelLike(artist) && ![segs[0], ...others].some((p) => people(p).some((x) => same(x, who)));
+  if (others.length && !official) parts.push(...others.splice(0));
   const tail = VERSION.exec(flat(parts.length > 1 ? parts[parts.length - 1] : ''));
   if (tail && parts.length > 2) versions.push(flat(parts.pop()));
   const pairs = [];
@@ -101,7 +105,6 @@ export function readName({ title = '', artist = '', fileName = '' } = {}) {
     const k = `${flat(t)}|${flat(a)}`;
     if (!seen.has(k)) { seen.add(k); pairs.push({ title: t, artist: a || '' }); }
   };
-  const same = (a, b) => { const x = flat(a).replace(/ /g, ''); const y = flat(b).replace(/ /g, ''); return !!x && !!y && (x === y || (Math.min(x.length, y.length) > 3 && (x.includes(y) || y.includes(x)))); };
   if (quoted && !/^\W*$/.test(quoted[1]) && parts.length < 2) add(quoted[2], unwrap(quoted[1]).base || quoted[1]);
   if (parts.length >= 2) {
     const mine = who ? parts.findIndex((p) => people(p).some((x) => same(x, who))) : -1;
@@ -119,6 +122,7 @@ export function readName({ title = '', artist = '', fileName = '' } = {}) {
     if (by) add(by[1], by[2]);
     for (const x of asides) if (/[&,]|\s(y|x|and)\s/i.test(x)) add(t, x);   // «Danza Kuduro (Lucenzo & Don Omar)»
     if (!who) add(t, '');
+    for (const x of others) { add(t, x); add(x, t); }
   }
   // El artista, si se sabe cuál de las partes es: la que coincide con la etiqueta o el canal.
   const mineAt = who && parts.length > 1 ? parts.findIndex((p) => people(p).some((x) => same(x, who))) : -1;
@@ -153,7 +157,7 @@ function lev1(a, b) { // ¿se diferencian en una letra como mucho?
   }
   return d + (a.length - i) + (b.length - j) <= 1;
 }
-const near = (a, b) => a === b || (a.length > 4 && b.length > 4 && lev1(a, b));
+export const near = (a, b) => a === b || (a.length > 4 && b.length > 4 && lev1(a, b));
 const has = (set, w) => set.has(w) || [...set].some((x) => near(x, w));
 
 // Qué parte de estas palabras está en el conjunto (las de relleno solo cuentan si no hay otras).
