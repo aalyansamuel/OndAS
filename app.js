@@ -3758,7 +3758,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.4. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.4.1. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
   return { title: 'Ajustes', html };
 };
 

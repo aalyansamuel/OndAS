@@ -141,7 +141,7 @@ const ENTER = {
 
 const LEAD = 0.42;       // la lista empieza a moverse antes de que se cante la línea, y así ya está en su sitio cuando toca
 const LEAD_STAGE = 0.14;
-const wordHTML = (w, st) => (st.layer ? `<span class="w"><b>${esc(w)}</b><i aria-hidden="true">${esc(w)}</i></span>` : `<span class="w">${esc(w)}</span>`);
+const wordHTML = (w, st) => (st.layer ? `<span class="w${w.length > 16 ? ' lg' : ''}"><b>${esc(w)}</b><i aria-hidden="true">${esc(w)}</i></span>` : `<span class="w">${esc(w)}</span>`);
 const wordsHTML = (list, st) => list.map((w) => wordHTML(w, st)).join(' ');
 const DOTS = '<i></i><i></i><i></i>';
 
@@ -390,11 +390,12 @@ export class Subs {
       let sizes = wide.map((w) => Math.min((base * W * 0.98) / (w || 1), W * (st.fit === 'rows' ? 0.42 : 0.4)));
       if (st.fit === 'word') sizes = sizes.map((s) => Math.min(s, W * 0.3 * k));
       const tall = sizes.reduce((n, s) => n + s * 1.02, 0);
-      const z = Math.min(st.fit === 'rows' ? Math.min(1, 0.8 * k + 0.12) : 1, (H * 0.94) / tall);
+      const z = Math.min(st.fit === 'rows' ? Math.min(1, 0.8 * k + 0.12) : 1, (H * 0.9) / tall);
       list.forEach((r, n) => { r.style.fontSize = `${(sizes[n] * z).toFixed(1)}px`; });
       return;
     }
-    const room = H * (st.duo ? 0.48 : 0.96);
+    const pic = st.id === 'arcade' ? stage.firstElementChild.offsetHeight : 0;
+    const room = pic ? H - pic - 46 : H * (st.duo ? 0.48 : 0.96); // en Arcade, el cuadro va debajo de la portada
     for (let n = 0; n < 6 && (el.scrollHeight > room || el.scrollWidth > W + 2); n++) el.style.fontSize = `${parseFloat(getComputedStyle(el).fontSize) * 0.86}px`;
   }
 }

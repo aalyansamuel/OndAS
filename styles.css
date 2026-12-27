@@ -556,7 +556,7 @@ body.player-full #app, body.player-full #mini, body.player-full #tabs { visibili
 .p-lyrics::-webkit-scrollbar { display: none; }
 .ly {
   display: block; width: 100%; text-align: var(--al, left); padding: 0; margin: 0 0 0.62em; font-family: var(--ff, inherit); text-transform: var(--caps, none); color: var(--on);
-  font-size: calc(clamp(25px, 7.4vw, 34px) * var(--k, 1)); line-height: 1.16; font-weight: 800; letter-spacing: -0.012em;
+  font-size: calc(clamp(25px, 7.4vw, 34px) * var(--k, 1)); line-height: 1.16; font-weight: 800; letter-spacing: -0.012em; overflow-wrap: anywhere;
 }
 @supports (width: 1cqw) { .ly { font-size: calc(clamp(var(--lo, 25px), 8.45cqw, 34px) * var(--k, 1)); } }
 .ly > span { display: block; opacity: 0.44; transform: scale(0.965); transform-origin: 0 50%; transition: opacity 0.26s, transform 0.4s var(--out); }
@@ -679,6 +679,7 @@ html.lite .subs[data-s="foco"] .on > span { opacity: 1; }
 .subs .w > b { font-weight: inherit; }
 .subs[data-s="neon"] .w > b { color: rgba(255, 255, 255, 0.17); }
 .subs[data-s="neon"] .w > i, .subs[data-s="bar"] .w > i { position: absolute; left: 0; top: 0; font-style: normal; white-space: nowrap; }
+.subs .w.lg > i { right: 0; white-space: normal; } /* las larguísimas se parten, y las dos capas por el mismo sitio */
 .subs[data-s="neon"] .w > i { opacity: 0; color: #fff; text-shadow: 0 0 0.05em #fff, 0 0 0.14em var(--hl), 0 0 0.3em var(--hl), 0 0 0.62em var(--hl), 0 0 1.1em var(--hl); }
 .subs[data-s="neon"] .lit .w > i { opacity: 1; }
 .subs[data-s="neon"] .cue.gap { color: var(--hl); }
@@ -826,24 +827,25 @@ html.lite .subs[data-s="foco"] .on > span { opacity: 1; }
 .subs.mini[data-s="cine"] .cue { padding: 0 0 9px; }
 .subs.mini[data-s="neon"] { --z: 25cqw; }
 .subs.mini[data-s="rebote"] { --z: 23cqw; }
-.subs.mini[data-s="burbujas"] .ly { font-size: 15px !important; padding: 0 9px; }
+.subs.mini[data-s="burbujas"] .ly { font-size: min(15px, 14cqw) !important; padding: 0 9px; }
 .subs.mini[data-s="burbujas"]::before { content: ''; position: absolute; left: 9px; top: 9px; width: 42%; height: 15px; border-radius: 8px; background: rgba(255, 255, 255, 0.22); }
 .subs.mini[data-s="burbujas"] .ly { align-self: end; padding-bottom: 8px; }
+.subs.mini[data-s="burbujas"] .ly > span { max-width: none; padding: 0.4em 0.7em 0.44em; }
 .subs.mini[data-s="maquina"] { background: var(--hl); }
 .subs.mini[data-s="mano"] { --z: 28cqw; }
 .subs.mini[data-s="mano"] .tx::after { animation: none; }
-.subs.mini[data-s="subrayador"] .ly { font-size: 16px !important; }
+.subs.mini[data-s="subrayador"] .ly { font-size: min(16px, 14.2cqw) !important; }
 .subs.mini[data-s="bar"] { --z: 22cqw; }
 .subs.mini[data-s="bar"] .cue { position: static; max-width: none; text-align: center; }
 .subs.mini[data-s="bar"] .lit .w > i { background-position: 48% 0; }
-.subs.mini[data-s="arcade"] { --z: 17cqw; }
+.subs.mini[data-s="arcade"] { --z: 15.5cqw; }
 .subs.mini[data-s="arcade"] .stg { display: grid; grid-template: none; align-items: center; padding: 0 12px; }
 .subs.mini[data-s="arcade"] .pic { display: none; }
-.subs.mini[data-s="arcade"] .cue { grid-area: 1 / 1; min-height: 0; padding: 0.55em 0.6em; box-shadow: 0 -3px 0 0 var(--on), 0 3px 0 0 var(--on), -3px 0 0 0 var(--on), 3px 0 0 0 var(--on); }
+.subs.mini[data-s="arcade"] .cue { grid-area: 1 / 1; min-height: 0; padding: 0.55em 0.6em; text-wrap: nowrap; box-shadow: 0 -3px 0 0 var(--on), 0 3px 0 0 var(--on), -3px 0 0 0 var(--on), 3px 0 0 0 var(--on); }
 .subs.mini[data-s="elegante"] { --z: 25cqw; }
 .subs.mini[data-s="luminoso"] .stg::before { height: 100%; border-radius: 0; box-shadow: none; }
 .subs.mini[data-s="luminoso"] .stg::after { display: none; }
-.subs.mini[data-s="luminoso"] .strip { font-size: 21cqw; left: 0; right: 0; text-align: center; }
+.subs.mini[data-s="luminoso"] .strip { font-size: 19cqw; left: 0; right: 0; text-align: center; }
 .subs.mini[data-s="setentas"] { --z: 20cqw; }
 .mini .cue { white-space: nowrap; }
 .subs.mini[data-s="subrayador"] .ly.on:not(.lit) .w { background-size: 100% 100%; color: #14110a; }
