@@ -1,6 +1,7 @@
 // sync.js — La letra al ritmo exacto de la canción: habla con el alineador (align-worker.js) y guarda lo que dice.
 import { parseLRC } from './lyrics.js';
 import { spread } from './subs.js';
+import { stanzas } from './stanzas.js';
 
 export const SYNC_V = 1;          // se sube cuando el alineador mejora, para volver a pasar las canciones
 export const SYNC_MAX = 9 * 60;   // más larga no cabe con comodidad en la memoria del móvil
@@ -62,8 +63,12 @@ export const certain = (r) => !!r.rows?.length && (r.sure >= 1.6 || (r.sure >= 1
 export const score = (r) => (r.rows?.length ? r.sure + 0.5 * r.share : 0);
 
 // Las líneas listas para enseñar: [{ t, e, text, k: [segundo de cada palabra], sure }]. sure: esas horas se han comprobado
-// escuchando la canción; si no, están repartidas a ojo. Donde nadie canta va una línea sin texto.
+// escuchando la canción; si no, están repartidas a ojo. Donde nadie canta va una línea sin texto. p: empieza una estrofa.
 export function linesOf(rec, duration = 0) {
+  const lines = rows(rec, duration);
+  return lines && stanzas(lines, rec.plain, rec.lrc);
+}
+function rows(rec, duration) {
   const heard = rec.words ? parseWords(rec.words) : [];
   if (heard.length) {
     const out = [];
@@ -89,6 +94,8 @@ let decoder = null;
 export class Aligner {
   constructor() {
     this.worker = null;
+    this.mate = null;  // un segundo hilo que ayuda
+    this.pair = false; // si se puede usar (se mira al empezar)
     this.jobs = new Map();
     this.seq = 0;
     this.turn = 0;   // sube al parar
@@ -103,19 +110,32 @@ export class Aligner {
       this.worker = new Worker(new URL('./align-worker.js', import.meta.url), { type: 'module' });
       this.worker.onmessage = ({ data }) => this._receive(data);
       this.worker.onerror = (e) => { e.preventDefault?.(); this._drop(Object.assign(new Error(e.message || 'No se pudo cargar'), { code: 'load' })); };
+      if (this.pair) this._hire();
     }
     return this.worker;
   }
 
-  _receive(m) {
+  // Los dos hilos hablan entre ellos por un canal propio. Si el segundo falla, el primero sigue solo.
+  _hire() {
+    const { port1, port2 } = new MessageChannel();
+    const { worker } = this;
+    const mate = this.mate = new Worker(new URL('./align-worker.js', import.meta.url), { type: 'module' });
+    mate.onmessage = ({ data }) => this._receive(data, mate);
+    mate.onerror = (e) => { e.preventDefault?.(); mate.terminate(); if (this.worker === worker) worker.postMessage({ type: 'alone' }); };
+    mate.postMessage({ type: 'help', port: port2 }, [port2]);
+    worker.postMessage({ type: 'mate', port: port1 }, [port1]);
+  }
+
+  _receive(m, who = this.worker) {
+    if (m.type === 'alone') { this.mate?.terminate(); this.mate = null; return; }
     const job = this.jobs.get(m.id);
-    if (!job) return;
+    if (!job) { if (m.type === 'pcm') who?.postMessage({ type: 'pcm', id: m.id, n: m.n, parts: null }); return; } // ya no hace falta
     if (m.type === 'progress') { job.onProgress?.(m); return; }
     if (m.type === 'pcm') { // el siguiente trozo de la canción
       const { buf } = job;
       const get = (c) => { const x = new Float32Array(m.to - m.from); buf.copyFromChannel(x, Math.min(c, buf.numberOfChannels - 1), m.from); return x; };
       const parts = [get(0), get(1)];
-      this.worker.postMessage({ type: 'pcm', id: m.id, parts }, parts.map((x) => x.buffer));
+      who.postMessage({ type: 'pcm', id: m.id, n: m.n, parts }, parts.map((x) => x.buffer));
       return;
     }
     this.jobs.delete(m.id);
@@ -125,7 +145,8 @@ export class Aligner {
 
   _drop(error) {
     this.worker?.terminate();
-    this.worker = null;
+    this.mate?.terminate();
+    this.worker = this.mate = null;
     for (const job of this.jobs.values()) job.reject(error);
     this.jobs.clear();
   }

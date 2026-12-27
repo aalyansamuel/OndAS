@@ -51,26 +51,36 @@ const hann = (n) => Float32Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.
 const N = 4096; const HOP = 1024; const BINS = 1024; const FRAMES = 512;
 const TOP = Math.floor((8000 / 44100) * N); // la red de los sonidos se entrenó sin nada por encima de 8 kHz
 
-// len: muestras de la canción, a 44.100 Hz. read(a, b) → Promise de [izquierdo, derecho] con las muestras de a hasta b: se piden
-// por trozos para no tener dos veces la canción en memoria. mask(Float32Array de 2×512×1024 con el sonido) → Promise de otro
-// igual con la parte que es voz (0–1). Devuelve la voz en un canal, a 22.050 Hz. onStep(hecho, de 0 a 1) puede ser asíncrona.
-export async function isolate(len, read, mask, onStep = null) {
-  const total = Math.ceil(len / HOP) + 1;
-  const out = new Float32Array(Math.ceil(len / 2) + N);
-  const win = hann(N);
-  const win2 = hann(N / 2);
-  const big = new FFT(N);
-  const small = new FFT(N / 2);
-  const re = new Float32Array(N); const im = new Float32Array(N);
-  const sr = new Float32Array(N / 2); const si = new Float32Array(N / 2);
-  const mag = new Float32Array(2 * FRAMES * BINS);
-  const spec = new Float32Array(4 * FRAMES * (TOP + 1)); // por fotograma: Lr, Li, Rr, Ri de cada frecuencia que se usa
-  for (let c = 0; c * FRAMES < total; c++) {
+// La canción se hace por trozos sueltos (512 fotogramas, unos 12 s), en cualquier orden y en el hilo que sea.
+const count = (len) => Math.ceil(len / HOP) + 1; // fotogramas de la canción
+const pieceEnd = (len, c) => Math.min(count(len), (c + 1) * FRAMES);
+const pieces = (len) => Math.ceil(count(len) / FRAMES);
+const pieceSpan = (len, c) => [Math.max(0, c * FRAMES * HOP - N / 2), Math.min(len, pieceEnd(len, c) * HOP + N / 2)]; // muestras que necesita
+
+export class Splitter {
+  constructor() {
+    this.win = hann(N);
+    this.win2 = hann(N / 2);
+    this.big = new FFT(N);
+    this.small = new FFT(N / 2);
+    this.a = [new Float32Array(N), new Float32Array(N)];
+    this.b = [new Float32Array(N / 2), new Float32Array(N / 2)];
+    this.mag = new Float32Array(2 * FRAMES * BINS);
+    this.spec = new Float32Array(4 * FRAMES * (TOP + 1)); // por fotograma: Lr, Li, Rr, Ri de cada frecuencia que se usa
+  }
+
+  // Las muestras que hacen falta para el trozo c: [desde, hasta).
+  span(len, c) { return pieceSpan(len, c); }
+
+  // La voz del trozo c, en un canal a 22.050 Hz, y dónde va. mask(Float32Array de 2×512×1024 con el sonido) → Promise de otro igual
+  // con la parte que es voz (0–1).
+  async run(len, c, [left, right], mask) {
+    const { win, win2, big, small, mag, spec } = this;
+    const [re, im] = this.a; const [sr, si] = this.b;
+    const n = pieceEnd(len, c) - c * FRAMES;
+    const [base] = pieceSpan(len, c);
     mag.fill(0);
-    const count = Math.min(FRAMES, total - c * FRAMES);
-    const base = Math.max(0, c * FRAMES * HOP - N / 2);
-    const [left, right] = await read(base, Math.min(len, ((c * FRAMES) + count) * HOP + N / 2));
-    for (let f = 0; f < count; f++) {
+    for (let f = 0; f < n; f++) {
       const from = (c * FRAMES + f) * HOP - N / 2 - base;
       for (let i = 0; i < N; i++) { const at = from + i; const inside = at >= 0 && at < left.length; re[i] = inside ? left[at] * win[i] : 0; im[i] = inside ? right[at] * win[i] : 0; }
       big.run(re, im); // los dos canales a la vez: uno en la parte real y otro en la imaginaria
@@ -85,9 +95,10 @@ export async function isolate(len, read, mask, onStep = null) {
       }
     }
     const part = await mask(mag);
-    for (let f = 0; f < count; f += 2) { // dos fotogramas por transformada
+    const out = new Float32Array(((n - 1) * HOP + N) / 2);
+    for (let f = 0; f < n; f += 2) { // dos fotogramas por transformada
       sr.fill(0); si.fill(0);
-      for (let g = 0; g < 2 && f + g < count; g++) {
+      for (let g = 0; g < 2 && f + g < n; g++) {
         const m = (f + g) * BINS; const s = (f + g) * 4 * (TOP + 1);
         for (let k = 1; k <= TOP; k++) {
           const a = part[m + k]; const b = part[FRAMES * BINS + m + k];
@@ -98,18 +109,87 @@ export async function isolate(len, read, mask, onStep = null) {
         }
       }
       small.run(sr, si, true);
-      for (let g = 0; g < 2 && f + g < count; g++) {
-        const to = ((c * FRAMES + f + g) * HOP - N / 2) / 2;
+      for (let g = 0; g < 2 && f + g < n; g++) {
+        const to = ((f + g) * HOP) / 2;
         const src = g ? si : sr;
-        for (let i = 0; i < N / 2; i++) if (to + i >= 0) out[to + i] += src[i] * win2[i];
+        for (let i = 0; i < N / 2; i++) out[to + i] += src[i] * win2[i];
       }
     }
-    if (onStep) await onStep(Math.min(1, ((c + 1) * FRAMES) / total));
+    const scale = 1 / (N * 1.5); // inversa sin dividir y ventanas solapadas a un cuarto
+    for (let i = 0; i < out.length; i++) out[i] *= scale;
+    return { at: (c * FRAMES * HOP - N / 2) / 2, out };
   }
-  const scale = 1 / (N * 1.5); // inversa sin dividir y ventanas solapadas a un cuarto
-  const voice = out.subarray(0, Math.ceil(len / 2));
-  for (let i = 0; i < voice.length; i++) voice[i] *= scale;
-  return voice;
+}
+
+// Reparte n trozos entre dos hilos. own(c) → Promise con lo hecho, que se da a put. mate, si lo hay, es el otro hilo:
+// { ready, do(c) → Promise, drop(c) }. Este empieza por delante y aquel por detrás, siempre con dos trozos más esperando, porque
+// mientras este calcula no puede atenderle. Cuando ya no queda nada por repartir, este hace los que el otro no ha empezado o
+// los que se le resisten: así, si el otro va lento o se cae, no hay que esperarle.
+// onStep(hecho, de 0 a 1) puede ser asíncrona, y si falla se deja todo.
+export async function share(n, own, mate, put, onStep = null) {
+  let a = 0; let b = n; let done = 0; let over = false; let halt = null;
+  let slow = 1000; // lo que tarda este hilo en un trozo
+  let wake = () => {};
+  const got = new Uint8Array(n);
+  const mine = new Set(); // los que ha acabado haciendo este
+  let away = [];          // los que tiene el otro, por orden
+  const keep = async (x, c) => {
+    if (over || got[c] || !x) return;
+    got[c] = 1;
+    done++;
+    put(x, c);
+    await onStep?.(done / n);
+  };
+  const theirs = async () => {
+    await mate.ready;
+    while (!over && a < b) {
+      const c = --b;
+      away.push(c);
+      const x = await mate.do(c);
+      away = away.filter((y) => y !== c);
+      await keep(x, c);
+      wake();
+    }
+  };
+  const lost = (e) => { if (e.code === 'stop') halt = e; else mate = null; wake(); };
+  if (mate) for (let i = 0; i < 3; i++) theirs().catch(lost);
+  try {
+    if (mate) await new Promise((r) => { setTimeout(r, 0); }); // lo suyo, por delante: luego este hilo estará ocupado
+    while (done < n) {
+      if (halt) throw halt;
+      let c = a < b ? a++ : -1;
+      if (c < 0) {
+        const left = away.filter((y) => !got[y] && !mine.has(y));
+        c = left.pop();
+        if (mate && !left.length) { // es el que está haciendo ahora mismo: se le da un poco más
+          await new Promise((r) => { wake = r; setTimeout(r, slow); });
+          if (halt || got[c] || !away.includes(c)) continue;
+        }
+        if (c == null) throw new Error('Falta un trozo');
+        mine.add(c);
+        mate?.drop(c);
+      }
+      const t = performance.now();
+      const x = await own(c);
+      slow = performance.now() - t;
+      await keep(x, c);
+    }
+  } finally {
+    over = true;
+    away.forEach((c) => mate?.drop(c));
+  }
+}
+
+// len: muestras de la canción, a 44.100 Hz. read(a, b) → Promise de [izquierdo, derecho] con las muestras de a hasta b: se piden
+// por trozos para no tener dos veces la canción en memoria. mask: ver Splitter. mate: ver share. Devuelve la voz en
+// un canal, a 22.050 Hz.
+export async function isolate(len, read, mask, onStep = null, mate = null) {
+  const voice = new Float32Array(Math.ceil(len / 2) + N);
+  const own = new Splitter();
+  const get = (c) => read(...own.span(len, c));
+  await share(pieces(len), async (c) => own.run(len, c, await get(c), mask), mate,
+    ({ at, out }) => { for (let i = Math.max(0, -at); i < out.length; i++) voice[at + i] += out[i]; }, onStep);
+  return voice.subarray(0, Math.ceil(len / 2));
 }
 
 // ───────────────────────── Lo que oye la red ─────────────────────────
@@ -129,14 +209,16 @@ const bank = (() => { // triángulos en la escala mel (HTK), como en su entrenam
   });
 })();
 export const melFrames = (n) => 1 + Math.floor(n / MHOP);
-// Fotogramas [from, to) → Float32Array de 128×(to-from), por bandas. Fuera de la canción, ceros.
-export function melOf(voice, from, to) {
-  const n = to - from; const total = melFrames(voice.length);
+// Fotogramas [from, to) → Float32Array de 128×(to-from), por bandas. Fuera de la canción, ceros. Puede bastar con un trozo de la
+// voz (melSpan): base es dónde empieza y len, lo que mide la voz entera.
+export const melSpan = (from, to, len) => [Math.max(0, from * MHOP - WIN), Math.min(len, to * MHOP + WIN)];
+export function melOf(voice, from, to, base = 0, len = voice.length) {
+  const n = to - from; const total = melFrames(len);
   const out = new Float32Array(MELS * n);
   const fft = melOf.fft ||= new FFT(WIN); const win = melOf.win ||= hann(WIN);
   const re = new Float32Array(WIN); const im = new Float32Array(WIN); const pow = [new Float32Array(WIN / 2 + 1), new Float32Array(WIN / 2 + 1)];
-  const last = voice.length - 1;
-  const at = (i) => voice[i < 0 ? Math.min(-i, last) : i > last ? Math.max(0, 2 * last - i) : i];
+  const last = len - 1;
+  const at = (i) => voice[(i < 0 ? Math.min(-i, last) : i > last ? Math.max(0, 2 * last - i) : i) - base];
   for (let f = 0; f < n; f += 2) {
     const a = (from + f) * MHOP - WIN / 2;
     for (let i = 0; i < WIN; i++) { re[i] = at(a + i) * win[i]; im[i] = at(a + MHOP + i) * win[i]; }

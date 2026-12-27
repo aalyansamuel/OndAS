@@ -12,7 +12,8 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
   3. Si tampoco está, la puedes **generar con IA** (Whisper) en el propio móvil, o escribirla o pegarla tú.
   Las que faltan se buscan **en segundo plano** cada vez que abres la app, siguiendo por donde iba.
 - **Letras a tiempo**: Onda escucha cada canción en el propio dispositivo y pone cada palabra en el momento en que se canta, aunque la letra sea de otra versión o venga sin tiempos. Mira [A tiempo con la voz](#a-tiempo-con-la-voz).
-- **18 estilos de letra** para elegir (karaoke, cine, neón, burbujas, cartel, máquina de escribir…), con tamaño, tipo de letra, color y fondo a tu gusto, y letra a pantalla completa.
+- **Cinco formatos de letra**: la canción entera por estrofas que se va marcando, karaoke, clásica, foco y elegante. Con tamaño, tipo de letra, color y fondo (portada, negro o blanco) a tu gusto, y a pantalla completa.
+- **También en horizontal**: al girar el móvil, la portada o la letra quedan a la izquierda y los botones a la derecha. La letra a pantalla completa ocupa todo el ancho.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum y también por frases de la letra.
 - **Copia de seguridad** de listas, favoritas y letras en un archivo JSON.
@@ -185,21 +186,29 @@ Las letras de internet suelen estar hechas para otra versión de la canción (la
 - Las letras que venían sin tiempos quedan sincronizadas.
 - Si la letra no es la de la canción, prueba con otras; si ninguna encaja, te avisa.
 
-Todo ocurre en tu dispositivo, en segundo plano y de una en una: primero la canción que suena, después las siguientes de la cola y luego el resto. La primera vez descarga 27 MB. Cada canción tarda unos segundos o algo más según el móvil, solo se hace una vez, y si cierras la app sigue por donde iba. **Ajustes** cuenta cuántas lleva. Para acabar cuanto antes, **Ajustes › Terminar todas ahora** deja la pantalla encendida hasta que no quede ninguna; mejor con el móvil cargando.
+Todo ocurre en tu dispositivo, en segundo plano y de una en una: primero la canción que suena, después las siguientes de la cola y luego el resto. La primera vez descarga 27 MB. Cada canción tarda unos segundos o algo más según el móvil, solo se hace una vez, y si cierras la app sigue por donde iba. Usa dos núcleos del procesador si el dispositivo tiene de sobra; si algún día se queda corto de memoria, pasa solo a uno. **Ajustes** cuenta cuántas lleva. Para acabar cuanto antes, **Ajustes › Terminar todas ahora** deja la pantalla encendida hasta que no quede ninguna; mejor con el móvil cargando.
 
 Medido con 40 canciones de licencia libre en español e inglés: el 97 % de las líneas entra a menos de medio segundo de cuando se canta. Funciona en español, inglés, portugués, francés, italiano, alemán, catalán, ruso y coreano; está más probado en los dos primeros. En otros alfabetos la letra se queda como viene. Las canciones de más de 9 minutos no se ajustan.
 
 Si alguna no te convence: **⋯ › Opciones de la letra › Volver a ajustar a la voz**, o **Cuadrar con la música** para hacerlo a mano. Si todas van un poco tarde o pronto, por ejemplo con auriculares Bluetooth, corrígelo de una vez en **Estilo de la letra › A tiempo**.
 
-### Estilos
+### Formatos
 
 Con la letra abierta, toca **Aa** (o **Ajustes › Estilo de la letra**). Lo que eliges se ve al momento con la canción que está sonando.
 
-| Con toda la letra a la vista | Frase a frase | Palabra a palabra |
-|---|---|---|
-| Karaoke, Clásica, Foco, Subrayador, Burbujas, Máquina | Cine, De bar, Arcade, Luminoso, A mano, Neón, Elegante, Setentas, Rebote, Cartel | Viral, Impacto |
+| Formato | Cómo se ve |
+| --- | --- |
+| **Estrofas** | La letra entera, separada en estrofas. Lo que se canta se va marcando palabra a palabra y la hoja solo se mueve al cambiar de estrofa. Toca un verso para ir a esa parte. |
+| **Karaoke** | Líneas grandes que suben y se llenan de color. |
+| **Clásica** | Líneas grandes; la que suena, encendida entera. |
+| **Foco** | Solo se ve nítida la línea que suena. |
+| **Elegante** | Una frase cada vez, en el centro. |
 
-**Sorpresa** usa un estilo distinto en cada canción. El botón de las flechas pone la letra a pantalla completa.
+El **fondo** puede ser la portada, negro o blanco. En blanco cambian también los botones y el color de la letra, para que se lea bien. El botón de las flechas pone la letra a pantalla completa.
+
+Si dejas la letra abierta, el reproductor se abrirá con ella la próxima vez. Mientras suena y la estás viendo, la pantalla no se apaga (en iPhone, con iOS 18.4 o posterior); si no la tocas en media hora, sí. Se puede desactivar en **Ajustes › No apagar la pantalla con la letra**.
+
+Si la letra no trae las estrofas separadas, Onda las deduce de las pausas al cantar, de los estribillos que se repiten y de la rima.
 
 ### Con IA
 
@@ -232,7 +241,7 @@ En **Ajustes › Qué IA usar** hay tres:
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.4.0`; por ejemplo, pásalo a `onda-2.4.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.5.0`; por ejemplo, pásalo a `onda-2.5.1`).
 
 ### Qué hay en cada archivo
 
@@ -244,6 +253,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `media.js`, `tags.js`, `bg-worker.js` | Leen las canciones y sus carátulas en segundo plano. |
 | `lyrics.js`, `names.js` | Buscan la letra en internet a partir del nombre de la canción. |
 | `subs.js`, `f-….woff2` | Los estilos de la letra y sus tipos de letra. |
+| `stanzas.js` | Reparte la letra en estrofas. |
 | `sync.js`, `align.js`, `align-worker.js`, `phones.js`, `en.txt` | Ajustan cada letra a la voz: escuchan la canción y la emparejan con los sonidos de cada palabra. |
 | `voz.onnx`, `letra-a.onnx`, `letra-b.onnx` | Las redes que separan la voz y reconocen los sonidos. |
 | `whisper-worker.js`, `cloud.js` | IA que escribe la letra: en el dispositivo y por internet. |
@@ -267,4 +277,4 @@ Letras de [LRCLIB](https://lrclib.net) y [lyrics.ovh](https://lyrics.ovh). Trans
 
 Para ajustar la letra a la voz: [Spleeter](https://github.com/deezer/spleeter) (Deezer, MIT) separa la voz y [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) (Jiawen Huang, MIT) reconoce los sonidos; los ejecuta [ONNX Runtime Web](https://onnxruntime.ai) (Microsoft, MIT). La pronunciación del inglés sale del [CMU Pronouncing Dictionary](http://www.speech.cs.cmu.edu/cgi-bin/cmudict).
 
-Tipos de letra de Google Fonts: Anton, Caveat, Doto, Fredoka, Instrument Serif, Pixelify Sans, Shrikhand y Tilt Neon (SIL Open Font License 1.1) y Special Elite (Apache 2.0). Las licencias completas están en `licencias.txt`.
+Tipos de letra de Google Fonts: Anton, Caveat, Fredoka, Instrument Serif, Pixelify Sans, Shrikhand y Tilt Neon (SIL Open Font License 1.1) y Special Elite (Apache 2.0). Las licencias completas están en `licencias.txt`.

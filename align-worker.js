@@ -1,5 +1,6 @@
 // align-worker.js — Escucha una canción y dice en qué momento se canta cada palabra de su letra. Trabaja en segundo plano.
-import { RATE, STEP, isolate, melOf, melFrames, fitLines, settle, retime } from './align.js';
+// Si el móvil tiene núcleos de sobra se abre dos veces: el segundo hilo solo ayuda, haciendo trozos sueltos de la canción.
+import { RATE, STEP, Splitter, isolate, share, melOf, melSpan, melFrames, fitLines, settle, retime } from './align.js';
 import { readLines, loadEnglish } from './phones.js';
 
 const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/'; // el mismo motor que usa la IA de las letras
@@ -32,33 +33,119 @@ async function load(say) {
     return all;
   };
   try {
-    ort ||= await import(/* @vite-ignore */ `${ORT}ort.wasm.min.mjs`);
-    ort.env.wasm.wasmPaths = { mjs: `${ORT}ort-wasm-simd-threaded.mjs`, wasm: `${ORT}ort-wasm-simd-threaded.wasm` };
-    ort.env.wasm.numThreads = 1;
-    const make = async (f) => ort.InferenceSession.create(await grab(f), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    await engine();
     const n = {};
-    for (const k of Object.keys(FILES)) n[k] = await make(FILES[k]); // de una en una: menos memoria
+    for (const k of Object.keys(FILES)) { // de una en una: menos memoria
+      const file = await grab(FILES[k]);
+      n[k] = await make(file);
+      if (k !== 'b') mate?.give(k, file); // al que ayuda se le pasa ya descargada
+    }
     nets = n;
   } catch (e) { e.code = 'load'; throw e; }
   return nets;
 }
-
+async function engine() {
+  ort ||= await import(/* @vite-ignore */ `${ORT}ort.wasm.min.mjs`);
+  ort.env.wasm.wasmPaths = { mjs: `${ORT}ort-wasm-simd-threaded.mjs`, wasm: `${ORT}ort-wasm-simd-threaded.wasm` };
+  ort.env.wasm.numThreads = 1;
+}
+const make = (file) => ort.InferenceSession.create(file, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
 const run = async (net, input) => (await net.run({ [net.inputNames[0]]: input }))[net.outputNames[0]];
+
+const mask = async (mag) => (await run(nets.voice, new ort.Tensor('float32', mag, [2, 1, 512, 1024]))).data;
+
+// Lo que oye la primera red en los fotogramas [a, a + n). voice: la voz desde la muestra base; len: lo que mide entera.
+async function listen(voice, a, n, base = 0, len = voice.length) {
+  const out = await run(nets.a, new ort.Tensor('float32', melOf(voice, a - 3, a + n + 3, base, len), [1, 1, 128, n + 6]));
+  const feat = out.data.slice(256, 256 + (n / 3) * 256);
+  out.dispose?.();
+  return feat;
+}
 
 // Qué sonido se oye en cada instante. Se mira por trozos para no llenar la memoria; la parte final necesita la canción entera.
 async function sounds(voice, say) {
   const T = Math.floor(melFrames(voice.length) / 3);
   const PART = 1536;
   const feat = new Float32Array(T * 256);
-  for (let a = 0; a < T * 3; a += PART) {
-    const n = Math.min(PART, T * 3 - a);
-    const out = await run(nets.a, new ort.Tensor('float32', melOf(voice, a - 3, a + n + 3), [1, 1, 128, n + 6]));
-    feat.set(out.data.subarray(256, 256 + (n / 3) * 256), (a / 3) * 256);
-    out.dispose?.();
-    await say?.(a / (T * 3));
-  }
+  const size = (c) => Math.min(PART, T * 3 - c * PART);
+  const other = mate && { ...mate, do: (c) => {
+    const [from, to] = melSpan(c * PART - 3, c * PART + size(c) + 3, voice.length);
+    const part = voice.slice(from, to);
+    return mate.ask(c, { job: 'listen', voice: part, a: c * PART, n: size(c), base: from, len: voice.length }, [part.buffer]);
+  } };
+  await share(Math.ceil((T * 3) / PART), (c) => listen(voice, c * PART, size(c)), other, (x, c) => feat.set(x, c * (PART / 3) * 256), say);
   const out = await run(nets.b, new ort.Tensor('float32', feat, [T, 1, 256]));
   return Float32Array.from(out.data);
+}
+
+// ─── El otro hilo ───
+let mate = null;
+// Desde el principal: { ready, give(red, archivo), ask(trozo, trabajo) → Promise, drop(trozo) }. Si se cae o no contesta, se sigue sin él.
+function hire(port) {
+  const jobs = new Map();
+  let seq = 0;
+  let on;
+  let no;
+  const me = {
+    ready: new Promise((yes, fail) => { on = yes; no = fail; }),
+    give(net, file) { port.postMessage({ net, file }, [file.buffer]); },
+    ask(c, msg, move = []) {
+      return new Promise((yes, fail) => {
+        const id = ++seq;
+        const timer = setTimeout(() => me.fail('No contesta'), 90000);
+        jobs.set(id, { c, yes, fail, timer });
+        port.postMessage({ ...msg, id }, move);
+      });
+    },
+    drop(c) { for (const [id, j] of jobs) if (j.c === c) port.postMessage({ drop: id }); },
+    fail(why) {
+      const e = new Error(why);
+      if (mate === me) { mate = null; postMessage({ type: 'alone' }); } // la página lo cierra, y con él la memoria que ocupa
+      no(e);
+      for (const j of jobs.values()) { clearTimeout(j.timer); j.fail(e); }
+      jobs.clear();
+    },
+  };
+  me.ready.catch(() => {});
+  port.onmessage = ({ data }) => {
+    if (data.error) { me.fail(data.error); return; }
+    if (data.ready) { on(); return; }
+    const j = jobs.get(data.id);
+    if (!j) return;
+    clearTimeout(j.timer);
+    jobs.delete(data.id);
+    j.yes(data.out);
+  };
+  return me;
+}
+// Desde el que ayuda: recibe las redes y va haciendo lo que le piden, por orden.
+function help(port) {
+  let line = Promise.resolve();
+  let own = null;
+  const drop = new Set();
+  const work = async (m) => {
+    await new Promise((r) => { setTimeout(r, 0); }); // por si mientras tanto han dicho que ya no hace falta
+    if (drop.delete(m.id)) { port.postMessage({ id: m.id, out: null }); return; }
+    if (m.net) {
+      await engine();
+      nets = { ...nets, [m.net]: await make(m.file) };
+      if (nets.voice && nets.a) port.postMessage({ ready: true });
+      return;
+    }
+    if (m.job === 'voice') {
+      own ||= new Splitter();
+      const parts = await read(m.song)(...own.span(m.len, m.c));
+      const out = parts && await own.run(m.len, m.c, parts, mask);
+      port.postMessage({ id: m.id, out }, out ? [out.out.buffer] : []);
+      return;
+    }
+    const out = await listen(m.voice, m.a, m.n, m.base, m.len);
+    port.postMessage({ id: m.id, out }, [out.buffer]);
+  };
+  port.onmessage = ({ data }) => {
+    if (data.drop) { drop.add(data.drop); return; }
+    line = line.then(() => work(data)).catch((e) => port.postMessage({ error: String(e?.message || e) }));
+  };
 }
 
 // Cuánto mejor encaja la letra que esa misma letra dicha al revés: la buena, casi siempre más del doble; otra cualquiera, igual.
@@ -122,24 +209,29 @@ async function match({ texts, times, speeds, one }) {
   return { rows, sure: round(sure), share: round(out.share), speed: round(out.speed), parts: out.parts, lang: read.lang, cover: round(sung / ready.length) };
 }
 
-// La canción la guarda la página, que la va mandando por trozos.
-let give = null;
-const read = (id) => (from, to) => new Promise((r) => { give = r; postMessage({ type: 'pcm', id, from, to }); });
+// La canción la guarda la página, que la va mandando por trozos a quien los pide.
+const asked = new Map();
+let ask = 0;
+const read = (id) => (from, to) => new Promise((r) => { asked.set(++ask, r); postMessage({ type: 'pcm', id, from, to, n: ask }); });
 let halt = 0; // trabajo que hay que dejar
 const breathe = (id) => new Promise((r) => { setTimeout(r, 0); }).then(() => { if (halt === id) throw Object.assign(new Error('Cancelado'), { code: 'stop' }); });
 
 onmessage = async ({ data }) => {
   const { id, key } = data;
-  if (data.type === 'pcm') { give?.(data.parts); give = null; return; }
+  if (data.type === 'pcm') { asked.get(data.n)?.(data.parts); asked.delete(data.n); return; }
   if (data.type === 'stop') { halt = id; return; }
+  if (data.type === 'mate') { mate = hire(data.port); return; }
+  if (data.type === 'alone') { mate?.fail('Se ha cerrado'); return; }
+  if (data.type === 'help') { help(data.port); return; }
   let shown = '';
   const say = (p) => { const s = `${p.phase}${p.progress}`; if (s !== shown) { shown = s; postMessage({ type: 'progress', id, ...p }); } };
   try {
     if (data.type === 'hear') {
       await load(say);
       last = { key: null, logp: null, voice: null };
-      const voice = await isolate(data.length, read(id), async (mag) => (await run(nets.voice, new ort.Tensor('float32', mag, [2, 1, 512, 1024]))).data,
-        (x) => { say({ phase: 'hear', progress: Math.round(x * 55) }); return breathe(id); });
+      asked.clear();
+      const other = mate && { ...mate, do: (c) => mate.ask(c, { job: 'voice', song: id, len: data.length, c }) };
+      const voice = await isolate(data.length, read(id), mask, (x) => { say({ phase: 'hear', progress: Math.round(x * 55) }); return breathe(id); }, other);
       const logp = await sounds(voice, (x) => { say({ phase: 'hear', progress: 55 + Math.round(x * 40) }); return breathe(id); });
       last = { key, logp, voice };
     }

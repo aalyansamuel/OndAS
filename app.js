@@ -4,7 +4,7 @@ import {
   parseLRC, toLRC, findLyrics, searchLyrics, otherLyrics, packResult, flat, plainOf, lyricTexts, snippet, timeLines, Transcriber, AI_MODELS, aiModel, SEARCH_V,
 } from './lyrics.js';
 import { Aligner, SYNC_V, SYNC_MAX, queryOf, linesOf, toWords, verdict, certain, score } from './sync.js';
-import { Subs, STYLES, SIZES, FONTS, COLORS, PLAIN, RANDOM, dress, faceReady, styleOf, specimen } from './subs.js';
+import { Subs, STYLES, SIZES, FONTS, COLORS, BACKS, dress, faceReady, styleOf, specimen, tidy, inkOf, onWhite } from './subs.js';
 import { readName, betterName } from './names.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
@@ -102,6 +102,8 @@ const S = {
     aiLang: 'auto',
     voice: !(navigator.deviceMemory <= 2), // ajustar cada letra a la voz de la canción (gasta medio giga mientras trabaja)
     subs: null,                           // estilo de la letra (ver subs.js)
+    lyOpen: false,                        // el reproductor se abre con la letra, si se dejó así
+    lyAwake: true,                        // no apagar la pantalla mientras se lee la letra
     theme: 'auto',
     songSort: 'added',
     iosTipDismissed: false,
@@ -579,7 +581,7 @@ function applyColors(color) {
 }
 
 function updateThemeColor() {
-  const c = playerOpen ? playerTint : (isDark() ? '#000000' : '#ffffff');
+  const c = playerOpen ? { black: '#000000', white: '#ffffff' }[$('#player').dataset.back] || playerTint : (isDark() ? '#000000' : '#ffffff');
   for (const m of $$('meta[name="theme-color"]')) m.setAttribute('content', c);
 }
 
@@ -615,18 +617,21 @@ function inTurn(fn) {
   return p;
 }
 
-// Con la pantalla bloqueada el móvil pausa la app, así que no se deja apagar mientras se importa mucho.
+// Con la pantalla bloqueada el móvil pausa la app, así que no se deja apagar mientras se importa mucho; ni mientras se lee la letra.
+const awakeFor = new Set(); // para qué tiene que seguir encendida
 let wakeLock = null;
-let wakeWanted = false;
 let wakePending = false;
-async function stayAwake(on) {
-  wakeWanted = on;
+function stayAwake(on, why = 'work') {
+  if (on) awakeFor.add(why); else awakeFor.delete(why);
+  return holdScreen();
+}
+async function holdScreen() {
   try {
-    if (on) {
+    if (awakeFor.size) {
       if (wakeLock || wakePending || !navigator.wakeLock || document.visibilityState !== 'visible') return;
       wakePending = true;
       const w = await navigator.wakeLock.request('screen').finally(() => { wakePending = false; });
-      if (!wakeWanted) { w.release().catch(() => {}); return; }
+      if (!awakeFor.size) { w.release().catch(() => {}); return; }
       wakeLock = w;
       w.addEventListener('release', () => { if (wakeLock === w) wakeLock = null; });
     } else if (wakeLock) {
@@ -1998,6 +2003,7 @@ function onPlayState() {
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = paused ? 'paused' : 'playing';
   updatePositionState();
   lyricsTick();
+  watchReading();
 }
 
 // ═════════════════════════ Letras ═════════════════════════
@@ -2472,6 +2478,8 @@ function vzTurn() {
 
 // Con la app detrás, la memoria que gasta podría cortar la música; y la IA y las importaciones necesitan el móvil para ellas.
 const vzFree = () => !document.hidden && !aiBusy() && !importing && S.settings.voice;
+// Con dos hilos se tarda casi la mitad. Hacen falta núcleos y memoria de sobra (los iPhone siempre dicen que tienen cuatro).
+const vzPair = () => !S.settings.voiceSolo && (navigator.hardwareConcurrency || 2) >= 4 && (navigator.deviceMemory || 8) >= 4;
 
 async function pumpVz() {
   if (VZ.run || !vzFree()) return;
@@ -2482,8 +2490,9 @@ async function pumpVz() {
     for (let t; vzFree() && (t = vzNext());) {
       Object.assign(VZ, { now: t.id, phase: 'decode', pct: 0 });
       paintVz();
+      aligner.pair = vzPair();
       try {
-        markVz(t.id);
+        markVz(aligner.pair ? `${t.id}|2` : t.id);
         if (VZ.awake) stayAwake(true);
         const t0 = performance.now();
         const said = await fitSong(t);
@@ -2602,6 +2611,7 @@ async function fitSong(t) {
 }
 
 // Si el móvil cierra la app por falta de memoria mientras escucha una canción, esa no se repite; a la tercera, se deja de hacer.
+// Si estaba usando dos hilos, la próxima vez usará uno, y esa vez no cuenta.
 const VZ_MARK = 'onda-voz';
 let vzMark = '';
 function markVz(id) {
@@ -2612,6 +2622,7 @@ function checkVzCrash() {
   let id = null;
   try { id = localStorage.getItem(VZ_MARK); localStorage.removeItem(VZ_MARK); } catch { /* nada */ }
   if (!id) return;
+  if (id.endsWith('|2')) { S.settings.voiceSolo = true; saveSettings(); return; }
   const t = S.tracks.get(id);
   if (t) { t.voz = { v: SYNC_V, ok: false }; saveSoon(t); }
   S.settings.voiceFell = (S.settings.voiceFell || 0) + 1;
@@ -3717,9 +3728,10 @@ VIEWS.settings = () => {
       <div class="ly-job">${lyCells()}</div>
     </div>
     <div class="group">
-      <button class="cell action" data-act="subs-open"><span class="grow">Estilo de la letra<small>Karaoke, cine, neón, burbujas y muchos más.</small></span><span class="val">${st.subs?.style === RANDOM ? 'Sorpresa' : styleOf(st.subs?.style).name}</span>${icon('back', 'chev')}</button>
+      <button class="cell action" data-act="subs-open"><span class="grow">Estilo de la letra<small>Estrofas, karaoke, clásica, foco y elegante.</small></span><span class="val">${styleOf(st.subs?.style).name}</span>${icon('back', 'chev')}</button>
       ${sw('voice', 'Ajustar cada letra a la voz', 'Onda escucha tus canciones y pone cada palabra en su momento, aunque la letra sea de otra versión. La primera vez descarga 27 MB.')}
       <div class="ly-job vz-job">${vzCell()}</div>
+      ${navigator.wakeLock ? sw('lyAwake', 'No apagar la pantalla con la letra', 'Mientras suena la canción y ves su letra.') : ''}
     </div>
     <div class="group">
       ${sw('autoAI', 'Generar con IA si no aparecen', 'Al poner una canción que no está en internet, la IA la escucha y escribe su letra.')}
@@ -3758,7 +3770,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.4.1. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.5. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -3974,6 +3986,14 @@ function coverCard(t) {
   return el;
 }
 
+// Con el móvil en horizontal, las portadas que se cruzan no pasan por encima de los botones (.sliding).
+let slideTimer = 0;
+function sliding(ms = 900) {
+  clearTimeout(slideTimer);
+  $('.p-stage').classList.add('sliding');
+  if (ms) slideTimer = setTimeout(() => $('.p-stage').classList.remove('sliding'), ms);
+}
+
 function setCover(t, dir) {
   const box = $('.p-slide');
   const cur = box.lastElementChild;
@@ -3987,6 +4007,7 @@ function setCover(t, dir) {
   const el = coverCard(t);
   box.append(el);
   if (!cur || !dir || lyricsMode) return;
+  sliding();
   const w = box.clientWidth + 48;
   cur.style.transform = tf(-dir * w, 0, 0.92);
   spring(el, { x: [dir * w, 0], s: [0.92, 1] }, SPRING.page);
@@ -4281,6 +4302,7 @@ function openPlayer({ velocity = 0 } = {}) {
   setBackdrop(curTrack());
   updateProgress();
   if (lyricsMode) renderLyrics();
+  watchReading();
   if (document.hidden) playerRest(1);
   else if (calm()) { fade(pl, 0, 1, 160); playerRest(1); }
   else movePlayer(1, velocity);
@@ -4294,6 +4316,7 @@ function dismissPlayer({ velocity = 0, native = false } = {}) {
   pl.setAttribute('aria-hidden', 'true');
   if (!sheet) document.body.classList.remove('lock');
   stopLyrics();
+  watchReading();
   updateThemeColor();
   if (native || document.hidden) {
     if (PM.geo) for (const [el] of playerParts()) stop(el);
@@ -4352,6 +4375,7 @@ const swipe = {
     this.cur = box.lastElementChild;
     for (const c of [...box.children]) { stop(c); if (c !== this.cur) c.remove(); }
     this.side = {};
+    sliding(0);
   },
   neighbour(dir) {
     if (this.side[dir] !== undefined) return this.side[dir];
@@ -4371,6 +4395,7 @@ const swipe = {
     if (other) other.style.transform = tf(-dir * this.w);
   },
   end(dx, vx, cancelled) {
+    sliding();
     const dir = dx < 0 ? 1 : -1;
     const { cur, w, box, x = 0 } = this;
     const el = this.side[dir];
@@ -4452,18 +4477,38 @@ let lyBack = 0;
 let lyRenderToken = 0;
 const lyNow = () => curTime() + lyOffset + (S.settings.subs?.shift || 0);
 
-// El estilo de la letra. Con «Sorpresa», cada canción tiene siempre el suyo. Para cuadrarla a mano hace falta ver las líneas.
-function subsFor(t) {
-  const o = { ...PLAIN, ...S.settings.subs };
-  if (lySync) return { ...o, style: 'clasica' };
-  if (o.style === RANDOM) { let n = 7; for (const c of String(t?.id)) n = (n * 31 + c.charCodeAt(0)) >>> 0; o.style = STYLES[n % STYLES.length].id; }
-  return o;
-}
-// El color de la portada, aclarado para que se lea sobre fondo oscuro.
-function coverTint() {
+// El estilo de la letra. Para cuadrarla a mano hace falta ver las líneas.
+const subsNow = () => tidy(S.settings.subs);
+const subsFor = () => (lySync ? { ...subsNow(), style: 'clasica' } : subsNow());
+// El color de la portada, aclarado para que se lea sobre fondo oscuro u oscurecido para el blanco.
+function coverTint(back) {
   if (!currentColor) return '';
   const [h, k] = hexToHsl(currentColor);
+  if (back === 'white') return onWhite(h, k);
   return k < 14 ? '#ffffff' : `hsl(${h} ${Math.max(58, Math.min(92, k + 14))}% 76%)`;
+}
+// El fondo de la letra, que en blanco cambia también el color de todo lo del reproductor.
+function setBack(back) {
+  if (back) pl.dataset.back = back; else delete pl.dataset.back;
+  updateThemeColor();
+}
+
+// Mientras suena la canción y se ve su letra, la pantalla no se apaga. Si nadie la toca en media hora, ya no: igual está olvidada.
+const READ_MAX = 30 * 60000;
+let lastHand = Date.now(); // última vez que se ha tocado
+let readTimer = 0;
+function watchReading(ms = audio.paused ? 5000 : 300) {
+  clearTimeout(readTimer);
+  readTimer = setTimeout(() => {
+    const left = lastHand + READ_MAX - Date.now();
+    const on = S.settings.lyAwake && playerOpen && lyricsMode && !audio.paused && !document.hidden && !lyBox.classList.contains('is-empty') && left > 0;
+    stayAwake(on, 'read');
+    if (on) watchReading(left + 1000);
+  }, ms);
+}
+function handOn() {
+  lastHand = Date.now();
+  if (playerOpen && lyricsMode && !awakeFor.has('read')) watchReading();
 }
 
 function setLyricsMode(on, animate = false) {
@@ -4479,8 +4524,10 @@ function setLyricsMode(on, animate = false) {
   $('.p-compact').hidden = !on;
   $('.p-lyrics-btn').classList.toggle('on', on);
   $('.p-lyrics-btn').setAttribute('aria-pressed', on);
+  if (S.settings.lyOpen !== on) { S.settings.lyOpen = on; saveSettings(); }
   paintContext();
-  if (on) renderLyrics(); else { delete pl.dataset.back; stopLyrics(); setFullLyrics(false); if (playerOpen) whenFree(marquee); }
+  watchReading();
+  if (on) { if (playerOpen) renderLyrics(); } else { setBack(''); stopLyrics(); setFullLyrics(false); if (playerOpen) whenFree(marquee); }
   $('.p-fly')?.remove();
   if (!from) return;
   if (on) {
@@ -4575,8 +4622,7 @@ async function renderLyrics() {
   const queued = AIQ.list.findIndex((x) => x.id === id);
   const job = jobs.get(id) || (queued >= 0 && noLyrics(t) ? { kind: 'ai', phase: 'queue', n: queued } : null);
   const rec = job ? null : await getLyricsRec(id);
-  const o = subsFor(t);
-  const art = rec && styleOf(o.style).cover && t.artId ? await loadArt(t.artId, 'full').catch(() => null) : null;
+  const o = subsFor();
   if (rec) await Promise.race([faceReady(o), sleep(500)]);
   if (token !== lyRenderToken || P.cur !== id) return;
   const parsed = !job && rec && !rec.instrumental ? parseLRC(rec.lrc || rec.plain) : null;
@@ -4588,7 +4634,8 @@ async function renderLyrics() {
   if (read == null) { lyUser = 0; lyBox.classList.remove('free'); }
   lyBox.dataset.id = id;
   lyBox.classList.toggle('is-empty', !parsed);
-  pl.dataset.back = o.back;
+  watchReading();
+  setBack(o.back);
   const put = (html) => { if (lyBox.classList.contains('is-empty') && same) morph(lyBox, html); else lyBox.innerHTML = html; };
   if (job) { put(jobHTML(job)); return; }
   if (rec && rec.instrumental) { put('<div class="ly-empty"><h3>Instrumental</h3><p>Esta canción no tiene letra.</p></div>'); return; }
@@ -4598,13 +4645,13 @@ async function renderLyrics() {
   const lines = linesOf(rec, curDuration());
   if (lines) {
     lyOffset = rec.offset || 0;
-    subs.show(lines, o, { head, foot, cover: art ? art.url('full') : '', tint: coverTint(), name: unknownArtist(t) });
+    subs.show(lines, o, { head, foot, tint: coverTint(o.back) });
     syncLyrics(true, true);
     if (read != null) lyBox.scrollTop = read;
     lyricsTick();
   } else {
-    dress(lyBox, { ...o, style: 'clasica' }, coverTint());
-    lyBox.innerHTML = `${head}<p class="ly-plain">${esc(parsed.plain)}</p>${foot}`;
+    dress(lyBox, { ...o, style: 'clasica' }, coverTint(o.back));
+    lyBox.innerHTML = `${head}<p class="ly-plain${o.style === 'estrofas' ? ' small' : ''}">${esc(parsed.plain)}</p>${foot}`;
     lyBox.scrollTop = read ?? 0;
   }
 }
@@ -4620,7 +4667,7 @@ function endSync() {
   lySync = 0;
   lyBox.classList.remove('syncing', 'free');
   toastEl.classList.remove('show');
-  if (lyricsMode && lyBox.dataset.s !== subsFor(curTrack()).style) renderLyrics(); // vuelve a su estilo
+  if (lyricsMode && lyBox.dataset.s !== subsFor().style) renderLyrics(); // vuelve a su estilo
 }
 async function syncTo(t) {
   const id = P.cur;
@@ -5054,7 +5101,7 @@ async function lyricsOptions() {
   const t = S.tracks.get(id);
   const heard = !!rec?.words;
   openSheet(`${sheetHead(t)}<div class="sheet-body">
-    ${sheetItem('aa', 'Estilo de la letra', 'subs-open', {}, '', 'Karaoke, cine, neón, burbujas y muchos más')}
+    ${sheetItem('aa', 'Estilo de la letra', 'subs-open', {}, '', 'Formato, tamaño, color y fondo')}
     ${rec && !rec.instrumental ? sheetItem('voice', heard ? 'Volver a ajustar a la voz' : 'Ajustar a la voz', 'ly-fit', { id }, '', heard ? 'Ya está ajustada, palabra por palabra' : 'Onda escucha la canción y pone cada palabra en su momento') : ''}
     ${synced ? sheetItem('clock', 'Cuadrar con la música', 'ly-sync', {}, '', 'Toca la línea que esté sonando y se ajusta toda la letra') : ''}
     ${sheetItem('search', rec ? 'Buscar otra letra' : 'Buscar la letra', 'ly-search', { id })}
@@ -5070,21 +5117,19 @@ async function lyricsOptions() {
 // Arriba, una muestra que se mueve: la letra de la canción que suena o, si no hay, una frase de ejemplo.
 const DEMO = [['Elige cómo quieres verla', 0.2], ['palabra por palabra', 2.7], ['al ritmo de tu música', 4.7], ['', 7.2], ['Y cámbiala cuando quieras', 9.6]];
 const demo = { subs: null, lines: null, timer: 0, own: false, from: 0, len: 1, t0: 0 };
-const subsNow = () => ({ ...PLAIN, ...S.settings.subs });
 
-function stopDemo() { clearTimeout(demo.timer); demo.subs?.clear(); demo.subs = null; }
+// La muestra no se vacía al cerrar: la hoja aún se está yendo y se vería cambiar de aspecto.
+function stopDemo() { clearTimeout(demo.timer); demo.subs = null; }
 
 async function showDemo() {
-  const box = $('.subs-demo');
+  const box = $('.subs-box');
   if (!box) return;
-  const t = curTrack();
-  const o = subsFor(t);
-  const art = styleOf(o.style).cover && t?.artId ? await loadArt(t.artId, 'full').catch(() => null) : null;
+  const o = subsNow();
   await Promise.race([faceReady(o), sleep(500)]);
   if (!demo.subs) return;
   box.dataset.back = o.back;
   for (const k of ['--p1', '--p2']) box.style.setProperty(k, pl.style.getPropertyValue(k));
-  demo.subs.show(demo.lines, o, { cover: art ? art.url('full') : '', tint: coverTint(), name: t ? unknownArtist(t) : 'Onda' });
+  demo.subs.show(demo.lines, o, { tint: coverTint(o.back) });
   tickDemo(true);
 }
 
@@ -5114,25 +5159,25 @@ async function subsSheet() {
   }
   Object.assign(demo, { lines, t0: performance.now(), last: 0 });
   const o = subsNow();
-  const st = styleOf(subsFor(t).style);
+  const st = styleOf(o.style);
   const seg = (k, list, on) => `<div class="seg grow" data-k="${k}">${list.map(([v, html, label]) => `<button data-act="subs-set" data-v="${v}" class="${on === v ? 'on' : ''}" aria-pressed="${on === v}"${label ? ` aria-label="${label}"` : ''}>${html}</button>`).join('')}</div>`;
   openSheet(`<div class="sheet-head"><div class="grow"><h3>Estilo de la letra</h3><p>Se aplica a todas las canciones</p></div><button class="btn small" data-act="subs-reset">Restablecer</button></div>
-    <div class="p-lyrics subs-demo" aria-hidden="true"></div>
+    <div class="subs-box" aria-hidden="true"><div class="p-lyrics subs-demo"></div></div>
     <div class="sheet-body subs-body">
-      <div class="subs-grid" data-k="style">${[...STYLES, { id: RANDOM, name: 'Sorpresa' }].map((x) => `<button class="subs-tile${x.id === RANDOM ? ' wide' : ''}${o.style === x.id ? ' on' : ''}" data-act="subs-set" data-v="${x.id}" aria-pressed="${o.style === x.id}" aria-label="${x.name}">${x.id === RANDOM ? '<span class="lucky" aria-hidden="true">Sorpresa<small>Un estilo distinto en cada canción</small></span>' : specimen(x)}</button>`).join('')}</div>
+      <div class="subs-grid" data-k="style">${STYLES.map((x) => `<button class="subs-tile${o.style === x.id ? ' on' : ''}" data-act="subs-set" data-v="${x.id}" aria-pressed="${o.style === x.id}" aria-label="${x.name}">${specimen(x)}</button>`).join('')}</div>
       <div class="group-title">Tamaño</div>
       <div class="group"><div class="cell">${seg('size', SIZES.map(([v, , label], i) => [v, `<span style="font-size:${13 + i * 4}px;font-weight:700">A</span>`, label]), o.size)}</div></div>
       <div class="group-title">Tipo de letra</div>
       <div class="chips" data-k="font">${FONTS.map(([v, name, css]) => `<button class="chip${o.font === v ? ' on' : ''}" data-act="subs-set" data-v="${v}" aria-pressed="${o.font === v}"${css ? ` style='font-family:${css}'` : ''}>${name}</button>`).join('')}</div>
       <div class="group-title" style="margin-top:10px">Color</div>
-      <div class="chips dots" data-k="color">${COLORS.map(([v, name]) => `<button class="dot${v ? '' : ' auto'}${o.color === v ? ' on' : ''}" data-act="subs-set" data-v="${v}" aria-pressed="${o.color === v}" aria-label="${name}" style="${v ? `background:${v === 'cover' ? coverTint() || '#fff' : v}` : ''}">${v === 'cover' ? icon('disc') : v ? '' : 'Auto'}</button>`).join('')}</div>
+      <div class="chips dots" data-k="color">${COLORS.map(([v, name]) => `<button class="dot${v ? '' : ' auto'}${o.color === v ? ' on' : ''}" data-act="subs-set" data-v="${v}" aria-pressed="${o.color === v}" aria-label="${name}" style="${dotInk(v, o.back)}">${v === 'cover' ? icon('disc') : v ? '' : 'Auto'}</button>`).join('')}</div>
       <div class="group-title" style="margin-top:10px">Colocación</div>
       <div class="group">
-        <div class="cell">${seg('align', [['left', 'Izquierda'], ['center', 'Centro'], ['right', 'Derecha']], o.align || (st.kind === 'list' ? 'left' : 'center'))}</div>
-        <label class="cell"><span class="grow">Todo en mayúsculas</span><span class="switch"><input type="checkbox" switch data-subs="caps"${o.caps ?? st.caps ? ' checked' : ''}><span></span></span></label>
+        <div class="cell">${seg('align', [['left', 'Izquierda'], ['center', 'Centro'], ['right', 'Derecha']], o.align || (st.kind === 'stage' ? 'center' : 'left'))}</div>
+        <label class="cell"><span class="grow">Todo en mayúsculas</span><span class="switch"><input type="checkbox" switch data-subs="caps"${o.caps ? ' checked' : ''}><span></span></span></label>
       </div>
       <div class="group-title">Fondo</div>
-      <div class="group"><div class="cell">${seg('back', [['', 'Portada'], ['dark', 'Oscuro'], ['black', 'Negro']], o.back)}</div></div>
+      <div class="group"><div class="cell">${seg('back', BACKS, o.back)}</div></div>
       <div class="group-title">A tiempo</div>
       <div class="group"><div class="cell"><span class="grow">Adelantar todas las letras<small>Por si van siempre tarde o pronto, por ejemplo con auriculares Bluetooth.</small></span>
         <span class="step"><button data-act="subs-shift" data-d="-0.1" aria-label="Menos">${icon('minus')}</button><b>${shiftText(o.shift)}</b><button data-act="subs-shift" data-d="0.1" aria-label="Más">${icon('plus')}</button></span></div></div>
@@ -5144,21 +5189,24 @@ async function subsSheet() {
   if (on) body.scrollTop = on.offsetTop - body.offsetTop - 100;
   showDemo();
 }
+// Los colores se enseñan como se van a ver: sobre blanco, más oscuros.
+const dotInk = (v, back) => (v ? `background:${inkOf(v, back, coverTint(back))}${back === 'white' ? ';color:#fff' : ''}` : '');
 const shiftText = (n) => (n ? `${n > 0 ? '+' : ''}${nf1.format(n)} s` : '0 s');
 
 function setSubs(change) {
   S.settings.subs = { ...S.settings.subs, ...change };
   saveSettings();
   const o = subsNow();
-  const st = styleOf(subsFor(curTrack()).style);
+  const st = styleOf(o.style);
   for (const b of $$('[data-act="subs-set"]', sheet?.el)) {
     const k = b.parentElement.dataset.k;
-    const on = b.dataset.v === (k === 'align' ? o.align || (st.kind === 'list' ? 'left' : 'center') : o[k]);
+    const on = b.dataset.v === (k === 'align' ? o.align || (st.kind === 'stage' ? 'center' : 'left') : o[k]);
     b.classList.toggle('on', on);
+    if (k === 'color') b.style.cssText = dotInk(b.dataset.v, o.back);
     b.setAttribute('aria-pressed', on);
   }
   const caps = $('[data-subs="caps"]');
-  if (caps) caps.checked = !!(o.caps ?? st.caps);
+  if (caps) caps.checked = !!o.caps;
   const n = $('.step b');
   if (n) n.textContent = shiftText(o.shift);
   if ('style' in change || !sheet) NAV.stacks[NAV.tab].forEach((e) => { if (e.v === 'settings') e.stale = true; });
@@ -5389,7 +5437,7 @@ async function saveInfo(id, data) {
 
 const pluck = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
 const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute'];
-const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'cleanup', 'cleanupName', 'brought'];
+const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought'];
 
 // Todo menos el audio. names y prints (nombre y huella con los que sale cada canción) solo van cuando también sale la música.
 async function backupData({ names = null, prints = {} } = {}) {
@@ -6301,6 +6349,7 @@ function wireEvents() {
     saveSettings();
     if (key === 'aiModel') { aiAsked = false; render(); }
     if (key === 'folderAuto' && input.checked) checkFolder();
+    if (key === 'lyAwake') watchReading(0);
     if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); }
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
     if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
@@ -6369,13 +6418,16 @@ function wireEvents() {
   const touched = () => { lastTouch = Date.now(); };
   document.addEventListener('touchstart', touched, { passive: true });
   window.addEventListener('scroll', touched, { passive: true });
+  document.addEventListener('pointerdown', handOn, { passive: true, capture: true });
+  document.addEventListener('click', () => { if (awakeFor.size) holdScreen(); }, { capture: true }); // en iPhone, a veces solo se concede al tocar
 
   document.addEventListener('visibilitychange', () => {
     clearTimeout(trimTimer);
     if (aiMark) markAI(document.hidden ? `${aiMark}|` : aiMark);
     if (vzMark) markVz(vzMark);
     if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); reloadIfNew(); trimTimer = setTimeout(trimMemory, 4000); return; }
-    if (wakeWanted) stayAwake(true);
+    if (awakeFor.size) holdScreen();
+    handOn();
     LY.wake?.();
     pumpLyrics();
     updateProgress();
@@ -6390,7 +6442,8 @@ function wireEvents() {
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      if (subs.units && lyricsMode) { subs.measure(); syncLyrics(true, true); }
+      if (subs.units && lyricsMode) { subs.measure(); syncLyrics(true, true); } else if (playerOpen) marquee();
+      if (demo.subs) showDemo();
       if (window.innerWidth === width) return;
       width = window.innerWidth;
       render(); // cambia el número de columnas
@@ -6538,6 +6591,7 @@ async function init() {
   applyTheme();
   updateTabs();
   updateControls();
+  if (S.settings.lyOpen) setLyricsMode(true);
   if (last) {
     pendingSeek = last.at;
     updateMini();

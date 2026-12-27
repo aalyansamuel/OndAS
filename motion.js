@@ -22,6 +22,7 @@ export const SPRING = {
   player: { response: 0.42, damping: 0.9 },
   snap: { response: 0.3, damping: 0.86 },
   lyric: { response: 0.62, damping: 0.94 },
+  verse: { response: 0.7, damping: 1 },
   bouncy: { response: 0.34, damping: 0.55 },
 };
 

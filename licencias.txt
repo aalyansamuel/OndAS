@@ -70,7 +70,6 @@ Tipos de letra con licencia SIL Open Font License 1.1:
 
 f-anton.woff2 — Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)
 f-caveat.woff2 — Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
-f-doto.woff2 — Copyright 2024 The Doto Project Authors (https://github.com/oliverlalan/Doto)
 f-fredoka.woff2 — Copyright 2016 The Fredoka Project Authors (https://github.com/hafontia/Fredoka-One)
 f-instrument-serif.woff2 — Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
 f-pixelify-sans.woff2 — Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans)
