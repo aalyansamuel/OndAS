@@ -142,6 +142,7 @@ export async function processFile(f, key, known, at = Date.now()) {
     trackNo: tags.trackNo || null,
     discNo: tags.discNo || null,
     duration: tags.duration || null,
+    ...(tags.secs != null ? { secs: tags.secs } : {}), // lo que dura de verdad, si el archivo va por trozos
     size: f.size,
     type,
     fileName: f.name || '',

@@ -11,6 +11,8 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
   2. Si no, se busca sola en internet, en [LRCLIB](https://lrclib.net) (letras sincronizadas gratuitas) y lyrics.ovh. Entiende títulos como «The Anthem - Pitbull feat, Lil Jon (Official Video)», aunque el artista del archivo sea el nombre de un canal.
   3. Si tampoco está, la puedes **generar con IA** (Whisper) en el propio móvil, o escribirla o pegarla tú.
   Las que faltan se buscan **en segundo plano** cada vez que abres la app, siguiendo por donde iba.
+- **Letras a tiempo**: Onda escucha cada canción en el propio dispositivo y pone cada palabra en el momento en que se canta, aunque la letra sea de otra versión o venga sin tiempos. Mira [A tiempo con la voz](#a-tiempo-con-la-voz).
+- **18 estilos de letra** para elegir (karaoke, cine, neón, burbujas, cartel, máquina de escribir…), con tamaño, tipo de letra, color y fondo a tu gusto, y letra a pantalla completa.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum y también por frases de la letra.
 - **Copia de seguridad** de listas, favoritas y letras en un archivo JSON.
@@ -174,7 +176,30 @@ Arrastra canciones a la carpeta `Onda` de tu Dropbox en el ordenador, o súbelas
 - Con **Ajustes › Buscar letras automáticamente** activado, Onda busca las letras de las canciones nuevas y todas las que falten. Va a una consulta por segundo, que es lo que admite el servicio: unas 25 canciones por minuto. Puedes seguir usando la app; si la cierras o te quedas sin conexión, sigue la próxima vez.
 - Las letras que hizo la IA se vuelven a buscar en internet y, si aparecen, se cambian por las buenas. Las que hayas escrito o corregido tú no se tocan.
 - Si una letra no es la de la canción: **⋯ › Opciones de la letra › Buscar otra letra**. Si la borras, no vuelve sola.
-- Si va adelantada o retrasada: **⋯ › Opciones de la letra › Cuadrar con la música** y toca la línea que esté sonando.
+
+### A tiempo con la voz
+
+Las letras de internet suelen estar hechas para otra versión de la canción (la del disco, no la del vídeo o el remix) y por eso van adelantadas o atrasadas. Con **Ajustes › Ajustar cada letra a la voz** activado, Onda separa la voz de la música, reconoce los sonidos y los empareja con la letra:
+
+- Cada palabra queda en su momento, también en versiones recortadas, alargadas, aceleradas o con partes repetidas.
+- Las letras que venían sin tiempos quedan sincronizadas.
+- Si la letra no es la de la canción, prueba con otras; si ninguna encaja, te avisa.
+
+Todo ocurre en tu dispositivo, en segundo plano y de una en una: primero la canción que suena, después las siguientes de la cola y luego el resto. La primera vez descarga 27 MB. Cada canción tarda unos segundos o algo más según el móvil, solo se hace una vez, y si cierras la app sigue por donde iba. **Ajustes** cuenta cuántas lleva. Para acabar cuanto antes, **Ajustes › Terminar todas ahora** deja la pantalla encendida hasta que no quede ninguna; mejor con el móvil cargando.
+
+Medido con 40 canciones de licencia libre en español e inglés: el 97 % de las líneas entra a menos de medio segundo de cuando se canta. Funciona en español, inglés, portugués, francés, italiano, alemán, catalán, ruso y coreano; está más probado en los dos primeros. En otros alfabetos la letra se queda como viene. Las canciones de más de 9 minutos no se ajustan.
+
+Si alguna no te convence: **⋯ › Opciones de la letra › Volver a ajustar a la voz**, o **Cuadrar con la música** para hacerlo a mano. Si todas van un poco tarde o pronto, por ejemplo con auriculares Bluetooth, corrígelo de una vez en **Estilo de la letra › A tiempo**.
+
+### Estilos
+
+Con la letra abierta, toca **Aa** (o **Ajustes › Estilo de la letra**). Lo que eliges se ve al momento con la canción que está sonando.
+
+| Con toda la letra a la vista | Frase a frase | Palabra a palabra |
+|---|---|---|
+| Karaoke, Clásica, Foco, Subrayador, Burbujas, Máquina | Cine, De bar, Arcade, Luminoso, A mano, Neón, Elegante, Setentas, Rebote, Cartel | Viral, Impacto |
+
+**Sorpresa** usa un estilo distinto en cada canción. El botón de las flechas pone la letra a pantalla completa.
 
 ### Con IA
 
@@ -191,8 +216,8 @@ En **Ajustes › Qué IA usar** hay tres:
 - La IA del dispositivo se descarga la primera vez. Puede tardar tanto como dura la canción y gasta batería.
 - Si el móvil se queda sin memoria con la precisa, Onda pasa sola a la rápida.
 - Para la IA por internet, crea una cuenta en [console.groq.com](https://console.groq.com/keys), copia una clave en **API Keys** y pégala en Onda. La cuenta gratuita tiene un límite por hora y por día.
-- Si una letra está escrita pero sin sincronizar, **Sincronizar con IA** le pone los tiempos sin cambiar el texto.
-- **Ajustes › Generar con IA las que no están en internet** las hace todas seguidas.
+- Lo que escribe la IA también se ajusta después a la voz.
+- **Ajustes › Generar con IA las que no están en internet** las hace todas seguidas. Si cierras la app, sigue la próxima vez.
 - Si ya no la usas, **Ajustes › Almacenamiento › Borrar la IA descargada** recupera ese espacio.
 
 ## Privacidad
@@ -200,13 +225,14 @@ En **Ajustes › Qué IA usar** hay tres:
 - La música, las listas y las letras viven en el almacenamiento del navegador de cada dispositivo. No hay servidor ni cuentas.
 - Para buscar letras, la app envía a LRCLIB y a lyrics.ovh el título, el artista y la duración de la canción.
 - Si conectas Dropbox, Onda solo habla con Dropbox desde tu dispositivo para leer la carpeta que elijas; no hay ningún servidor intermedio.
+- Las letras se ajustan a la voz en el propio dispositivo: el audio no sale de él.
 - La transcripción con IA se hace en el propio dispositivo y el audio no sale de él, salvo que elijas la IA por internet: entonces la canción se envía a Groq. La clave se guarda solo en tu dispositivo y no sale en la copia de seguridad.
 
 ## Actualizar la app
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.3.1`; por ejemplo, pásalo a `onda-2.3.2`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.4.0`; por ejemplo, pásalo a `onda-2.4.1`).
 
 ### Qué hay en cada archivo
 
@@ -217,6 +243,9 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `view.js` | Pinta solo lo que cambia y solo las filas que se ven. |
 | `media.js`, `tags.js`, `bg-worker.js` | Leen las canciones y sus carátulas en segundo plano. |
 | `lyrics.js`, `names.js` | Buscan la letra en internet a partir del nombre de la canción. |
+| `subs.js`, `f-….woff2` | Los estilos de la letra y sus tipos de letra. |
+| `sync.js`, `align.js`, `align-worker.js`, `phones.js`, `en.txt` | Ajustan cada letra a la voz: escuchan la canción y la emparejan con los sonidos de cada palabra. |
+| `voz.onnx`, `letra-a.onnx`, `letra-b.onnx` | Las redes que separan la voz y reconocen los sonidos. |
 | `whisper-worker.js`, `cloud.js` | IA que escribe la letra: en el dispositivo y por internet. |
 | `db.js`, `db-schema.js` | Guardan la música en el dispositivo. |
 | `folder.js` | Carpeta vinculada: qué hay dentro y qué ha cambiado. |
@@ -235,3 +264,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 ## Créditos
 
 Letras de [LRCLIB](https://lrclib.net) y [lyrics.ovh](https://lyrics.ovh). Transcripción con Whisper (OpenAI) mediante [Transformers.js](https://github.com/huggingface/transformers.js) de Hugging Face.
+
+Para ajustar la letra a la voz: [Spleeter](https://github.com/deezer/spleeter) (Deezer, MIT) separa la voz y [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) (Jiawen Huang, MIT) reconoce los sonidos; los ejecuta [ONNX Runtime Web](https://onnxruntime.ai) (Microsoft, MIT). La pronunciación del inglés sale del [CMU Pronouncing Dictionary](http://www.speech.cs.cmu.edu/cgi-bin/cmudict).
+
+Tipos de letra de Google Fonts: Anton, Caveat, Doto, Fredoka, Instrument Serif, Pixelify Sans, Shrikhand y Tilt Neon (SIL Open Font License 1.1) y Special Elite (Apache 2.0). Las licencias completas están en `licencias.txt`.

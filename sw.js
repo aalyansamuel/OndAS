@@ -2,8 +2,9 @@
    Si cambias algún archivo de la app, sube el número de VERSION para que se actualice. */
 importScripts('./db-schema.js');
 
-const VERSION = 'onda-2.3.1';
-const CDN_CACHE = 'onda-cdn';
+const VERSION = 'onda-2.4.0';
+const CDN_CACHE = 'onda-cdn';   // motores de IA
+const KEEP_CACHE = 'onda-fijo'; // lo que pesa y casi nunca cambia: se baja la primera vez que hace falta y vale para las versiones siguientes
 const SHELL = [
   './',
   './index.html',
@@ -19,6 +20,11 @@ const SHELL = [
   './db-schema.js',
   './tags.js',
   './lyrics.js',
+  './subs.js',
+  './sync.js',
+  './align.js',
+  './align-worker.js',
+  './phones.js',
   './names.js',
   './cloud.js',
   './dropbox.js',
@@ -43,7 +49,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
       // Solo borra versiones antiguas de la app; los modelos de IA (transformers-cache) se conservan.
-      if (key.startsWith('onda-') && key !== VERSION && key !== CDN_CACHE) await caches.delete(key);
+      if (key.startsWith('onda-') && ![VERSION, CDN_CACHE, KEEP_CACHE].includes(key)) await caches.delete(key);
     }
     await self.clients.claim();
   })());
@@ -60,12 +66,12 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   if (url.origin === location.origin) {
-    event.respondWith(fromApp(event));
+    event.respondWith(/\.(onnx|woff2)$|\/en\.txt$/.test(url.pathname) ? fromKeep(req, url) : fromApp(event));
     return;
   }
-  // La librería de IA (transformers.js) se guarda para poder usarla sin conexión.
-  // Sus archivos .wasm y los modelos los guarda la propia librería.
-  if (url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('/@huggingface/transformers@')) {
+  // La librería de IA (transformers.js) y el motor que ajusta las letras se guardan para poder usarlos sin conexión.
+  // Los modelos de Whisper los guarda la propia librería.
+  if (url.hostname === 'cdn.jsdelivr.net' && /\/@huggingface\/transformers@|\/onnxruntime-web@/.test(url.pathname)) {
     event.respondWith(fromCDN(req));
   }
 });
@@ -107,11 +113,26 @@ async function checkShell() {
 }
 
 async function fromCDN(req) {
-  const cache = await caches.open(CDN_CACHE);
+  const cached = await caches.match(req); // también vale si ya lo guardó la IA de las letras
+  if (cached) return cached;
+  const res = await fetch(req);
+  if (res.ok) { const copy = res.clone(); caches.open(CDN_CACHE).then((c) => c.put(req, copy)).catch(() => {}); }
+  return res;
+}
+
+// Voces, letras especiales y diccionario. Si cambia el número de versión de la dirección (?v=2), el de antes se borra.
+async function fromKeep(req, url) {
+  const cache = await caches.open(KEEP_CACHE);
   const cached = await cache.match(req);
   if (cached) return cached;
   const res = await fetch(req);
-  if (res.ok) cache.put(req, res.clone());
+  if (res.ok) {
+    const copy = res.clone();
+    (async () => {
+      for (const old of await cache.keys()) if (new URL(old.url).pathname === url.pathname) await cache.delete(old);
+      await cache.put(req, copy);
+    })().catch(() => {});
+  }
   return res;
 }
 

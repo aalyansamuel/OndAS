@@ -1,0 +1,172 @@
+// sync.js — La letra al ritmo exacto de la canción: habla con el alineador (align-worker.js) y guarda lo que dice.
+import { parseLRC } from './lyrics.js';
+import { spread } from './subs.js';
+
+export const SYNC_V = 1;          // se sube cuando el alineador mejora, para volver a pasar las canciones
+export const SYNC_MAX = 9 * 60;   // más larga no cabe con comodidad en la memoria del móvil
+export const GOOD = 1.33;         // a partir de aquí, la letra es la de la canción (ver trust en align-worker.js)
+export const BAD = 1.2;           // por debajo, es de otra
+
+const two = (n) => String(n).padStart(2, '0');
+const stamp = (s) => { const c = Math.max(0, Math.round(s * 100)); return `${two(Math.floor(c / 6000))}:${two(Math.floor(c / 100) % 60)}.${two(c % 100)}`; };
+const secs = (m, s) => Number(m) * 60 + Number(s);
+
+// Se guarda como LRC con un tiempo por palabra: [00:12.00]<00:12.00>Hola <00:12.40>mundo<00:12.90>
+export function toWords(rows, texts) {
+  return rows.map((r) => {
+    const parts = texts[r.i].trim().split(/\s+/);
+    return `[${stamp(r.t)}]${parts.map((p, k) => `<${stamp(Math.max(r.t, r.k[k] ?? r.t))}>${p}`).join(' ')}<${stamp(Math.max(r.e, r.k[r.k.length - 1] ?? 0))}>`;
+  }).join('\n');
+}
+
+// → [{ t, e, text, k: [segundo de cada trozo de texto entre espacios] }]
+export function parseWords(str) {
+  const out = [];
+  for (const line of String(str || '').split('\n')) {
+    const m = /^\[(\d+):([\d.]+)\](.*)$/.exec(line);
+    if (!m) continue;
+    const k = [];
+    let end = 0;
+    const text = m[3].replace(/<(\d+):([\d.]+)>((?:(?!<\d+:[\d.]+>)\S)*)/g, (all, a, b, word) => { const s = secs(a, b); if (word) { k.push(s); return word; } end = s; return ''; }).trim();
+    const t = secs(m[1], m[2]);
+    out.push({ t, e: Math.max(end, t + 0.2), text, k });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+// Lo que se le pasa al alineador. duration: lo que dura la canción.
+export function queryOf(rec, duration = 0) {
+  const p = parseLRC(rec.lrc || rec.plain);
+  if (!p) return null;
+  const rows = p.synced ? p.synced.filter((l) => l.text) : p.plain.split('\n').map((x) => ({ text: x.trim() })).filter((l) => l.text);
+  const theirs = rec.ref?.duration || 0; // lo que dura la versión de la letra
+  // Los tiempos de la IA no son de fiar: con ella manda solo lo que se oye.
+  const times = p.synced && rec.source !== 'ai' ? rows.map((l) => l.t - (rec.offset || 0)) : null;
+  return {
+    texts: rows.map((l) => l.text),
+    times,
+    speeds: times && theirs && duration ? [duration / theirs].filter((k) => Math.abs(k - 1) > 0.012 && k > 0.6 && k < 1.7) : [],
+    one: !!(times && theirs && duration && Math.abs(theirs - duration) < 2.5),
+  };
+}
+
+// ¿Es esta la letra de la canción? 2 sí, 1 no está claro, 0 no.
+export function verdict(r) {
+  if (!r.rows?.length) return 0;
+  const fits = r.share >= 0.6 && r.parts <= 3; // sus tiempos cuadran con lo que se oye
+  if (r.sure >= GOOD || (r.sure >= 1.1 && fits)) return 2;
+  return r.sure >= BAD || fits ? 1 : 0;
+}
+// Sin que el nombre lo confirme hace falta estar más seguro.
+export const certain = (r) => !!r.rows?.length && (r.sure >= 1.6 || (r.sure >= 1.2 && r.share > 0 && r.sure + 0.6 * r.share >= 1.8 && r.parts <= 3));
+export const score = (r) => (r.rows?.length ? r.sure + 0.5 * r.share : 0);
+
+// Las líneas listas para enseñar: [{ t, e, text, k: [segundo de cada palabra], sure }]. sure: esas horas se han comprobado
+// escuchando la canción; si no, están repartidas a ojo. Donde nadie canta va una línea sin texto.
+export function linesOf(rec, duration = 0) {
+  const heard = rec.words ? parseWords(rec.words) : [];
+  if (heard.length) {
+    const out = [];
+    let end = 0;
+    for (const l of heard) {
+      if (l.t - end > (end ? 5 : 4)) out.push({ t: end ? end + 0.5 : 0.2, e: l.t, text: '' });
+      out.push({ ...l, sure: true });
+      end = Math.max(end, l.e);
+    }
+    if (duration - end > 7) out.push({ t: end + 1.2, e: duration, text: '' });
+    return out;
+  }
+  const p = parseLRC(rec.lrc || rec.plain);
+  if (!p?.synced) return null;
+  if (p.synced[0].text && p.synced[0].t > 4) p.synced.unshift({ t: 0.2, text: '' });
+  return p.synced.map((l, i, all) => {
+    const e = all[i + 1]?.t ?? l.t + 5;
+    return l.text ? { t: l.t, e, text: l.text, k: spread(l.text, l.t, e), sure: false } : { t: l.t, e, text: '' };
+  });
+}
+
+let decoder = null;
+export class Aligner {
+  constructor() {
+    this.worker = null;
+    this.jobs = new Map();
+    this.seq = 0;
+    this.turn = 0;   // sube al parar
+    this.idle = 0;
+  }
+
+  get busy() { return this.jobs.size > 0; }
+
+  _worker() {
+    clearTimeout(this.idle);
+    if (!this.worker) {
+      this.worker = new Worker(new URL('./align-worker.js', import.meta.url), { type: 'module' });
+      this.worker.onmessage = ({ data }) => this._receive(data);
+      this.worker.onerror = (e) => { e.preventDefault?.(); this._drop(Object.assign(new Error(e.message || 'No se pudo cargar'), { code: 'load' })); };
+    }
+    return this.worker;
+  }
+
+  _receive(m) {
+    const job = this.jobs.get(m.id);
+    if (!job) return;
+    if (m.type === 'progress') { job.onProgress?.(m); return; }
+    if (m.type === 'pcm') { // el siguiente trozo de la canción
+      const { buf } = job;
+      const get = (c) => { const x = new Float32Array(m.to - m.from); buf.copyFromChannel(x, Math.min(c, buf.numberOfChannels - 1), m.from); return x; };
+      const parts = [get(0), get(1)];
+      this.worker.postMessage({ type: 'pcm', id: m.id, parts }, parts.map((x) => x.buffer));
+      return;
+    }
+    this.jobs.delete(m.id);
+    if (m.type === 'result') job.resolve(m); else job.reject(Object.assign(new Error(m.message), { code: m.code, cancelled: m.code === 'stop' }));
+    this.rest();
+  }
+
+  _drop(error) {
+    this.worker?.terminate();
+    this.worker = null;
+    for (const job of this.jobs.values()) job.reject(error);
+    this.jobs.clear();
+  }
+
+  _ask(msg, { onProgress = null, buf = null } = {}) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const worker = this._worker();
+      this.jobs.set(id, { resolve, reject, onProgress, buf });
+      worker.postMessage({ ...msg, id });
+    });
+  }
+
+  // Escucha la canción y encaja la letra. query: { texts, times, speeds, one }. max: los segundos que dura de verdad.
+  async hear(key, blob, query, { onProgress, max = 0 } = {}) {
+    const { turn } = this;
+    clearTimeout(this.idle);
+    decoder ||= new OfflineAudioContext(2, 44100, 44100);
+    const buf = await decoder.decodeAudioData(await blob.arrayBuffer());
+    if (turn !== this.turn) throw Object.assign(new Error('Cancelado'), { cancelled: true });
+    const length = Math.min(buf.length, max ? Math.ceil(max * buf.sampleRate) : Infinity);
+    return this._ask({ type: 'hear', key, length, ...query }, { onProgress, buf });
+  }
+
+  // Lo mismo con otra letra, sin volver a escuchar.
+  again(key, query) { return this._ask({ type: 'match', key, ...query }); }
+
+  // Deja lo que esté haciendo sin soltar lo que ya tiene cargado.
+  stop() {
+    this.turn++;
+    for (const [id, job] of this.jobs) {
+      this.worker?.postMessage({ type: 'stop', id });
+      setTimeout(() => { if (this.jobs.get(id) === job) this.cancel(); }, 9000);
+    }
+  }
+
+  // Al rato de no usarse, se libera la memoria.
+  rest(ms = 20000) {
+    clearTimeout(this.idle);
+    if (!this.jobs.size) this.idle = setTimeout(() => { if (!this.jobs.size) this.cancel(); }, ms);
+  }
+
+  cancel() { this.turn++; clearTimeout(this.idle); this._drop(Object.assign(new Error('Cancelado'), { cancelled: true })); }
+}

@@ -302,11 +302,91 @@ async function readMP4(file) {
       if (size > 96 * 1048576) break;
       const m = await bytes(file, pos + hdr, pos + size);
       parseMoov(m, out);
+      out.secs = await pieceSeconds(file).catch(() => 0);
+      if (out.secs) out.duration = out.secs;
       break;
     }
     pos += size;
   }
   return out;
+}
+
+// Cuánto dura de verdad un MP4 hecho de trozos, como los que salen de YouTube. El iPhone suma lo que dice la cabecera y lo que
+// duran los trozos, así que cree que dura el doble. Devuelve los segundos, o 0 si el archivo no es de esos.
+export async function pieceSeconds(file) {
+  const tracks = new Map(); // número de pista → { scale, sound, each }
+  let pos = 0;
+  let last = null;
+  for (let guard = 0; guard < 20000 && pos + 8 <= file.size; guard++) {
+    const h = await bytes(file, pos, pos + 16);
+    let size = u32(h, 0);
+    const type = str(h, 4, 8);
+    let hdr = 8;
+    if (size === 1) { size = u32(h, 8) * 4294967296 + u32(h, 12); hdr = 16; }
+    else if (size === 0) size = file.size - pos;
+    if (size < hdr) break;
+    if (type === 'moov') {
+      if (size > 8 * 1048576 || !pieceTracks(await bytes(file, pos + hdr, pos + size), tracks)) return 0;
+    } else if (type === 'sidx' && tracks.size) { // el índice de los trozos
+      const d = await bytes(file, pos + hdr, pos + size);
+      const scale = u32(d, 8);
+      const p = d[0] ? 28 : 20;
+      let sum = 0;
+      for (let i = 0, n = u16(d, p + 2); i < n; i++) sum += u32(d, p + 8 + i * 12);
+      if (scale && sum) return sum / scale;
+    } else if (type === 'moof') last = [pos + hdr, pos + size];
+    pos += size;
+  }
+  if (!last || !tracks.size) return 0;
+  // Sin índice: cuándo empieza el último trozo y lo que dura.
+  const d = await bytes(file, ...last);
+  let best = 0;
+  walk(d, 0, d.length, (t, s, e) => {
+    if (t !== 'traf') return;
+    let track = null;
+    let each = 0;
+    let end = 0;
+    walk(d, s, e, (t2, s2) => {
+      const flags = u24(d, s2 + 1);
+      if (t2 === 'tfhd') {
+        track = tracks.get(u32(d, s2 + 4));
+        const p = s2 + 8 + (flags & 1 ? 8 : 0) + (flags & 2 ? 4 : 0);
+        each = flags & 8 ? u32(d, p) : track?.each || 0;
+      } else if (t2 === 'tfdt') end = d[s2] ? u32(d, s2 + 4) * 4294967296 + u32(d, s2 + 8) : u32(d, s2 + 4);
+      else if (t2 === 'trun') {
+        const n = u32(d, s2 + 4);
+        const step = [0x100, 0x200, 0x400, 0x800].filter((f) => flags & f).length * 4;
+        const p = s2 + 8 + (flags & 1 ? 4 : 0) + (flags & 4 ? 4 : 0);
+        if (flags & 0x100) for (let i = 0; i < n; i++) end += u32(d, p + i * step); else end += n * each;
+      }
+    });
+    if (track?.scale && (track.sound || !best)) best = end / track.scale;
+  });
+  return best;
+}
+
+// Apunta las pistas de la cabecera. Devuelve si el archivo va por trozos.
+function pieceTracks(m, tracks) {
+  let pieces = false;
+  const each = new Map();
+  walk(m, 0, m.length, (t, s, e) => {
+    if (t === 'mvex') {
+      pieces = true;
+      walk(m, s, e, (t2, s2) => { if (t2 === 'trex') each.set(u32(m, s2 + 4), u32(m, s2 + 12)); });
+    } else if (t === 'trak') {
+      const k = { id: 0, scale: 0, sound: false, each: 0 };
+      walk(m, s, e, (t2, s2, e2) => {
+        if (t2 === 'tkhd') k.id = u32(m, s2 + (m[s2] ? 20 : 12));
+        else if (t2 === 'mdia') walk(m, s2, e2, (t3, s3) => {
+          if (t3 === 'mdhd') k.scale = u32(m, s3 + (m[s3] ? 20 : 12));
+          else if (t3 === 'hdlr') k.sound = str(m, s3 + 8, s3 + 12) === 'soun';
+        });
+      });
+      tracks.set(k.id, k);
+    }
+  });
+  for (const [id, n] of each) if (tracks.has(id)) tracks.get(id).each = n;
+  return pieces;
 }
 
 // ───────────────────────── ¿Es un vídeo? ─────────────────────────
@@ -653,6 +733,7 @@ function tidy(r) {
   let duration = Number(r.duration);
   if (!(duration > 0) && r.tlen) duration = Number(r.tlen) / 1000;
   if (duration > 0 && duration < 86400) out.duration = Math.round(duration * 100) / 100;
+  if (r.secs != null) out.secs = Math.round(r.secs * 100) / 100;
   if (r.picture && r.picture.data && r.picture.data.length > 64 && r.picture.data.length < 24 * 1048576) out.picture = r.picture;
   return out;
 }

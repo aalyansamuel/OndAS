@@ -309,6 +309,35 @@ export async function findLyrics({ title, artist, fileName, duration }, { signal
   return null;
 }
 
+// Otras letras que podrían ser de la canción, para probarlas con lo que se oye. have: textos ya probados.
+// loose: cualquiera con ese título, sea de quien sea (para las que no aparecen por su nombre). Cuál es la buena lo decide la voz.
+export async function otherLyrics({ title, artist, fileName, duration }, { signal, rank = 0, skip = [], have = [], max = 5, loose = false } = {}) {
+  const n = readName({ title, artist, fileName });
+  if (!n.known || !n.main.length) return [];
+  const [p] = n.pairs;
+  const tries = new Set([n.main.join(' '), p?.artist ? [...words(bare(p.title)), ...words(people(p.artist)[1] || p.artist)].join(' ') : '', p ? words(bare(p.title)).join(' ') : ''].filter(Boolean));
+  if (loose) for (const x of n.parts) if (words(bare(x)).join('').length > 3) tries.add(words(bare(x)).join(' '));
+  const list = [];
+  for (const q of [...tries].slice(0, 5)) list.push(...(await lrclib('search', { q }, { signal, rank }) || []));
+  if (loose) {
+    const names = (await catalog(n.main.join(' '), signal)).filter((r) => judge({ ...r, plainLyrics: 1 }, n, duration || 0)).slice(0, 3);
+    for (const r of names) { const x = await lrclib('get', { track_name: bare(r.trackName), artist_name: r.artistName }, { signal, rank }); if (x) list.push(x); }
+  }
+  const ids = new Set(skip);
+  const seen = have.map((x) => new Set(words(x)));
+  const same = (a, b) => { let k = 0; for (const w of a) if (b.has(w)) k++; return k > 0.85 * Math.max(a.size, b.size); };
+  const out = [];
+  const good = list.filter((r) => hasLyrics(r) && !r.instrumental && !ids.has(r.id) && ids.add(r.id)).map((r) => judge(r, n, duration || 0)).filter((m) => m && (loose || (m.left <= 0.5 && m.s >= 0.5))).sort((a, b) => b.s - a.s);
+  for (const m of good) {
+    const text = new Set(words(plainOf({ lrc: m.r.syncedLyrics, plain: m.r.plainLyrics })));
+    if (text.size < 8 || seen.some((x) => same(x, text))) continue;
+    seen.push(text);
+    out.push(packResult(m.r, m, duration, n));
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 // Búsqueda manual (el usuario elige el resultado).
 export async function searchLyrics(q, signal) {
   const n = readName({ title: q });
