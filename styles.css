@@ -875,6 +875,9 @@ body { padding-left: var(--safe-left); padding-right: var(--safe-right); }
   .ly-full .p-compact-text { flex-direction: row; align-items: baseline; gap: 9px; }
   .ly-full .p-stage { grid-area: 2 / 1; }
 
+  /* Los avisos, en el hueco de los botones: que no tapen la letra */
+  body.player-full:not(.sheet-open):not(.ly-wide) #toast { left: 73.5%; max-width: min(340px, 44vw); }
+
   .sheet { max-height: 94vh; max-height: 94dvh; }
   .sheet:has(.subs-box) { max-width: min(880px, calc(100vw - var(--safe-left) - var(--safe-right) - 12px)); }
   .sheet-content:has(.subs-box) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1.1fr); }

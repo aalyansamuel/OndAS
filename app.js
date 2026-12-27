@@ -3729,9 +3729,9 @@ VIEWS.settings = () => {
     </div>
     <div class="group">
       <button class="cell action" data-act="subs-open"><span class="grow">Estilo de la letra<small>Estrofas, karaoke, clásica, foco y elegante.</small></span><span class="val">${styleOf(st.subs?.style).name}</span>${icon('back', 'chev')}</button>
+      ${navigator.wakeLock ? sw('lyAwake', 'No apagar la pantalla con la letra', 'Mientras suena la canción y ves su letra.') : ''}
       ${sw('voice', 'Ajustar cada letra a la voz', 'Onda escucha tus canciones y pone cada palabra en su momento, aunque la letra sea de otra versión. La primera vez descarga 27 MB.')}
       <div class="ly-job vz-job">${vzCell()}</div>
-      ${navigator.wakeLock ? sw('lyAwake', 'No apagar la pantalla con la letra', 'Mientras suena la canción y ves su letra.') : ''}
     </div>
     <div class="group">
       ${sw('autoAI', 'Generar con IA si no aparecen', 'Al poner una canción que no está en internet, la IA la escucha y escribe su letra.')}
@@ -3770,7 +3770,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.5. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.5.1. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -5220,6 +5220,7 @@ function setFullLyrics(on) {
   if (lyFull === on) return;
   lyFull = on;
   $('.p-inner').classList.toggle('ly-full', on);
+  document.body.classList.toggle('ly-wide', on);
   $('.p-shrink').hidden = !on;
   if (!lyricsMode || !playerOpen) return;
   if (!calm() && !document.hidden) for (const el of on ? [lyBox] : [lyBox, $('.p-seek'), $('.p-controls'), $('.p-foot')]) fade(el, 0, 1, 240);
