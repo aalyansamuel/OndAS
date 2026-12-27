@@ -14,6 +14,7 @@ const loadDropbox = () => import('./dropbox.js');
 const loadTags = () => import('./tags.js');
 const loadMedia = () => import('./media.js');
 const loadFolder = () => import('./folder.js');
+const loadMove = () => import('./move.js');
 
 // ═════════════════════════ Utilidades ═════════════════════════
 
@@ -1262,8 +1263,10 @@ function offerCleanup(names) {
 
 async function importFromPicker(files, fromFolder) {
   const names = [];
-  await importFiles(files, { fromFolder, onFile: (f, st) => { if (st === 'new' || st === 'known') names.push(relName(f)); } });
+  const fresh = new Set();
+  await importFiles(files, { fromFolder, onFile: (f, st, id) => { if (st === 'new' || st === 'known') names.push(relName(f)); if (st === 'new') fresh.add(id); } });
   if (names.length) offerCleanup(names);
+  await copyAmong(files, fresh);
 }
 
 // ═════════════════════════ Traer la música de Lark Player ═════════════════════════
@@ -1286,7 +1289,9 @@ async function bringSongs(files) {
   };
   render();
   const ids = new Map(); // archivo → canción
+  const fresh = new Set();
   const onFile = (f, st, id) => {
+    if (st === 'new') fresh.add(id);
     r[st]++;
     r.done++;
     if (st === 'video') r.videos.push(f); else if (st === 'bad') r.broken.push(f.name);
@@ -1297,6 +1302,7 @@ async function bringSongs(files) {
   try {
     if (songs.length) await importFiles(songs, { fromFolder: true, quiet: true, source: root, onFile, inView: () => topEntry().v === 'bring' && !playerOpen });
     await bringLyrics(files, ids);
+    await copyAmong(files, fresh);
   } catch (e) {
     console.warn('Traer canciones:', e);
     r.cut = true;
@@ -1341,6 +1347,75 @@ function bringStatus(r) {
   if (r.state === 'busy') return `Añadiendo ${nf.format(r.done)} de ${nf.format(r.total)}`;
   if (r.new) return plural(r.new, 'canción nueva en Onda', 'canciones nuevas en Onda');
   return r.known && r.done === r.total ? 'Ya las tenías todas en Onda' : r.total ? 'No se ha podido añadir ninguna' : 'Ahí no hay canciones';
+}
+
+// ═════════════════════════ Pasar a un icono nuevo (iPhone) ═════════════════════════
+// Al tocar la canción en el Centro de control, iOS busca la app web por el identificador que tenía su manifiesto el día que se
+// añadió a la pantalla de inicio. Hasta la 2.3 Onda no llevaba uno que iOS entienda, y por eso abre otra app cualquiera
+// (https://bugs.webkit.org/show_bug.cgi?id=267810). Hay que añadirla de nuevo, y cada icono guarda su propia música: las
+// canciones salen por tandas a la app Archivos, con las listas y las letras, y el icono nuevo las recoge de allí.
+
+const OLD_ICON = () => IS_IOS && IS_STANDALONE && !S.settings.icon && !!navigator.canShare;
+const MOVE_TEST = 5; // la primera tanda es para probar que funciona
+const MOVE_MAX = 100;
+const NEW_MOVE = () => ({ done: {}, names: {}, bytes: 2e8, full: '' });
+const MV = { st: null, step: null, run: 0, asked: 0 }; // st: lo ya guardado (id → huella, id → nombre). step: la tanda siguiente, lista para compartir
+
+const movable = () => allTracks().filter((t) => t.src !== 'dir').sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || a.addedAt - b.addedAt);
+
+// Safari solo deja compartir en el mismo toque, así que la tanda se prepara antes.
+async function prepareMove() {
+  const run = ++MV.run;
+  MV.step = null;
+  if (!MV.st) {
+    MV.st = (await DB.get('kv', 'move').catch(() => null)) || NEW_MOVE();
+    if (MV.st.trying) { delete MV.st.trying; fewer(); saveMove(); } // la última vez se cerró a medias: puede que no hubiera memoria para tanto
+  }
+  const { st } = MV;
+  const { ver } = S;
+  if (topEntry().v === 'move') render();
+  const Move = await loadMove();
+  const songs = movable();
+  const names = Move.fileNames(songs, st.names);
+  const prints = {};
+  const lost = []; // no se pueden leer: se dice y no se dan por guardadas
+  for (;;) {
+    const left = songs.filter((t) => !(t.id in st.done) && !lost.includes(t));
+    const tested = songs.some((t) => t.id in st.done);
+    const [now = [], ...later] = Move.parts(left, { bytes: st.bytes, max: tested ? MOVE_MAX : MOVE_TEST });
+    const files = [];
+    for (const t of now) {
+      const print = await audioOf(t).then(async (blob) => {
+        const p = blob && btoa(await fingerprint(blob)); // de paso, se comprueba que el archivo se deja leer
+        if (p) files.push(new File([blob], names.get(t.id), { type: blob.type || t.type || 'audio/mpeg' }));
+        return p;
+      }).catch(() => '');
+      if (run !== MV.run) return;
+      if (print) prints[t.id] = print; else lost.push(t);
+    }
+    if (!files.length && later.length) continue;
+    const count = files.length;
+    const last = !later.length;
+    let at = '';
+    if (last && (files.length || !st.full)) {
+      const data = await backupData({ names, prints: { ...st.done, ...prints } });
+      at = data.exportedAt;
+      files.push(new File([JSON.stringify(data)], Move.COPY_NAME, { type: 'application/json' }));
+    }
+    if (run !== MV.run) return;
+    MV.step = { files, prints, names, last, at, ver, made: Date.now(), count, lost, left: files.length ? (tested ? later.length + 1 : Move.parts(later.flat(), { bytes: st.bytes, max: MOVE_MAX }).length + 1) : 0 };
+    break;
+  }
+  if (topEntry().v === 'move') render();
+}
+
+const saveMove = () => DB.put('kv', MV.st, 'move').catch(() => {});
+const fewer = () => { MV.st.bytes = Math.max(1e6, MV.st.bytes / 2); };
+async function moveShared(step) {
+  Object.assign(MV.st.done, step.prints);
+  for (const id of Object.keys(step.prints)) MV.st.names[id] = step.names.get(id);
+  if (step.last) { MV.st.full = step.at; knowCopy(step.at); } // esa copia ha salido de aquí: no hay que volver a aplicarla
+  await saveMove();
 }
 
 // ═════════════════════════ Importación automática ═════════════════════════
@@ -3223,6 +3298,61 @@ VIEWS.bring = () => {
   return { title: 'Traer de Lark Player', html };
 };
 
+VIEWS.move = () => {
+  const { st, step } = MV;
+  const lost = step?.lost || [];
+  const songs = movable().filter((t) => !lost.includes(t));
+  const n = songs.length;
+  const done = st ? songs.filter((t) => t.id in st.done).length : 0;
+  const all = !!st?.full && done === n;
+  const small = n <= MOVE_TEST;
+  const count = plural(n, 'canción', 'canciones');
+  const size = fmtBytes(songs.reduce((sum, t) => sum + (t.size || 0), 0));
+  const enter = (plus) => (CAN_PICK_DIR ? `toca <b>${plus} › Elegir una carpeta entera</b> y elige la carpeta <b>Onda</b>`
+    : `toca <b>${plus} › Elegir canciones</b>, entra en la carpeta <b>Onda</b> y selecciónalas todas`);
+  const linked = st?.linked || done > MOVE_TEST; // ya se ha copiado la dirección: lo siguiente es guardar las demás
+  const button = (label, main = true) => `<div class="btn-row one"><button class="btn${main ? ' primary' : ''}" data-act="move-save"${step?.files.length ? '' : ' disabled'}>${step ? label : 'Preparando las canciones…'}</button></div>`;
+  const state = (text, cls = 'ok') => `<div class="folder-state ${cls}"><i></i><span>${text}</span></div>`;
+  const tip = (t, text) => `<div class="cell"><span class="grow">${t}<small>${text}</small></span></div>`;
+  const html = `<h1 class="large-title">Pasar a un icono nuevo</h1>
+    <p class="lead">Al tocar la canción en el Centro de control, el iPhone puede abrir otra app. Se arregla añadiendo Onda otra vez a la pantalla de inicio. Cada icono guarda su propia música, así que aquí la pasas de uno a otro sin perder nada.</p>
+    <div class="section-head"><h2>1. Guarda ${small ? 'tu música' : 'unas pocas para probar'}</h2></div>
+    <div class="folder-box">${(small ? all : done) ? state(`${plural(done, 'canción', 'canciones')} en Archivos`) : `<p>Toca el botón y elige <b>Guardar en Archivos</b>. En <b>En mi iPhone</b>, crea una carpeta que se llame <b>Onda</b> y toca <b>Guardar</b>.</p>
+      ${button(`Guardar ${plural(step?.count || Math.min(n, MOVE_TEST), 'canción', 'canciones')}`)}`}</div>
+    <div class="section-head"><h2>2. Añade el icono nuevo</h2></div>
+    <div class="folder-box"><p>Copia la dirección, ábrela en <b>Safari</b> y espera a que salgan los pasos. Después, en el icono nuevo, ${enter('Añadir música')}.</p>
+      <div class="btn-row one"><button class="btn${done && !linked ? ' primary' : ''}" data-act="move-link">Copiar la dirección</button></div>
+      <p style="margin:12px 0 0">Pon una canción y tócala en el Centro de control: tiene que abrirse Onda. Si se abre otra app, borra el icono nuevo y sigue con este.</p></div>
+    ${small ? '' : `<div class="section-head"><h2>3. Si funciona, guarda las demás</h2></div>
+    <div class="folder-box">${all ? `${state(`Guardadas las ${count}, tus listas y tus letras`)}<p>En el icono nuevo, ${enter('+')} otra vez. Solo entran las que faltan.</p>${lost.length ? `<p>No se ${lost.length === 1 ? 'ha' : 'han'} podido leer: ${lost.slice(0, 4).map((t) => esc(t.title)).join(', ')}${lost.length > 4 ? '…' : ''}.</p>` : ''}`
+    : `<p>En la misma carpeta y por tandas, para que el iPhone no se quede sin memoria. Con la última van tus listas, favoritas y letras.</p>
+      ${done > MOVE_TEST ? `<span class="meter" style="margin:0 0 14px"><i style="transform:scaleX(${clamp(done / n).toFixed(3)})"></i></span>` : ''}
+      ${lost.length ? `<p>${lost.length === 1 ? 'Hay una canción que no se puede leer y se queda aquí' : `Hay ${nf.format(lost.length)} canciones que no se pueden leer y se quedan aquí`}: ${lost.slice(0, 4).map((t) => esc(t.title)).join(', ')}${lost.length > 4 ? '…' : ''}.</p>` : ''}
+      ${done ? button(step?.left > 1 ? `Guardar ${step.count} más. Quedan ${step.left} tandas` : `Guardar ${step?.count ? `${plural(step.count, 'canción', 'canciones')}, ` : ''}listas y letras`, linked) : ''}`}</div>`}
+    <div class="section-head"><h2>${small ? 3 : 4}. Borra el icono antiguo</h2></div>
+    <p class="lead" style="margin-bottom:16px">Es este: en el nuevo no sale esta pantalla. Bórralo cuando en el nuevo estén ${n === 1 ? 'tu canción' : `las ${count}`} y tus listas. Comprueba que en el nuevo sigue todo y, solo entonces, borra la carpeta <b>Onda</b> de Archivos.</p>
+    ${CAN_PICK_DIR ? '' : `<p class="lead" style="margin-bottom:16px">Para recuperar las listas y las letras, en el icono nuevo entra en <b>Ajustes › Importar una copia</b> y elige «Onda - listas y letras».</p>`}
+    <div class="group-title">Conviene saber</div>
+    <div class="group">
+      ${tip('Espacio', `Mientras lo haces, tu música ocupa tres veces: aquí, en Archivos y en el icono nuevo. Son ${size} cada una.`)}
+      ${tip('Lo que no se lleva', `${dbx ? 'Dropbox hay que conectarlo otra vez y l' : 'L'}a IA de las letras se descarga de nuevo si la usas.`)}
+      ${done ? '<button class="cell action" data-act="move-reset"><span class="grow">Guardar todo desde el principio</span></button>' : ''}
+    </div>`;
+  return { title: 'Pasar a un icono nuevo', html };
+};
+
+// Se abre en Safari con la dirección que se copia desde la pantalla anterior. Que salga indica que Safari ya tiene la versión nueva.
+VIEWS.install = () => ({
+  title: 'Añadir el icono',
+  html: `<h1 class="large-title">Añade Onda a la pantalla de inicio</h1>
+    <ol class="steps wide">
+      <li>Toca <b>Compartir</b>. Si no lo ves, está en el menú de página, junto a la dirección.</li>
+      <li>Elige <b>Añadir a pantalla de inicio</b>. Si no aparece, toca <b>Editar acciones</b> al final de la lista.</li>
+      <li>Deja activado <b>Abrir como app web</b> y toca <b>Añadir</b>.</li>
+      <li>Abre Onda desde el icono nuevo, no desde Safari. Toca <b>Añadir música › ${CAN_PICK_DIR ? 'Elegir una carpeta entera' : 'Elegir canciones'}</b> y busca la carpeta <b>Onda</b>.</li>
+    </ol>`,
+});
+
 // ─── Títulos y artistas ───
 // Las canciones descargadas suelen llamarse como el vídeo y llevar de artista el nombre del canal.
 const nameMem = new WeakMap(); // canción → [de qué se sacó, propuesta]
@@ -3327,6 +3457,9 @@ VIEWS.settings = () => {
     </div>
     <p class="note" style="margin:6px 32px 0">${AI_NOTE[st.aiModel]}</p>
 
+    ${OLD_ICON() && tracks.length ? `<div class="group-title">Centro de control</div>
+    <div class="group"><button class="cell action" data-act="open-move">${icon('note')}<span class="grow">Al tocar la canción se abre otra app<small>Se arregla con un icono nuevo, sin perder tu música.</small></span>${icon('back', 'chev')}</button></div>` : ''}
+
     <div class="group-title">Apariencia</div>
     <div class="group"><div class="cell"><div class="seg grow">
       ${[['auto', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']].map(([k, l]) => `<button data-act="theme" data-v="${k}" class="${st.theme === k ? 'on' : ''}">${l}</button>`).join('')}
@@ -3353,7 +3486,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.3. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.3.1. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -3390,6 +3523,11 @@ async function aiFiles() {
 
 // Cada vez que se pinta.
 const AFTER = {
+  // Si desde que se preparó la tanda han cambiado las canciones o las listas, se prepara otra vez.
+  move() {
+    const { step } = MV;
+    if (step && (step.ver !== S.ver || Date.now() - step.made > 3000)) prepareMove().catch((e) => console.warn(e));
+  },
   search(e) {
     if (e.q && e.inLyrics?.q !== e.q) searchLyricsText(e);
     else if (S.tracks.size && !document.hidden) whenIdle(() => { if (shown === e && NAV.tab === 'search') lyricIndex().catch(() => {}); });
@@ -4886,23 +5024,33 @@ async function saveInfo(id, data) {
   }
 }
 
-async function exportBackup() {
+const pluck = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
+const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute'];
+const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'cleanup', 'cleanupName', 'brought'];
+
+// Todo menos el audio. names y prints (nombre y huella con los que sale cada canción) solo van cuando también sale la música.
+async function backupData({ names = null, prints = {} } = {}) {
   const lyr = await DB.entries('lyrics');
   const keyOf = (id) => S.tracks.get(id)?.key;
-  const data = {
+  return {
     app: 'onda',
     version: 1,
     exportedAt: new Date().toISOString(),
+    ...(names ? { full: true, settings: pluck(S.settings, COPY_SETTINGS) } : {}),
     tracks: allTracks().map((t) => ({
-      key: t.key, title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist, genre: t.genre,
-      year: t.year, trackNo: t.trackNo, favorite: t.favorite, favAt: t.favAt, playCount: t.playCount, lastPlayedAt: t.lastPlayedAt,
+      key: t.key,
+      ...pluck(t, [...COPY_TAGS, 'favorite', 'favAt', 'playCount', 'lastPlayedAt', 'addedAt', 'lyrics', 'lyV']),
+      ...(t.lyV ? { lyAt: t.lyAt } : {}),
+      ...(names ? { as: names.get(t.id), print: prints[t.id] || undefined } : {}),
     })),
     lyrics: Object.fromEntries(lyr.filter(([id]) => keyOf(id)).map(([id, rec]) => [keyOf(id), rec])),
     playlists: [...S.playlists.values()].map((p) => ({ name: p.name, keys: p.ids.map(keyOf).filter(Boolean), createdAt: p.createdAt })),
   };
-  const date = new Date().toISOString().slice(0, 10);
-  const name = `onda-copia-${date}.json`;
-  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+}
+
+async function exportBackup() {
+  const name = `onda-copia-${new Date().toISOString().slice(0, 10)}.json`;
+  const file = new File([JSON.stringify(await backupData())], name, { type: 'application/json' });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: 'Copia de Onda' });
@@ -4922,43 +5070,89 @@ async function exportBackup() {
   toast('Copia exportada');
 }
 
+async function readCopy(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    return data?.app === 'onda' ? data : null;
+  } catch { return null; }
+}
+
 async function importBackup(file) {
-  let data;
-  try { data = JSON.parse(await file.text()); } catch { toast('El archivo no es una copia de Onda'); return; }
-  if (!data || data.app !== 'onda') { toast('El archivo no es una copia de Onda'); return; }
-  const byKey = new Map(allTracks().map((t) => [t.key, t]));
-  let matched = 0;
-  for (const x of data.tracks || []) {
-    const t = byKey.get(x.key);
-    if (!t) continue;
-    matched++;
-    for (const k of ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo']) if (x[k] !== undefined && x[k] !== null && x[k] !== '') t[k] = x[k];
+  const data = await readCopy(file);
+  if (!data) { toast('El archivo no es una copia de Onda'); return; }
+  await useCopy(data);
+}
+const useCopy = (data, only) => applyCopy(data, only).catch((e) => { console.warn('Copia:', e); toast('No se ha podido recuperar la copia entera. Inténtalo otra vez', { ms: 4500 }); });
+
+// Al elegir una carpeta con música, si dentro está la copia de Onda se recupera también. La misma copia no se aplica dos
+// veces, porque desharía lo que se haya cambiado después: la segunda vez, solo cuenta para las canciones que acaban de entrar.
+async function copyAmong(files, fresh) {
+  const copies = [];
+  for (const f of files) if (/^onda.*\.json$/i.test(f.name) && f.size < 1e8) copies.push(await readCopy(f));
+  const data = copies.filter(Boolean).sort((a, b) => String(b.exportedAt).localeCompare(String(a.exportedAt)))[0];
+  if (!data) return;
+  const again = (S.settings.copies || []).includes(data.exportedAt);
+  if (!again || fresh.size) await useCopy(data, again ? fresh : null);
+}
+function knowCopy(at) {
+  if (!at || S.settings.copies?.includes(at)) return;
+  S.settings.copies = [...(S.settings.copies || []), at].slice(-20);
+  saveSettings();
+}
+
+// only: aplicarla solo a estas canciones.
+async function applyCopy(data, only = null) {
+  const list = data.tracks || [];
+  const songs = allTracks();
+  if (songs.length > 40) toast('Recuperando listas y letras…', { ms: 60000 });
+  const print = async (t) => { const f = await audioOf(t); return f ? btoa(await fingerprint(f)) : ''; };
+  const found = await (await loadMove()).matchTracks(list, songs, print);
+  const byKey = new Map([...found].map(([x, t]) => [x.key, t]));
+  const mine = [...found].filter(([, t]) => !only || only.has(t.id));
+  for (const [x, t] of mine) {
+    Object.assign(t, pluck(x, COPY_TAGS));
     t.favorite = !!x.favorite || t.favorite;
     t.favAt = x.favAt || t.favAt;
     t.playCount = Math.max(t.playCount || 0, x.playCount || 0);
     t.lastPlayedAt = Math.max(t.lastPlayedAt || 0, x.lastPlayedAt || 0);
-    await DB.put('tracks', t);
+    t.addedAt = Math.min(t.addedAt || Infinity, x.addedAt || Infinity);
+    if (!Number.isFinite(t.addedAt)) t.addedAt = Date.now();
+    if (x.lyrics === 'notfound' && t.lyrics === 'none') t.lyrics = 'notfound';
+    if (x.lyV && !t.lyV) Object.assign(t, { lyV: x.lyV, lyAt: x.lyAt ?? Infinity }); // en JSON, «nunca más» se queda en null
   }
-  for (const [key, rec] of Object.entries(data.lyrics || {})) {
-    const t = byKey.get(key);
-    if (t && rec && t.lyrics !== 'found') await setLyricsRec(t.id, rec);
+  await DB.batch(['tracks'], (s) => mine.forEach(([, t]) => s('tracks').put(t)));
+  for (const [x, t] of mine) {
+    const rec = data.lyrics?.[x.key];
+    if (rec && (data.full || t.lyrics !== 'found')) await setLyricsRec(t.id, rec);
   }
   let lists = 0;
   for (const p of data.playlists || []) {
     const ids = (p.keys || []).map((k) => byKey.get(k)?.id).filter(Boolean);
-    const existing = [...S.playlists.values()].find((x) => x.name === p.name);
-    if (existing) {
-      const fresh = ids.filter((id) => !existing.ids.includes(id));
-      existing.ids.push(...fresh);
-      existing.updatedAt = Date.now();
-      await DB.put('playlists', existing);
-    } else await createPlaylist(p.name, ids);
+    const old = [...S.playlists.values()].find((x) => x.name === p.name);
+    if (only && !ids.some((id) => only.has(id))) continue;
+    if (old) {
+      const all = new Set(ids);
+      // Si la lista es la de la copia pero le faltaban canciones, se queda con su orden.
+      if (old.ids.every((id) => all.has(id))) old.ids = only ? ids.filter((id) => only.has(id) || old.ids.includes(id)) : ids;
+      else old.ids.push(...ids.filter((id) => !old.ids.includes(id) && (!only || only.has(id))));
+      old.updatedAt = Date.now();
+      await DB.put('playlists', old);
+    } else if (only) continue; // se ha borrado después
+    else await createPlaylist(p.name, ids);
     lists++;
   }
+  if (data.full && data.settings && S.settings.icon && !S.settings.copies?.length) {
+    Object.assign(S.settings, pluck(data.settings, COPY_SETTINGS));
+    if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small'; // la clave no viaja en la copia
+    applyTheme();
+    applyLite();
+    if (!S.settings.autoLyrics && LY.run) stopLySearch();
+  }
+  knowCopy(data.exportedAt);
   rebuild();
   render();
-  const missing = (data.tracks || []).length - matched;
-  toast(`Copia importada: ${plural(matched, 'canción reconocida', 'canciones reconocidas')}, ${plural(lists, 'lista', 'listas')}${missing ? `. Faltan ${nf.format(missing)}: añádelas y vuelve a importar` : ''}`, { ms: 6000 });
+  const missing = list.length - found.size;
+  toast(`Copia importada: ${plural(mine.length, 'canción', 'canciones')} y ${plural(lists, 'lista', 'listas')}${missing ? `. Faltan ${nf.format(missing)}: añádelas y vuelve a importar` : ''}`, { ms: 6000 });
 }
 
 async function wipeAll() {
@@ -5012,6 +5206,45 @@ const ACTIONS = {
   'pick-folder'() { bringing = false; $('#folder-input').click(); if (sheet) closeSheet(); },
   async 'bring'() { if (sheet) await closeSheet(); if (BR?.state === 'done') BR = null; go({ v: 'bring' }); },
   'bring-pick'() { bringing = true; $('#folder-input').click(); },
+  'open-move'() { go({ v: 'move' }); prepareMove().catch((e) => console.warn(e)); },
+  'move-save'() {
+    const { step } = MV;
+    if (!step?.files.length || Date.now() - MV.asked < 1200) return;
+    MV.asked = Date.now();
+    let sent;
+    try { sent = navigator.share({ files: step.files }); } catch (e) { sent = Promise.reject(e); }
+    MV.st.trying = true;
+    saveMove();
+    sent.finally(() => { delete MV.st.trying; }).then(async () => {
+      await moveShared(step);
+      toast(step.last ? 'Ya está todo en Archivos' : plural(step.count, 'canción guardada', 'canciones guardadas'));
+      await prepareMove();
+    }, async (e) => {
+      saveMove();
+      if (e.name === 'NotAllowedError') toast('Toca el botón otra vez');
+      else if (e.name === 'InvalidStateError') { // a veces iOS no avisa de que el menú se ha cerrado, y hasta recargar no deja abrir otro
+        const saved = await confirmSheet({ title: '¿Se han guardado en Archivos?', text: 'El iPhone no ha dicho si ha terminado. Si las ves en la carpeta, sigue con las demás.', yes: 'Sí, seguir', danger: false });
+        if (saved) await moveShared(step);
+        location.reload();
+      } else if (e.name !== 'AbortError' || /read/i.test(e.message)) {
+        fewer();
+        toast('No ha podido con tantas a la vez. Prueba otra vez: ahora irán menos', { ms: 4500 });
+        await prepareMove();
+      }
+    }).catch((e) => console.warn(e));
+  },
+  async 'move-link'() {
+    const url = `${location.origin}${location.pathname}?icono`;
+    if (MV.st) { MV.st.linked = true; saveMove(); render(); }
+    try { await navigator.clipboard.writeText(url); toast('Dirección copiada. Pégala en Safari'); } catch { toast(url, { ms: 9000 }); }
+  },
+  async 'move-reset'() {
+    if (!(await confirmSheet({ title: '¿Guardar todo desde el principio?', text: 'Las canciones que ya estén en Archivos se quedan allí. Bórralas antes para no tenerlas dos veces.', yes: 'Empezar', danger: false }))) return;
+    MV.st = NEW_MOVE();
+    await saveMove();
+    render();
+    await prepareMove();
+  },
   'bring-files'() { bringing = true; $('#file-input').click(); },
   async 'bring-videos'() {
     const r = BR;
@@ -5834,6 +6067,7 @@ async function loadAll() {
     return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq'].map((k) => kv.get(k))];
   });
   if (settings) Object.assign(S.settings, settings);
+  else if (!tracks.length && IS_IOS && IS_STANDALONE) { S.settings.icon = 'onda-app'; saveSettings(); } // icono añadido con la 2.3.1 o posterior
   groqKey = groq || '';
   S.settings.aiModel = aiModel(S.settings.aiModel);
   if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small';
@@ -5916,6 +6150,7 @@ async function init() {
   await painted();
 
   // A partir de aquí la app ya se puede usar; el resto llega sin prisa.
+  if (IS_IOS && !IS_STANDALONE && new URLSearchParams(location.search).has('icono')) go({ v: 'install' });
   if (last) loadAndPlay(last.id, { autoplay: false, at: last.at, dir: 0 }).catch((e) => console.warn(e));
   if (new URLSearchParams(location.search).has('compartido')) history.replaceState(history.state, '', location.pathname);
   if (start.needColors) readColors();

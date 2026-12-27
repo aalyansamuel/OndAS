@@ -124,6 +124,17 @@ Es igual: si dejan compartir las canciones o guardarlas en Archivos, usa la mism
 
 Antes de borrar la otra app, guarda una copia de la música en otro sitio (ordenador, iCloud Drive o Dropbox). La copia de seguridad de Onda guarda listas, letras y favoritos, pero no el audio.
 
+## Si al tocar la canción en el Centro de control se abre otra app
+
+Es [un fallo de iOS](https://bugs.webkit.org/show_bug.cgi?id=267810) con las apps web de la pantalla de inicio: si el manifiesto no lleva un `id` que iOS entienda, abre cualquier otra. Onda lo lleva desde la 2.3.1 (`"id": "onda-app"`, un nombre sin barras), pero el iPhone solo lo lee al añadir el icono. No borres el que tienes sin pasar antes la música: cada icono guarda la suya.
+
+En el icono de siempre, entra en **Ajustes › Al tocar la canción se abre otra app** y sigue los pasos:
+
+1. Guarda unas pocas canciones en Archivos, en una carpeta llamada **Onda**.
+2. Copia la dirección, ábrela en Safari, añade Onda a la pantalla de inicio y, en el icono nuevo, elige esa carpeta. Pon una canción y tócala en el Centro de control: tiene que abrirse Onda.
+3. Si funciona, guarda las demás por tandas en la misma carpeta y elígela otra vez en el icono nuevo. Entran con sus listas, favoritas, letras y ajustes.
+4. Cuando esté todo en el nuevo, borra el icono antiguo. Comprueba que en el nuevo no falta nada y, solo entonces, borra la carpeta de Archivos.
+
 ## Borrar los archivos originales tras importarlos
 
 Onda guarda su propia copia de cada canción, así que el archivo original sobra después de importarlo.
@@ -195,7 +206,7 @@ En **Ajustes › Qué IA usar** hay tres:
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.3.0`; por ejemplo, pásalo a `onda-2.3.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.3.1`; por ejemplo, pásalo a `onda-2.3.2`).
 
 ### Qué hay en cada archivo
 
@@ -209,13 +220,14 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `whisper-worker.js`, `cloud.js` | IA que escribe la letra: en el dispositivo y por internet. |
 | `db.js`, `db-schema.js` | Guardan la música en el dispositivo. |
 | `folder.js` | Carpeta vinculada: qué hay dentro y qué ha cambiado. |
+| `move.js` | Pasar la música, las listas y las letras a otro icono. |
 | `dropbox.js` | Importación automática desde Dropbox. |
 | `sw.js`, `manifest.webmanifest`, iconos | Instalación y funcionamiento sin conexión. |
 
 ## Límites conocidos
 
 - En iPhone, la reproducción con la pantalla bloqueada funciona, pero es menos fiable que en una app nativa.
-- En iPhone, si tienes varias apps web en la pantalla de inicio, tocar la carátula en el Centro de control puede abrir otra distinta de la que suena. Es un fallo de iOS y una web no puede elegir qué se abre: vuelve a Onda desde su icono o el selector de apps.
+- En iPhone, si añadiste Onda a la pantalla de inicio antes de la 2.3.1, tocarla en el Centro de control puede abrir otra app web. [Se arregla con un icono nuevo](#si-al-tocar-la-canción-en-el-centro-de-control-se-abre-otra-app).
 - El fundido entre canciones no está incluido porque iOS no permite cambiar el volumen desde una web.
 - Algunos formatos dependen del dispositivo (por ejemplo, OGG en versiones antiguas de iOS).
 - Si borras los datos de Safari o Chrome, se borra también la música de la app. Usa la copia de seguridad para conservar listas y letras.

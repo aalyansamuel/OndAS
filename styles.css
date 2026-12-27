@@ -147,6 +147,7 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 .btn.primary { background: var(--accent); color: #fff; }
 .btn.small { height: 36px; padding: 0 14px; font-size: 15px; border-radius: 18px; }
 .btn.danger { color: var(--danger); }
+.btn[disabled] { opacity: 0.45; pointer-events: none; }
 .btn.pressed { transform: scale(0.965); opacity: 0.72; transition-duration: 0.08s; }
 .btn-row.one { grid-template-columns: 1fr !important; }
 .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 16px 10px; }
