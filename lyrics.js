@@ -228,7 +228,7 @@ export function packResult(r, m = null, duration = 0, n = null) {
   if (m && lrc && m.gap != null) {
     const k = duration / r.duration;
     if (SPEED.test(n?.versions.join(' ') || '') && !SPEED.test(versionOf(r.trackName)) && k > 0.55 && k < 1.8) { lrc = scaleLRC(lrc, k); rec.loose = 0; } // acelerada o ralentizada
-    else if (m.d > 40) { plain = parseLRC(lrc)?.plain || plain; lrc = null; }   // es otra versión: los tiempos no valdrían
+    else if (m.d > 40) { plain = parseLRC(lrc)?.plain || plain; rec.from = lrc; lrc = null; } // es otra versión: así no valen, pero sirven para ajustarla a la voz
     else if (m.d > 3) rec.loose = Math.round(m.gap);                              // puede ir adelantada o atrasada
   }
   if (m?.guess) rec.guess = true;
@@ -333,6 +333,56 @@ export async function otherLyrics({ title, artist, fileName, duration }, { signa
     if (text.size < 8 || seen.some((x) => same(x, text))) continue;
     seen.push(text);
     out.push(packResult(m.r, m, duration, n));
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+// ¿Dicen lo mismo a la misma distancia? rows: [{ t, text }]. Aunque una empiece antes, para seguir la canción es la misma.
+function twins(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  const at = new Map();
+  for (const l of a) { const k = flat(l.text); at.set(k, [...(at.get(k) || []), l.t]); }
+  const gaps = b.map((l) => (at.get(flat(l.text)) || []).map((t) => l.t - t));
+  const one = gaps.filter((g) => g.length === 1).map((g) => g[0]).sort((x, y) => x - y);
+  const d = one.length ? one[one.length >> 1] : b[0].t - a[0].t;
+  return gaps.filter((g) => g.some((x) => Math.abs(x - d) < 1)).length >= 0.92 * b.length;
+}
+
+// «Con calma - Remix» → «Con calma»
+const root = (name) => { const m = String(name).match(/^(.*\S)\s[-–—]\s(.+)$/); return m && versionOf(name).includes(flat(m[2])) ? m[1] : name; };
+
+// Todas las letras con tiempos de la misma canción: la del disco, la del vídeo, un directo, un remix… Con ellas se puede seguir lo que
+// se canta aunque el archivo sea otra versión y a la suya le falte una parte. have: registros que ya se tienen.
+export async function versions({ title, artist, fileName, duration }, { signal, rank = 0, skip = [], have = [], max = 6 } = {}) {
+  const n = readName({ title, artist, fileName });
+  if (!n.known || !n.main.length) return [];
+  const real = have[0]?.source === 'lrclib' ? have[0].ref : null; // ya se sabe cómo se llama de verdad
+  const [p] = n.pairs;
+  const name = real?.trackName ? [bare(real.trackName), people(real.artistName)[1] || real.artistName] : p?.artist ? [bare(p.title), people(p.artist)[1] || p.artist] : [n.main.join(' '), ''];
+  const base = [...new Set([...words(name[0]), ...words(name[1])])].join(' ');
+  const who = real?.trackName ? readName({ title: real.trackName, artist: real.artistName }) : n;
+  const mine = n.versions.flatMap(words).filter((w) => !/^(official|oficial|version|feat|ft|the|a|el|la|\d+)$/.test(w));
+  const list = [];
+  for (const q of new Set([base, mine.length ? `${base} ${mine.join(' ')}` : '', n.main.join(' ')].filter(Boolean))) list.push(...(await lrclib('search', { q }, { signal, rank }) || []));
+  const ids = new Set([...skip, ...have.filter((x) => x.from || x.lrc).map((x) => x.ref?.id)]);
+  const rowsOf = (lrc) => parseLRC(lrc)?.synced?.filter((l) => l.text) || [];
+  const seen = have.map((x) => rowsOf(x.from || x.lrc)).filter((x) => x.length);
+  const out = [];
+  const good = [];
+  for (const r of list) {
+    if (!r.syncedLyrics || ids.has(r.id)) continue;
+    ids.add(r.id);
+    const m = judge({ ...r, trackName: root(r.trackName || r.name || '') }, who, duration || 0);
+    if (!m || m.artist < 0.6 || m.left > 0.5) continue;
+    const theirs = words(versionOf(r.trackName || r.name || ''));
+    good.push({ r, s: m.s + (mine.some((w) => theirs.includes(w)) ? 0.15 : 0) });
+  }
+  for (const m of good.sort((a, b) => b.s - a.s)) {
+    const rows = rowsOf(m.r.syncedLyrics);
+    if (rows.length < 5 || seen.some((x) => twins(x, rows))) continue;
+    seen.push(rows);
+    out.push({ ...packResult(m.r), lrc: m.r.syncedLyrics });
     if (out.length >= max) break;
   }
   return out;

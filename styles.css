@@ -362,7 +362,8 @@ body.paused .eq i { animation-play-state: paused; }
 }
 .banner svg { color: var(--accent-ink); }
 .banner .grow { flex: 1; }
-.banner button { color: var(--accent-ink); font-weight: 600; }
+.banner small { display: block; color: var(--text-2); font-size: 13px; margin-top: 2px; }
+.banner button { color: var(--accent-ink); font-weight: 600; white-space: nowrap; }
 
 /* ───────── Búsqueda ───────── */
 .search-wrap { position: sticky; top: var(--bar-h); z-index: 15; background: var(--bg); padding: 0 16px 10px; }

@@ -119,6 +119,7 @@ function cutLines(lines, max, chars) {
 
 const LEAD = 0.42;       // la lista empieza a moverse antes de que se cante la línea, y así ya está en su sitio cuando toca
 const LEAD_STAGE = 0.14;
+const HEAD = 0.1;       // cada palabra se empieza a llenar un pelín antes: si va justa, el ojo la ve tarde
 const DOTS = '<i></i><i></i><i></i>';
 const px = (n) => `${n.toFixed(2)}px`;
 let pen = null; // para medir texto sin colocarlo
@@ -263,7 +264,7 @@ export class Subs {
       const parts = [...r.getClientRects()].filter((q) => q.width > 0.4);
       const all = parts.reduce((s, q) => s + q.width, 0);
       const d = this._long(u, n);
-      let t = u.k[n];
+      let t = u.k[n] - HEAD;
       for (const q of parts) {
         const y = (q.top - box.top) * z;
         let row = rows[rows.length - 1];

@@ -1,6 +1,6 @@
-// align.js — Pone cada palabra de la letra en el momento en que se canta, escuchando la canción.
-// 1) Se separa la voz de la música. 2) Una red pequeña dice qué sonido se oye en cada instante. 3) Se busca el mejor encaje
-// con la letra, que puede saltarse líneas o repetirlas (remixes, versiones recortadas). Aquí está el cálculo, sin la red.
+// align.js — Para saber cuándo se canta cada palabra hay que escuchar la canción.
+// 1) Se separa la voz de la música. 2) Una red pequeña dice qué sonido se oye en cada instante. 3) Se sigue la letra (follow.js).
+// Aquí está el cálculo de los dos primeros pasos, sin las redes, y el encaje de una letra que no trae tiempos.
 export const RATE = 22050;          // frecuencia de la voz separada
 export const STEP = 768 / RATE;     // segundos por fotograma de la red (≈ 0,035)
 const BLANK = 71;
@@ -241,7 +241,7 @@ export function melOf(voice, from, to, base = 0, len = voice.length) {
 // Cada línea se recorre en orden. Al acabar una se pasa a la siguiente o, pagando `jump`, a cualquier otra. `bonus` premia cada
 // sonido encajado: sin él saldría a cuenta callarse. Entre líneas se admite voz que no está en la letra (`other`).
 // Devuelve las líneas en el orden en que suenan: [{ i, on: [primer fotograma de cada sonido], end, fit }].
-export function fitLines(logp, lines, { jump = 40, bonus = 5, other = 2, strict = false } = {}) {
+export function fitLines(logp, lines, { jump = 40, bonus = 5, other = 2 } = {}) {
   const T = logp.length / 72;
   const L = lines.length;
   const first = new Int32Array(L); const last = new Int32Array(L);
@@ -262,7 +262,6 @@ export function fitLines(logp, lines, { jump = 40, bonus = 5, other = 2, strict 
   const from = new Int32Array(T);               // mejor línea acabada, para los saltos
   const inOrder = new Uint8Array(T * L);        // ¿se entró en la línea desde la anterior?
   const closed = new Uint8Array(T * L);         // ¿la línea acababa en silencio?
-  const cost = strict ? 1e6 : jump;
   const em = new Float32Array(72);
   const ends = new Float32Array(L);
   for (let t = 0; t < T; t++) {
@@ -279,9 +278,9 @@ export function fitLines(logp, lines, { jump = 40, bonus = 5, other = 2, strict 
     from[t] = topAt;
     for (let i = 0; i < L; i++) {
       let enter;
-      if (!t) enter = i ? -cost : 0;
+      if (!t) enter = i ? -jump : 0;
       else {
-        const prev = i ? ends[i - 1] : LOW; const jumped = top - cost;
+        const prev = i ? ends[i - 1] : LOW; const jumped = top - jump;
         enter = prev >= jumped ? prev : jumped;
         inOrder[t * L + i] = prev >= jumped ? 1 : 0;
       }
@@ -302,7 +301,7 @@ export function fitLines(logp, lines, { jump = 40, bonus = 5, other = 2, strict 
     const c = a; a = b; b = c;
   }
   let y = 0; let score = LOW;
-  for (let i = 0; i < L; i++) for (const e of [last[i], last[i] - 1]) { const v = a[e] - (i < L - 1 ? cost : 0); if (v > score) { score = v; y = e; } }
+  for (let i = 0; i < L; i++) for (const e of [last[i], last[i] - 1]) { const v = a[e] - (i < L - 1 ? jump : 0); if (v > score) { score = v; y = e; } }
   // Vuelta atrás.
   const out = [];
   let on = null; let fit = null; let end = -1;
@@ -325,180 +324,6 @@ export function fitLines(logp, lines, { jump = 40, bonus = 5, other = 2, strict 
     if (!t && q !== 3) close(i);
   }
   return { lines: out.reverse(), score: score / T };
-}
-
-// ───────────────────────── Con los tiempos que ya traía la letra ─────────────────────────
-// La letra de internet suele traer los tiempos de otra versión: van desplazados, pero la distancia entre líneas es buena.
-// Se busca cuánto hay que moverla en cada tramo de la canción y con eso se corrigen las líneas mal encajadas y se ponen las
-// que faltan. sung: [{ i, t, end, fit, w }] en el orden en que suenan. times: segundo de cada línea en la letra original.
-const median = (x) => { const s = [...x].sort((p, q) => p - q); return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : 0; };
-
-// Cuánto más rápida o lenta es esta versión (1 = igual), mirando pares de líneas separadas.
-export function speedOf(sung, times) {
-  const r = [];
-  for (let a = 0; a < sung.length; a++) for (let b = a + 3; b < Math.min(sung.length, a + 14); b++) {
-    const dx = times[sung[b].i] - times[sung[a].i];
-    if (dx > 8 && sung[b].i - sung[a].i === b - a) r.push((sung[b].t - sung[a].t) / dx);
-  }
-  if (r.length < 12) return 1;
-  const m = median(r);
-  const spread = median(r.map((x) => Math.abs(x - m)));
-  return Math.abs(m - 1) > 0.012 && spread < 0.05 && m > 0.6 && m < 1.7 ? m : 1;
-}
-
-export function shifts(sung, at) { // desplazamiento de cada línea cantada, a tramos
-  const d = sung.map((s) => s.t - at[s.i]);
-  const K = d.length;
-  const C = [...new Set(d.map((x) => Math.round(x * 10) / 10))];
-  const cost = (k, D) => Math.min(Math.abs(d[k] - D) / 0.35, 3) * (0.35 + sung[k].fit);
-  let prev = C.map((D) => cost(0, D));
-  const back = [];
-  for (let k = 1; k < K; k++) {
-    const now = new Array(C.length); const from = new Array(C.length);
-    let best = 0; for (let c = 1; c < C.length; c++) if (prev[c] < prev[best]) best = c;
-    for (let c = 0; c < C.length; c++) {
-      let v = prev[c]; let q = c;
-      if (prev[best] + 2.6 < v) { v = prev[best] + 2.6; q = best; }
-      now[c] = v + cost(k, C[c]); from[c] = q;
-    }
-    back.push(from); prev = now;
-  }
-  let c = 0; for (let x = 1; x < C.length; x++) if (prev[x] < prev[c]) c = x;
-  const out = new Array(K);
-  for (let k = K - 1; k >= 0; k--) { out[k] = C[c]; if (k) c = back[k - 1][c]; }
-  // Dentro de cada tramo se afina con la mediana de lo que tiene cerca.
-  return out.map((D, k) => {
-    const near = [];
-    for (let j = Math.max(0, k - 5); j <= Math.min(K - 1, k + 5); j++) if (out[j] === D && Math.abs(d[j] - D) < 0.7) near.push(d[j]);
-    return near.length >= 3 ? median(near) : D;
-  });
-}
-
-// Una sola línea dentro de una ventana (segundos). Devuelve los inicios de sus sonidos, el final y lo bien que encaja.
-function refit(logp, seq, from, to) {
-  const T = logp.length / 72;
-  const a = Math.max(0, Math.floor(from / STEP)); const b = Math.min(T, Math.ceil(to / STEP));
-  if (b - a < seq.length + 2) return null;
-  const r = fitLines(logp.subarray(a * 72, b * 72), [seq], { strict: true }).lines[0];
-  return r && { on: r.on.map((x) => x + a), end: r.end + a, fit: r.fit };
-}
-
-// Tramos con el mismo desplazamiento, solo con las líneas que lo cumplen.
-const TOL = 0.9;
-function split(sung, at) {
-  const D = shifts(sung, at);
-  let parts = [];
-  sung.forEach((s, k) => {
-    let p = parts[parts.length - 1];
-    if (!p || Math.abs(p.d - D[k]) > 1) { p = { d: D[k], in: [], w: 0 }; parts.push(p); }
-    if (Math.abs(s.t - at[s.i] - D[k]) <= TOL) { p.in.push({ ...s, d: D[k] }); p.w += 0.1 + s.fit; p.d = D[k]; }
-  });
-  parts = parts.filter((p) => p.in.length);
-  // Lo que queda entre dos tramos que casan entre sí, si pesa poco, es un error. Y lo que no tiene casi apoyo, también.
-  for (let again = true; again;) {
-    again = false;
-    for (let i = 0; i < parts.length && !again; i++) for (let j = parts.length - 1; j > i + 1 && !again; j--) {
-      const a = parts[i]; const b = parts[j];
-      if (Math.abs(a.d - b.d) >= 1.5 || parts.slice(i + 1, j).reduce((n, p) => n + p.w, 0) >= 0.6 * Math.max(a.w, b.w)) continue;
-      a.in.push(...b.in); a.w += b.w; a.d = b.d;
-      parts.splice(i + 1, j - i);
-      again = true;
-    }
-    if (again || parts.length < 2) continue;
-    const k = parts.findIndex((p) => p.in.length < 2 || p.w < 0.5);
-    if (k < 0) continue;
-    parts.splice(k, 1);
-    const p = parts[k - 1]; const q = parts[k];
-    if (p && q && Math.abs(p.d - q.d) < 1.5) { p.in.push(...q.in); p.w += q.w; p.d = q.d; parts.splice(k, 1); }
-    again = true;
-  }
-  return parts;
-}
-
-// Junta lo oído con los tiempos de la letra. lines: [{ seq, at }] (at: dónde empieza cada palabra en seq). found: lo que da fitLines.
-// speeds: velocidades probables de esta versión (por lo que dura). one: dura lo mismo, así que seguramente no tiene cortes.
-// Devuelve { lines: [{ i, t, end, w: [segundo de cada palabra], fit }], speed, parts, share }. share: qué parte de lo oído cuadra
-// con esos tiempos.
-export function settle(logp, lines, found, times, { speeds = [], one = false } = {}) {
-  const dur = (logp.length / 72) * STEP;
-  const sec = (r, i) => ({ i, t: r.on[0] * STEP, end: r.end * STEP, w: lines[i].at.map((k) => r.on[k] * STEP), fit: r.fit, ok: true });
-  const sung = found.map((r) => sec(r, r.i));
-  const alone = { lines: sung, speed: 1, parts: 1, share: 0 };
-  if (!times || sung.length < 4) return alone;
-  const total = sung.reduce((n, s) => n + 0.1 + s.fit, 0);
-  // Un estribillo repetido suena igual todas las veces: cuál de ellas es se sabe por la hora, mirando la línea única más cercana.
-  // Se prueba de las dos maneras y se queda la que mejor cuadra.
-  const twins = new Map();
-  lines.forEach((l, i) => { const k = l.seq.join(); if (twins.has(k)) twins.get(k).push(i); else twins.set(k, [i]); });
-  const twinsOf = (i) => twins.get(lines[i].seq.join());
-  const only = sung.filter((s) => twinsOf(s.i).length === 1);
-  const sorted = (a) => (only.length < 3 ? sung : sung.map((s, k) => {
-    const all = twinsOf(s.i);
-    if (all.length < 2) return s;
-    const u = only.reduce((x, y) => (Math.abs(y.t - s.t) < Math.abs(x.t - s.t) ? y : x));
-    const off = (j) => Math.abs(s.t - a[j] - (u.t - a[u.i]));
-    const j = all.reduce((x, y) => (off(y) < off(x) ? y : x));
-    return j === s.i ? s : sec(found[k], j);
-  }));
-  let speed = 1; let at = times; let parts = []; let mark = -1; let heard = sung;
-  for (const v of new Set([1, speedOf(sung, times), ...speeds])) {
-    const a = times.map((t) => t * v);
-    for (const list of [sung, sorted(a)]) {
-      const p = split(list, a);
-      const got = p.reduce((n, x) => n + x.w, 0) / total - 0.06 * (p.length - 1);
-      if (got > mark + 0.02) { mark = got; speed = v; at = a; parts = p; heard = list; }
-    }
-  }
-  if (one && parts.length > 1) { // dura lo mismo: si casi toda la letra casa con un solo tramo, los demás son errores
-    const main = parts.reduce((x, y) => (y.w > x.w ? y : x));
-    const rest = heard.filter((s) => Math.abs(s.t - at[s.i] - main.d) <= 1.2).map((s) => ({ ...s, d: main.d }));
-    if (main.w > 0.85 * parts.reduce((n, x) => n + x.w, 0)) parts = [{ ...main, in: rest }];
-  }
-  if (!parts.length) return alone;
-  const span = (i) => Math.min(4, Math.max(0.6, i + 1 < at.length ? at[i + 1] - at[i] : 3)); // lo que dura una línea, más o menos
-  const out = [];
-  parts.forEach((p, n) => {
-    const byLine = new Map();
-    for (const s of p.in) { const o = byLine.get(s.i); if (!o || Math.abs(s.t - at[s.i] - s.d) < Math.abs(o.t - at[o.i] - o.d)) byLine.set(s.i, s); }
-    const ids = [...byLine.keys()].sort((x, y) => x - y);
-    const shiftOf = (i) => { let best = ids[0]; for (const x of ids) if (Math.abs(x - i) < Math.abs(best - i)) best = x; return byLine.get(best).d; };
-    let lo = ids[0]; let hi = ids[ids.length - 1];
-    const before = out.length ? out[out.length - 1].end : -0.3;
-    const next = parts[n + 1]; const after = next ? Math.min(...next.in.map((s) => s.t)) : dur + 0.5;
-    while (lo > 0 && at[lo - 1] + shiftOf(lo - 1) > before - 0.1) lo--;
-    while (hi < at.length - 1 && at[hi + 1] + shiftOf(hi + 1) + (next ? span(hi + 1) : 0.2) < after) hi++;
-    const edge = (i) => next && i > ids[ids.length - 1]; // más allá de lo oído, con otro tramo detrás: solo si se oye
-    let list = [];
-    for (let i = lo; i <= hi; i++) {
-      const s = byLine.get(i);
-      list.push(s ? { ...s } : { i, t: Math.max(0, at[i] + shiftOf(i)), ok: false, weak: edge(i) || (n > 0 && i < ids[0]) });
-    }
-    // Las que faltan o estaban mal se buscan cerca de donde les toca.
-    list = list.filter((s, k) => {
-      if (s.ok) return true;
-      const prev = k ? list[k - 1] : null; const nx = list.slice(k + 1).find((x) => x.ok);
-      const from = Math.max(0, s.t - 1, prev ? Math.max(prev.t + 0.2, (prev.end ?? prev.t) - 0.4) : 0);
-      const to = Math.min(dur, s.t + span(s.i) + 1, nx ? nx.t + 0.15 : dur);
-      const r = to - from > 0.3 ? refit(logp, lines[s.i].seq, from, to) : null;
-      if (r && r.fit > 0.1 && Math.abs(r.on[0] * STEP - s.t) < 1.1) { Object.assign(s, sec(r, s.i)); return true; }
-      if (s.weak) return false;
-      const len = Math.min(span(s.i) * 0.9, 0.25 + lines[s.i].seq.length * 0.085); // no se oye bien: a su hora y con las palabras repartidas
-      s.w = lines[s.i].at.map((x) => s.t + (len * x) / lines[s.i].seq.length);
-      s.end = s.t + len; s.fit = 0; s.ok = true;
-      return true;
-    });
-    // Más de tres líneas seguidas sin oírse al principio o al final, cuando las demás se oyen bien: en esta versión esa parte
-    // no se canta.
-    if (!one && median(p.in.map((s) => s.fit)) > 0.13) for (const back of [false, true]) {
-      if (back) list.reverse();
-      const k = list.findIndex((s) => s.fit > 0);
-      if (k > 3) list = list.slice(k);
-      if (back) list.reverse();
-    }
-    out.push(...list);
-  });
-  out.sort((x, y) => x.t - y.t);
-  return { lines: out, speed, parts: parts.length, share: parts.reduce((n, p) => n + p.w, 0) / total };
 }
 
 // La voz a otra velocidad (0,8 = estaba al 80 %: se acelera hasta su ritmo y su tono de siempre).

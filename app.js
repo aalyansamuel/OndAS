@@ -1,9 +1,9 @@
 // Onda — reproductor de música personal (PWA). Todo se guarda en este dispositivo.
 import * as DB from './db.js';
 import {
-  parseLRC, toLRC, findLyrics, searchLyrics, otherLyrics, packResult, flat, plainOf, lyricTexts, snippet, timeLines, Transcriber, AI_MODELS, aiModel, SEARCH_V,
+  parseLRC, toLRC, findLyrics, searchLyrics, otherLyrics, versions, packResult, flat, plainOf, lyricTexts, snippet, timeLines, Transcriber, AI_MODELS, aiModel, SEARCH_V,
 } from './lyrics.js';
-import { Aligner, SYNC_V, SYNC_MAX, queryOf, linesOf, toWords, verdict, certain, score } from './sync.js';
+import { Aligner, SYNC_V, EAR_V, SYNC_MAX, queryOf, linesOf, toWords, SURE, verdict, certain } from './sync.js';
 import { Subs, STYLES, SIZES, FONTS, COLORS, BACKS, dress, faceReady, styleOf, specimen, tidy, inkOf, onWhite } from './subs.js';
 import { readName, betterName } from './names.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
@@ -2039,7 +2039,7 @@ async function setLyricsRec(id, rec) {
     t.lyrics = 'none';
   }
   if (rec?.source === 'ai') t.lyAI = rec.v ? 'new' : 'old'; else delete t.lyAI;
-  if (rec?.words) t.voz = { v: SYNC_V, ok: true }; else delete t.voz; // letra nueva: hay que volver a ajustarla
+  if (rec?.words) t.voz = { v: SYNC_V, ok: true, s: rec.fit?.[0] }; else delete t.voz; // letra nueva: hay que volver a ajustarla
   delete t.odd;
   VZ.bad.delete(id);
   tellLyrics(id, rec); // para encontrarla al buscar
@@ -2210,27 +2210,51 @@ function lyCells() {
     const what = AIQ.wait || (job?.phase === 'download' ? `Descargando la IA: ${Math.round(job.progress || 0)} %` : S.tracks.get(id)?.title) || 'Preparando…';
     cells.push(`<div class="cell" data-k="ai-run"><span class="grow">Generando letras con IA<small>${esc(what)}</small>${meter((AIQ.done + pct / 100) / AIQ.total)}</span><span class="val">${nf.format(Math.min(AIQ.total, AIQ.done + 1))} de ${nf.format(AIQ.total)}</span><button class="btn small" data-act="ly-cancel">Parar</button></div>`);
   } else if (!LY.run) {
-    const n = aiTodo().length;
-    if (n) cells.push(`<button class="cell action" data-k="ai-due" data-act="ai-missing"><span class="grow">Generar con IA las que no están en internet</span><span class="val">${nf.format(n)}</span></button>`);
+    const todo = aiTodo();
+    const n = todo.length;
+    if (n) cells.push(`<button class="cell action" data-k="ai-due" data-act="ai-missing"><span class="grow">${todo.some((t) => t.odd) ? 'Generar con IA las que faltan o no coinciden' : 'Generar con IA las que no están en internet'}</span><span class="val">${nf.format(n)}</span></button>`);
   }
   return cells.join('');
 }
 
-// Cuántas letras están ya ajustadas a la voz.
-function vzCell() {
-  if (!S.settings.voice) return '';
+// Cuántas letras hay, cuántas quedan por revisar y cuántas no casan del todo con lo que se canta.
+function vzCount() {
   let all = 0;
   let left = 0;
-  for (const t of S.tracks.values()) { const due = vzDue(t); if (due) left++; if (due || t.lyrics === 'found') all++; }
+  let odd = 0;
+  for (const t of S.tracks.values()) { const due = vzDue(t); if (due) left++; else if (vzDoubt(t)) odd++; if (due || t.lyrics === 'found') all++; }
+  return { all, left, odd };
+}
+const vzMeter = (all, left) => `<span class="meter"><i style="transform:scaleX(${((all - left + (VZ.phase === 'hear' ? VZ.pct / 100 : 0)) / all).toFixed(3)})"></i></span>`;
+const vzTime = (left) => { const mins = Math.round((left * VZ.avg) / 60000); return mins > 90 ? `Quedan unas ${nf.format(Math.round(mins / 60))} h` : mins > 1 ? `Quedan unos ${nf.format(mins)} min` : ''; };
+
+// En Inicio: cómo va el repaso de todas las letras y, al acabar, cómo ha quedado.
+function vzHome() {
+  if (!S.settings.voice) return '';
+  const { all, left, odd } = vzCount();
+  if (left > 3) {
+    if (S.settings.vzRun !== SYNC_V) { S.settings.vzRun = SYNC_V; saveSettings(); }
+    const what = VZ.off ? 'Sin conexión. Sigue sola cuando vuelva.' : [vzTime(left), VZ.awake ? 'La pantalla no se apaga hasta acabar' : 'Sigue sola mientras usas Onda'].filter(Boolean).join('. ');
+    return `<div class="banner" data-k="vz">${icon('voice')}<span class="grow">Repasando tus letras: ${nf.format(all - left)} de ${nf.format(all)}${what ? `<small>${what}</small>` : ''}${vzMeter(all, left)}</span>${VZ.off ? '' : `<button data-act="vz-all">${VZ.awake ? 'Más tarde' : 'Hacer ahora'}</button>`}</div>`;
+  }
+  if (left || S.settings.vzRun !== SYNC_V) return '';
+  return `<div class="banner" data-k="vz-end">${icon('voice')}<span class="grow">${odd ? `Letras repasadas. ${odd === 1 ? '1 no coincide' : `${nf.format(odd)} no coinciden`} del todo con lo que se canta.` : 'Letras repasadas: todas coinciden con lo que se canta.'}</span>${odd ? '<button data-act="open-list" data-key="check">Ver</button>' : ''}<button data-act="vz-seen" aria-label="Cerrar aviso">${icon('close')}</button></div>`;
+}
+
+// Lo mismo, en Ajustes.
+function vzCell() {
+  if (!S.settings.voice) return '';
+  const { all, left, odd } = vzCount();
   if (!all) return '';
   const val = `<span class="val">${nf.format(all - left)} de ${nf.format(all)}</span>`;
-  if (!left) return `<div class="cell" data-k="vz"><span class="grow">Letras revisadas</span>${val}</div>`;
+  const check = odd ? `<button class="cell action" data-k="vz-odd" data-act="open-list" data-key="check"><span class="grow">Letras por repasar<small>Las que no coinciden del todo con lo que se canta.</small></span><span class="val">${nf.format(odd)}</span>${icon('back', 'chev')}</button>` : '';
+  if (!left) return `<div class="cell" data-k="vz"><span class="grow">Letras revisadas</span>${val}</div>${check}`;
   const now = S.tracks.get(VZ.now);
-  const mins = Math.round((left * VZ.avg) / 60000);
+  const time = vzTime(left);
   const what = VZ.off ? 'Sin conexión. Sigue sola cuando vuelva.' : VZ.phase === 'download' ? `Descargando lo necesario: ${VZ.pct} %`
-    : `${now ? `Escuchando «${esc(now.title)}»` : 'Sigue sola con Onda abierta'}${mins > 1 ? `. Quedan unos ${nf.format(mins)} min` : ''}`;
+    : `${now ? `Escuchando «${esc(now.title)}»` : 'Sigue sola con Onda abierta'}${time ? `. ${time}` : ''}`;
   const more = left > 3 && !VZ.off ? `<button class="cell action" data-k="vz-all" data-act="vz-all"><span class="grow">${VZ.awake ? 'Dejar de tener la pantalla encendida' : 'Terminar todas ahora'}${VZ.awake ? '' : '<small>La pantalla se queda encendida hasta acabar. Mejor con el móvil cargando.</small>'}</span></button>` : '';
-  return `<div class="cell" data-k="vz"><span class="grow">Letras revisadas<small>${what}</small><span class="meter"><i style="transform:scaleX(${((all - left + (VZ.phase === 'hear' ? VZ.pct / 100 : 0)) / all).toFixed(3)})"></i></span></span>${val}</div>${more}`;
+  return `<div class="cell" data-k="vz"><span class="grow">Letras revisadas<small>${what}</small>${vzMeter(all, left)}</span>${val}</div>${more}${check}`;
 }
 
 let lyPaint = 0;
@@ -2245,12 +2269,14 @@ function paintLyJob(end = false) {
     if (playerOpen) { viewDirty = true; return; }
     // En «Sin letra» van desapareciendo las que ya la tienen, y en Ajustes crece la cuenta de nombres por arreglar. Cada
     // varios segundos y sin mover nada mientras se usa.
-    const live = shown.v === 'settings' || (shown.v === 'list' && shown.key === 'nolyrics');
+    const live = shown.v === 'settings' || (shown.v === 'list' && (shown.key === 'nolyrics' || shown.key === 'check'));
     if (live && (end || (Date.now() - lyListAt > 5000 && Date.now() - lastTouch > 2500))) { lyListAt = Date.now(); render(); return; }
     const box = $('.ly-job', shown.el);
     if (box) morph(box, lyCells());
     const vz = $('.vz-job', shown.el);
     if (vz) morph(vz, vzCell());
+    const home = $('.vz-home', shown.el);
+    if (home) morph(home, vzHome());
   }, end ? 0 : 250);
 }
 
@@ -2444,8 +2470,11 @@ function cancelAI() {
 const aligner = new Aligner();
 const VZ = { run: false, now: null, phase: '', pct: 0, bad: new Set(), off: '', asked: null, awake: false, avg: 0 };
 // off: por qué está parado. asked: la que se ha pedido a mano. awake: terminar todas ahora, con la pantalla encendida. avg: lo que tarda cada una.
-const vzDue = (t) => !!t && (t.lyrics === 'found' ? t.voz?.v !== SYNC_V : vzGuess(t)) && !(t.duration > SYNC_MAX) && !VZ.bad.has(t.id)
+const vzDue = (t) => !!t && (t.lyrics === 'found' ? t.voz?.v !== SYNC_V || ((t.voz.more || Date.now() - t.voz.at > LY_AGAIN) && navigator.onLine !== false) : vzGuess(t)) && !(t.duration > SYNC_MAX) && !VZ.bad.has(t.id)
   && !(t.src === 'dir' && F.state === 'locked');
+// Ajustadas, pero sin estar segura: o la letra no casa del todo, o la voz se entiende muy poco.
+const vzDoubt = (t) => t.lyrics === 'found' && t.voz?.v === SYNC_V && t.voz.why !== 'script' && (t.voz.ok ? t.voz.s < SURE : true);
+const vzWhy = (t) => (t.voz.why === 'mute' ? 'No se distingue la voz' : t.voz.why === 'short' ? 'La letra es demasiado corta' : t.voz.ok ? 'La voz se entiende poco: puede fallar' : t.odd ? 'No coincide con lo que se canta' : 'No se ha podido comprobar');
 // Las que no aparecen en internet por su nombre: se prueban letras de canciones que se llaman parecido, por si alguna encaja.
 const vzGuess = (t) => t.lyrics === 'notfound' && t.vozNo !== SYNC_V && !t.lyMute && S.settings.autoLyrics && navigator.onLine !== false && t.lyAt !== Infinity;
 // Mientras se buscan las letras que faltan, el turno de las consultas es para eso: estas esperan, salvo la que suena.
@@ -2517,7 +2546,7 @@ async function pumpVz() {
     if (VZ.awake && (VZ.off || !vzLeft())) {
       VZ.awake = false;
       stayAwake(false);
-      if (!VZ.off) toast('Todas las letras están revisadas', { ms: 3500 });
+      if (!VZ.off) { const n = allTracks().filter(vzDoubt).length; toast(n ? `Letras revisadas. ${n === 1 ? 'Queda 1' : `Quedan ${nf.format(n)}`} por repasar: en Ajustes, «Letras por repasar»` : 'Todas las letras están revisadas', { ms: 4500 }); }
     }
     if (VZ.off) soonVz(60000); // por si la conexión vuelve sin avisar
     paintLyJob();
@@ -2525,6 +2554,30 @@ async function pumpVz() {
   }
 }
 window.addEventListener('online', () => soonVz());
+
+// Lo que se oye en cada canción se guarda (unos 40 KB): para probar otra letra, o cuando Onda aprenda a seguirlas mejor, no hay que
+// volver a escucharla.
+const earKey = (id) => `ear:${id}`;
+const earLen = (t) => t.secs || t.duration || 0;
+
+// Devuelve cómo encajar letras en una canción: la primera vez la escucha, si no lo había hecho ya.
+function fitter(t) {
+  const { id } = t;
+  let kept = null;
+  return async (lyrics) => {
+    kept ||= await DB.get('kv', earKey(id)).catch(() => null);
+    if (kept && (kept.ver !== EAR_V || Math.abs(kept.len - earLen(t)) > 1)) kept = null; // de otras redes, o de otro audio
+    if (kept) return aligner.again(id, lyrics, kept);
+    const blob = await audioOf(t);
+    if (!blob) throw new Error('Sin audio');
+    const r = await aligner.hear(id, blob, lyrics, { onProgress: vzProgress, max: t.secs || 0 });
+    if (r.heard) {
+      kept = { ...r.heard, ver: EAR_V, len: earLen(t) };
+      if (S.tracks.get(id) === t) await DB.put('kv', kept, earKey(id)).catch(() => {}); // sin sitio: se volverá a escuchar si hace falta
+    }
+    return r;
+  };
+}
 
 // Busca entre las letras de títulos parecidos la que coincide con lo que se canta. Devuelve si la ha encontrado.
 async function guessSong(t) {
@@ -2535,77 +2588,94 @@ async function guessSong(t) {
     if (e.transient) { VZ.bad.add(id); return false; } // sin conexión: otro día
     return done();
   }
+  const fit = fitter(t);
   let best = null;
-  let heard = false;
   for (const rec of list) {
     const q = queryOf(rec, t.duration);
     if (!q) continue;
-    let r;
-    if (!heard) {
-      const blob = await audioOf(t);
-      if (!blob) throw new Error('Sin audio');
-      r = await aligner.hear(id, blob, q, { onProgress: vzProgress, max: t.secs || 0 });
-      heard = true;
-    } else r = await aligner.again(id, q);
-    if (r.rows && certain(r) && (!best || score(r) > score(best.r))) best = { rec, q, r };
-    if (best && best.r.sure > 2) break;
+    const r = await fit([q]);
+    if (certain(r) && (!best || r.sure > best.r.sure)) best = { rec, q, r };
+    if (best && best.r.sure > 6) break;
   }
   if (S.tracks.get(id) !== t || t.lyrics !== 'notfound') return true; // ha aparecido por otro lado
   if (!best) return done();
   const { rec, q, r } = best;
   for (const k of ['guess', 'loose']) delete rec[k];
   knowReal(t, rec);
-  await setLyricsRec(id, { ...rec, v: SEARCH_V, words: toWords(r.rows, q.texts), offset: 0, fit: [r.sure, r.share, r.speed] });
+  await setLyricsRec(id, { ...rec, v: SEARCH_V, words: toWords(r.rows, [q]), offset: 0, fit: fitOf(r) });
   return true;
 }
 const vzProgress = (p) => { VZ.phase = p.phase; VZ.pct = p.progress; paintVz(); };
+const fitOf = (r) => [r.sure, r.cover, r.speed];
 
 // Devuelve lo que se le dice a quien lo ha pedido a mano.
 async function fitSong(t) {
   const { id } = t;
   if (t.lyrics === 'notfound') return await guessSong(t) ? 'Letra encontrada por lo que se canta' : 'No aparece ninguna letra que coincida';
   const rec = await getLyricsRec(id);
-  const q = rec && !rec.instrumental ? queryOf(rec, t.duration) : null;
-  const settle = async (ok) => { // no se puede ajustar: se queda como está
-    t.voz = { v: SYNC_V, ok };
+  const own = rec && !rec.instrumental ? queryOf(rec, t.duration) : null;
+  const settle = async (more) => { // no se puede ajustar: se queda como está
+    t.voz = { v: SYNC_V, ok: false, at: Date.now(), ...more }; // dentro de unas semanas se vuelve a probar: puede haber letras nuevas
     await DB.put('tracks', t);
     if (P.cur === id) emitLyrics(id);
   };
-  if (!q) { await settle(false); return 'Esta canción no tiene letra que ajustar'; }
-  const blob = await audioOf(t);
-  if (!blob) throw new Error('Sin audio');
-  const r = await aligner.hear(id, blob, q, { onProgress: vzProgress, max: t.secs || 0 });
-  if (S.tracks.get(id) !== t || (await getLyricsRec(id))?.updatedAt !== rec.updatedAt) return 'La letra ha cambiado mientras tanto'; // se volverá a ajustar
-  if (r.why) { await settle(false); return r.why === 'script' ? 'Onda aún no sabe seguir la voz en este idioma' : r.why === 'short' ? 'La letra es demasiado corta para ajustarla' : 'No se distingue la voz en esta canción'; }
-  let best = { rec, q, r, ok: verdict(r) };
-  if (best.ok < 2 && navigator.onLine !== false && rec.source !== 'manual' && rec.source !== 'embedded' && !rec.picked) {
-    // No parece la letra de esta canción: a ver si otra encaja mejor.
-    const others = await otherLyrics(t, { skip: [...(t.lyNo || []), rec.ref?.id], have: [q.texts.join('\n')] }).catch(() => []);
-    for (const o of others) {
-      const q2 = queryOf(o, t.duration);
-      const r2 = q2 && await aligner.again(id, q2);
-      if (r2?.rows && score(r2) > score(best.r) + 0.1) best = { rec: o, q: q2, r: r2, ok: verdict(r2) };
+  const stale = async () => S.tracks.get(id) !== t || (await getLyricsRec(id))?.updatedAt !== rec.updatedAt;
+  const CHANGED = 'La letra ha cambiado mientras tanto'; // se volverá a ajustar
+  if (!own) { await settle(); return 'Esta canción no tiene letra que ajustar'; }
+  const fit = fitter(t);
+  let r = await fit([own]);
+  if (await stale()) return CHANGED;
+  if (r.why) { await settle({ why: r.why }); return r.why === 'script' ? 'Onda aún no sabe seguir la voz en este idioma' : r.why === 'short' ? 'La letra es demasiado corta para ajustarla' : 'No se distingue la voz en esta canción'; }
+  const alone = verdict(r);
+  let recs = [rec];   // de qué letras salen las líneas
+  let list = [own];
+  let later = false;  // no ha habido conexión para mirar las de otras versiones
+  if (!['manual', 'embedded', 'ai'].includes(rec.source) && !rec.picked) {
+    // Se cantan partes que no están en esta letra, o no parece la suya: a ver qué dicen las de otras versiones de la misma canción.
+    if (!own.times || verdict(r) < 2 || r.holes > Math.max(8, r.voiced * (own.home ? 0.35 : 0.15))) {
+      const more = await versions(t, { skip: t.lyNo || [], have: [rec], rank: VZ.asked === id ? 2 : P.cur === id ? 1 : 0 }).catch((e) => { later = !!e.transient; return []; });
+      const all = [own, ...more.map((x) => queryOf(x, t.duration))];
+      const r2 = more.length ? await fit(all) : null;
+      if (r2?.rows && r2.gain > r.gain + 8) { r = r2; recs = [rec, ...more]; list = all; }
     }
-    if (best.rec !== rec && best.ok < 1) best = { rec, q, r, ok: verdict(r) };
+    // Ni por esas: puede ser una canción distinta con un nombre parecido.
+    if (verdict(r) < 2 && !later) {
+      const others = await otherLyrics(t, { skip: [...(t.lyNo || []), rec.ref?.id], have: [own.texts.join('\n')] }).catch(() => []);
+      let best = null;
+      for (const o of others) {
+        const q = queryOf(o, t.duration);
+        const x = q && await fit([q]);
+        if (x?.rows && x.sure > (best || r).sure + 0.4) best = Object.assign(x, { o, q });
+      }
+      if (best && verdict(best)) { r = best; recs = [best.o]; list = [best.q]; }
+    }
   }
-  if (S.tracks.get(id) !== t || (await getLyricsRec(id))?.updatedAt !== rec.updatedAt) return 'La letra ha cambiado mientras tanto';
-  const { ok, r: won } = best;
-  const base = { ...best.rec };
-  for (const k of ['guess', 'odd', 'loose', 'tuned', 'words']) delete base[k];
+  if (await stale()) return CHANGED;
+  if (later) VZ.bad.add(id); // en esta visita ya no se insiste
+  const ok = verdict(r);
   if (ok) {
-    if (best.rec !== rec) { knowReal(t, base); base.v = SEARCH_V; }
-    await setLyricsRec(id, { ...base, words: toWords(won.rows, best.q.texts), offset: 0, fit: [won.sure, won.share, won.speed], ...(ok < 2 ? { guess: rec.guess } : {}) });
-    return best.rec === rec ? 'Letra ajustada a la voz' : 'Esa letra no era la de la canción: se ha cambiado por otra que sí encaja';
+    // La que más líneas pone pasa a ser la letra de la canción; las demás solo prestan las que le faltaban.
+    const top = r.used.indexOf(Math.max(...r.used));
+    const main = recs[0] === rec && r.used[0] > r.used[top] * 0.4 ? rec : recs[top];
+    const base = { ...main };
+    for (const k of ['guess', 'odd', 'tuned', 'words', 'mix']) delete base[k];
+    if (base.loose) delete base.loose;
+    if (main !== rec) { knowReal(t, base); base.v = SEARCH_V; }
+    if (r.used.filter(Boolean).length > 1) base.mix = true;
+    await setLyricsRec(id, { ...base, words: toWords(r.rows, list), offset: 0, fit: fitOf(r), ...(ok < 2 && main === rec ? { guess: rec.guess } : {}) });
+    if (later) { t.voz.more = true; await DB.put('tracks', t); VZ.bad.add(id); }
+    return main === rec || alone ? 'Letra ajustada a la voz' : 'Esa letra no era la de la canción: se ha cambiado por otra que sí encaja';
   }
   // Ni esta ni otras: si era la de otra versión o ya había dudas, se avisa.
-  const doubt = rec.guess || Math.abs(gapOf(rec, t)) > 3 || rec.source === 'ovh';
+  const doubt = !later && (rec.guess || rec.from || Math.abs(gapOf(rec, t)) > 3 || rec.source === 'ovh');
   if (doubt) {
     const next = { ...rec, odd: true };
+    delete next.words;
     await DB.put('lyrics', next, id);
     lyricsMem.set(id, next);
     t.odd = true;
   }
-  await settle(false);
+  await settle({ s: r.sure, ...(later ? { more: true } : {}) });
   if (doubt) maybeAutoAI(t);
   return 'Lo que se canta no coincide con esta letra. Prueba con «Buscar otra letra»';
 }
@@ -3067,7 +3137,7 @@ function banners() {
   if (IS_IOS && !IS_STANDALONE && !S.settings.iosTipDismissed && S.tracks.size) {
     html += `<div class="banner">${icon('plus')}<span class="grow">Para que iOS no borre tu música, añade Onda a la pantalla de inicio: Compartir › Añadir a pantalla de inicio.</span><button data-act="dismiss-ios-tip" aria-label="Cerrar aviso">${icon('close')}</button></div>`;
   }
-  return html;
+  return `${html}<div class="vz-home">${vzHome()}</div>`;
 }
 
 // Si la clave cambió al editar los datos, se busca por el nombre.
@@ -3364,6 +3434,7 @@ const SMART = {
   top: { title: 'Más escuchadas', get: () => allTracks().filter((t) => t.playCount > 0).sort((a, b) => b.playCount - a.playCount).slice(0, 100) },
   recent: { title: 'Escuchado hace poco', get: () => allTracks().filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 100) },
   nolyrics: { title: 'Sin letra', get: () => allTracks().filter(noLyrics).sort(byAdded) },
+  check: { title: 'Letras por repasar', get: () => allTracks().filter(vzDoubt).sort((a, b) => (a.voz.ok - b.voz.ok) || (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || byAdded(a, b)) },
 };
 
 VIEWS.list = (e) => {
@@ -3371,10 +3442,11 @@ VIEWS.list = (e) => {
   const tracks = def.get();
   let extra = '';
   if (e.key === 'nolyrics' && tracks.length) extra = `<div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
-  const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : 'No hay canciones aquí todavía.'}</p>`;
+  if (e.key === 'check' && tracks.length) extra = `<p class="note" style="margin:0 16px 12px">Onda ha escuchado estas canciones y no está segura de su letra. Con la canción puesta, abre la letra, toca los tres puntos y elige «Buscar otra letra» o «Generar con IA».</p><div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
+  const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : e.key === 'check' ? 'Ninguna. Las letras revisadas coinciden con lo que se canta.' : 'No hay canciones aquí todavía.'}</p>`;
   return {
     title: def.title,
-    html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t) => ({ sub: e.key === 'top' ? `${t.artist || 'Artista desconocido'}, ${plural(t.playCount, 'vez', 'veces')}` : null }))}`,
+    html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t) => ({ sub: e.key === 'top' ? `${t.artist || 'Artista desconocido'}, ${plural(t.playCount, 'vez', 'veces')}` : e.key === 'check' ? vzWhy(t) : null }))}`,
   };
 };
 
@@ -3770,7 +3842,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.5.1. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.6. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -4603,7 +4675,7 @@ function lyricNote(rec, t) {
     if (!rec.v) return note('sparkle', 'Hecha con la IA antigua, que fallaba mucho', 'ly-ai', 'Rehacer');
     return note('sparkle', rec.weak ? 'La IA no la ha oído bien: puede fallar bastante' : 'Generada con IA, puede tener errores');
   }
-  if (rec.words && !rec.odd) return ''; // comprobada escuchando la canción
+  if (rec.words && !rec.odd) return rec.fit?.[0] < SURE && t.voz?.v === SYNC_V ? note('voice', 'La voz se entiende poco: puede fallar', 'ly-search', 'Buscar otra') : ''; // comprobada escuchando la canción
   if (rec.odd) return note('search', 'No coincide con lo que se canta', 'ly-search', 'Buscar otra');
   const gap = rec.lrc && !rec.tuned && !rec.offset ? gapOf(rec, t) : 0;
   const plain = rec.plain && !rec.lrc;
@@ -4641,7 +4713,7 @@ async function renderLyrics() {
   if (rec && rec.instrumental) { put('<div class="ly-empty"><h3>Instrumental</h3><p>Esta canción no tiene letra.</p></div>'); return; }
   if (!parsed) { put(noLyricsHTML(t)); return; }
   const head = lyricNote(rec, t);
-  const foot = `<div class="ly-source">${esc(sourceText(rec))}${rec.words ? '. Ajustada a la voz' : ''}${rec.offset ? `. Ajuste: ${rec.offset > 0 ? '+' : ''}${nf1.format(rec.offset)} s` : ''}</div>`;
+  const foot = `<div class="ly-source">${esc(sourceText(rec))}${rec.words ? `. Ajustada a la voz${rec.mix ? ', con partes de otras versiones de la canción' : ''}` : ''}${rec.offset ? `. Ajuste: ${rec.offset > 0 ? '+' : ''}${nf1.format(rec.offset)} s` : ''}</div>`;
   const lines = linesOf(rec, curDuration());
   if (lines) {
     lyOffset = rec.offset || 0;
@@ -5362,8 +5434,8 @@ async function deleteTracks(ids) {
   for (const p of lists) p.ids = p.ids.filter((id) => !gone.has(id));
   for (const t of S.tracks.values()) arts.delete(t.artId); // carátulas que ya no usa ninguna canción
   forgetArts(arts);
-  await DB.batch(['tracks', 'files', 'lyrics', 'playlists', 'art'], (s) => {
-    for (const id of gone) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); }
+  await DB.batch(['tracks', 'files', 'lyrics', 'playlists', 'art', 'kv'], (s) => {
+    for (const id of gone) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); s('kv').delete(earKey(id)); }
     for (const p of lists) s('playlists').put(p);
     for (const id of arts) { s('art').delete(id); s('art').delete(THUMB + id); }
   });
@@ -5573,7 +5645,7 @@ async function wipeAll() {
   stopLySearch();
   aligner.cancel();
   for (const s of ['tracks', 'files', 'art', 'lyrics', 'playlists']) await DB.clear(s);
-  for (const k of ['queue', 'pos', 'recent', 'artColors']) await DB.del('kv', k).catch(() => {});
+  for (const k of ['queue', 'pos', 'recent', 'artColors', IDBKeyRange.bound('ear:', 'ear:\uffff')]) await DB.del('kv', k).catch(() => {});
   S.tracks.clear(); S.keys.clear(); S.playlists.clear(); S.recent = [];
   for (const x of artCache.values()) x.free();
   if (S.folder) await unlinkFolder(); // si no, al abrir la app volvería a entrar todo
@@ -5931,6 +6003,7 @@ const ACTIONS = {
     if (VZ.awake) { toast('La pantalla se queda encendida hasta terminar. Puedes seguir usando Onda', { ms: 3500 }); soonVz(100); }
     paintLyJob();
   },
+  'vz-seen'() { S.settings.vzRun = 0; saveSettings(); paintLyJob(); },
   async 'ly-fit'(el) {
     const id = el.dataset.id || P.cur;
     const t = S.tracks.get(id);
@@ -6502,11 +6575,11 @@ function joinTwice(queue, pos) {
       const rec = await DB.get('lyrics', t.id).catch(() => null);
       if (rec) { lyr.set(k.id, rec); k.lyrics = 'found'; }
     }
-    await DB.batch(['tracks', 'files', 'lyrics', 'playlists'], (s) => {
+    await DB.batch(['tracks', 'files', 'lyrics', 'playlists', 'kv'], (s) => {
       for (const k of changed) s('tracks').put(k);
       for (const p of lists) s('playlists').put(p);
       for (const [id, rec] of lyr) s('lyrics').put(rec, id);
-      for (const id of swap.keys()) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); }
+      for (const id of swap.keys()) { s('tracks').delete(id); s('files').delete(id); s('lyrics').delete(id); s('kv').delete(earKey(id)); }
     });
     twice.length = 0;
     toast(swap.size === 1 ? 'Había una canción repetida: ahora está una sola vez' : `Había ${swap.size} canciones repetidas: ahora están una sola vez`, { ms: 4000 });

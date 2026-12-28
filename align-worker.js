@@ -1,6 +1,7 @@
 // align-worker.js — Escucha una canción y dice en qué momento se canta cada palabra de su letra. Trabaja en segundo plano.
 // Si el móvil tiene núcleos de sobra se abre dos veces: el segundo hilo solo ayuda, haciendo trozos sueltos de la canción.
-import { RATE, STEP, Splitter, isolate, share, melOf, melSpan, melFrames, fitLines, settle, retime } from './align.js';
+import { Splitter, isolate, share, melOf, melSpan, melFrames, retime } from './align.js';
+import { pack, open, follow } from './follow.js';
 import { readLines, loadEnglish } from './phones.js';
 
 const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/'; // el mismo motor que usa la IA de las letras
@@ -8,7 +9,7 @@ const FILES = { voice: ['voz.onnx', 9872692], a: ['letra-a.onnx', 550491], b: ['
 let ort = null;
 let nets = null;
 let english = false;
-let last = { key: null, logp: null, voice: null }; // lo oído en la última canción, por si hay que probar otra letra
+let last = { key: null, ear: null, voice: null }; // lo oído en la última canción, por si hay que probar otra letra
 
 async function load(say) {
   if (nets) return nets;
@@ -148,65 +149,82 @@ function help(port) {
   };
 }
 
-// Cuánto mejor encaja la letra que esa misma letra dicha al revés: la buena, casi siempre más del doble; otra cualquiera, igual.
-function trust(logp, seqs, found) {
-  const mean = (r) => r.reduce((n, x) => n + x.fit, 0) / (r.length || 1);
-  const back = fitLines(logp, seqs.map((s) => [...s].reverse())).lines;
-  return mean(found) / (mean(back) + 0.005);
-}
-
 const round = (x) => Math.round(x * 100) / 100;
 const label = (x) => /^\s*[[(](?:[^\])]*\b)?(?:estribillo|coro|verso|puente|intro|outro|interludio|instrumental|pre-?coro|chorus|verse|bridge|hook|refrain|refrão|couplet|strophe|strofa|ritornello|pre-?chorus)\b[^\])]*[\])]\s*$/i.test(x) || /^\s*\[.*\]\s*$/.test(x); // «[Estribillo]» no se canta
 
-// texts: líneas de la letra. times: sus segundos según internet, o null. Devuelve las líneas que se cantan, en orden:
-// [{ i, t, e, k: [segundo de cada palabra separada por espacios], f }].
-async function match({ texts, times, speeds, one }) {
-  const rows0 = texts.map((x) => (label(x) ? '' : x));
-  let read = readLines(rows0);
-  if (!read) return { why: 'script' };
-  if (!english && read.lines.some((l) => l?.lang === 'en')) { // el diccionario de inglés solo hace falta con letras en inglés
-    const r = await fetch(new URL('./en.txt?v=1', import.meta.url));
-    if (!r.ok) throw Object.assign(new Error('en.txt'), { code: 'load' });
-    loadEnglish(await r.text());
+// Los sonidos de cada línea que se canta: { ids, lines, times, lang } o null si Onda no sabe leer ese alfabeto.
+async function readLyric({ texts, times }) {
+  const rows = texts.map((x) => (label(x) ? '' : x));
+  let r = readLines(rows);
+  if (!r) return null;
+  if (!english && r.lines.some((l) => l?.lang === 'en')) { // el diccionario de inglés solo hace falta con letras en inglés
+    const f = await fetch(new URL('./en.txt?v=1', import.meta.url));
+    if (!f.ok) throw Object.assign(new Error('en.txt'), { code: 'load' });
+    loadEnglish(await f.text());
     english = true;
-    read = readLines(rows0);
+    r = readLines(rows);
   }
   const ids = [];
-  const ready = [];
-  read.lines.forEach((l, i) => { if (l) { ids.push(i); ready.push(l); } });
-  const seqs = ready.map((l) => l.seq);
-  if (seqs.reduce((n, s) => n + s.length, 0) < 30) return { why: 'short' };
-  let { logp } = last;
-  let found = fitLines(logp, seqs).lines;
-  if (!found.length) return { why: 'mute' };
-  const sure = trust(logp, seqs, found);
-  const at = times && ids.map((i) => times[i]);
-  let out = settle(logp, ready, found, at, { speeds, one });
-  let k = 1;
-  if (Math.abs(out.speed - 1) > 0.15) { // muy lenta o muy rápida: se entiende mejor a su velocidad normal
-    logp = await sounds(retime(last.voice, 1 / out.speed));
-    found = fitLines(logp, seqs).lines;
-    const again = settle(logp, ready, found, at);
-    const mean = (r) => r.lines.reduce((n, x) => n + x.fit, 0) / (r.lines.length || 1);
-    if (mean(again) > mean(out)) { k = out.speed; out = { ...again, speed: out.speed * again.speed }; }
+  const lines = [];
+  r.lines.forEach((l, i) => { if (l) { ids.push(i); lines.push(l); } });
+  return { ids, lines, times: times && ids.map((i) => times[i]), lang: r.lang };
+}
+
+// Hay letras con cada verso y su traducción a la misma hora: se separan, y ya se verá cuál de las dos se canta.
+function apart({ ids, lines, times }) {
+  if (!times) return [{ ids, lines, times }];
+  const place = [];
+  times.forEach((t, i) => { place.push(i && t - times[i - 1] < 0.06 ? place[i - 1] + 1 : 0); });
+  const pick = (ok) => { const k = place.map((_, i) => i).filter(ok); return { ids: k.map((i) => ids[i]), lines: k.map((i) => lines[i]), times: k.map((i) => times[i]) }; };
+  if (place.filter((n) => n === 1).length > 0.3 * lines.length) return [0, 1, 2].map((n) => pick((i) => place[i] === n)).filter((x) => x.ids.length > 3);
+  // Alguna suelta: las dos se cantan, una detrás de otra.
+  const at = [...times];
+  for (let i = 1; i < at.length; i++) if (place[i]) { const next = times.slice(i).find((t) => t > times[i] + 0.06) ?? times[i] + 3; at[i] = at[i - 1] + (next - at[i - 1]) * 0.5; }
+  return [{ ids, lines, times: at }];
+}
+
+// lyrics: [{ texts: líneas, times: sus segundos según internet o null, home, loose, k }]. La primera es la de la canción; las demás, de
+// otras versiones. Devuelve lo que se canta, en orden: rows: [{ c, i, t, e, k: [segundo de cada palabra separada por espacios], f }],
+// con c la letra e i la línea; y lo seguro que es (ver follow en follow.js).
+async function match(lyrics) {
+  const list = [];
+  let lang = null;
+  let any = 0;
+  for (const [c, q] of lyrics.entries()) {
+    const r = await readLyric(q);
+    if (!r) { if (!c) return { why: 'script' }; continue; }
+    if (!c) lang = r.lang;
+    any += r.lines.reduce((n, l) => n + l.seq.length, 0);
+    for (const x of apart(r)) list.push({ ...x, c, home: q.home, loose: q.loose, k: q.k || 1 });
   }
+  if (any < 30) return { why: 'short' };
+  let out = follow(last.ear, list);
+  if (out.voiced < 5) return { why: 'mute' };
+  if (last.voice && Math.abs(out.speed - 1) > 0.15) { // muy lenta o muy rápida: se entiende mejor a su velocidad normal
+    const { speed } = out;
+    const voice = retime(last.voice, 1 / speed);
+    const again = follow(open(pack(await sounds(voice), voice)), list.map((x) => ({ ...x, k: 1 })));
+    if (again.sure > out.sure) out = { ...again, speed: speed * again.speed, lines: again.lines.map((r) => ({ ...r, t: r.t * speed, end: r.end * speed, w: r.w.map((x) => x * speed) })) };
+  }
+  const used = lyrics.map(() => 0);
   const rows = out.lines.map((r) => {
-    const text = texts[ids[r.i]];
-    const { words } = ready[r.i];
+    const { c, ids, lines } = list[r.c];
+    const i = ids[r.i];
+    const { words } = lines[r.i];
     // De palabras a trozos separados por espacios: «hip-hop» son dos palabras en uno; «—» no es ninguna.
     const cut = [];
     let w = 0;
     let prev = r.t;
-    for (const m of text.matchAll(/\S+/g)) {
+    for (const m of lyrics[c].texts[i].matchAll(/\S+/g)) {
       const end = m.index + m[0].length;
       while (w < words.length && words[w][1] <= m.index) w++;
       if (w < words.length && words[w][0] < end) { prev = r.w[w]; while (w < words.length && words[w][0] < end) w++; }
-      cut.push(round(prev * k));
+      cut.push(round(prev));
     }
-    return { i: ids[r.i], t: round(r.t * k), e: round(r.end * k), k: cut, f: round(r.fit) };
+    used[c]++;
+    return { c, i, t: round(r.t), e: round(r.end), k: cut, f: round(r.e) };
   });
-  const sung = new Set(out.lines.map((r) => r.i)).size;
-  return { rows, sure: round(sure), share: round(out.share), speed: round(out.speed), parts: out.parts, lang: read.lang, cover: round(sung / ready.length) };
+  return { rows, used, lang, sure: round(out.sure), gain: round(out.gain), cover: round(out.cover), holes: round(out.holes), voiced: round(out.voiced), speed: round(out.speed) };
 }
 
 // La canción la guarda la página, que la va mandando por trozos a quien los pide.
@@ -226,17 +244,19 @@ onmessage = async ({ data }) => {
   let shown = '';
   const say = (p) => { const s = `${p.phase}${p.progress}`; if (s !== shown) { shown = s; postMessage({ type: 'progress', id, ...p }); } };
   try {
+    let heard = null; // lo oído, para que la página lo guarde
     if (data.type === 'hear') {
       await load(say);
-      last = { key: null, logp: null, voice: null };
+      last = { key: null, ear: null, voice: null };
       asked.clear();
       const other = mate && { ...mate, do: (c) => mate.ask(c, { job: 'voice', song: id, len: data.length, c }) };
       const voice = await isolate(data.length, read(id), mask, (x) => { say({ phase: 'hear', progress: Math.round(x * 55) }); return breathe(id); }, other);
       const logp = await sounds(voice, (x) => { say({ phase: 'hear', progress: 55 + Math.round(x * 40) }); return breathe(id); });
-      last = { key, logp, voice };
-    }
+      heard = pack(logp, voice);
+      last = { key, ear: open(heard), voice };
+    } else if (last.key !== key && data.heard) last = { key, ear: open(data.heard), voice: null };
     if (last.key !== key) throw Object.assign(new Error('Hay que volver a escucharla'), { code: 'again' });
-    postMessage({ type: 'result', id, ...(await match(data)), seconds: (last.voice.length / RATE), step: STEP });
+    postMessage({ type: 'result', id, ...(await match(data.lyrics)), heard });
   } catch (e) {
     postMessage({ type: 'error', id, message: String(e?.message || e), code: e?.code || '' });
   }
