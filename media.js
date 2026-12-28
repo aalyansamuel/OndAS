@@ -163,6 +163,55 @@ export async function makeMid(blob) {
   return jpeg(c, 0.82);
 }
 
+// ─── Fotos ───
+// La que se elige para un tipo de música, para una lista o para el fondo de Inicio. Se guarda entera y en los tamaños de una carátula;
+// el encuadre se decide al pintarla. La del fondo lleva también una copia desenfocada: así no hay que desenfocar nada al deslizar.
+async function loadPhoto(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image(); // y no createImageBitmap: en algunos iPhone dejaba tumbadas las fotos hechas en vertical
+    img.src = url;
+    await img.decode();
+    return img;
+  } catch { return createImageBitmap(blob); } finally { setTimeout(() => URL.revokeObjectURL(url), 4000); }
+}
+
+export async function makePhoto(blob, wall = false) {
+  const src = await loadPhoto(blob);
+  const big = scaled(src, wall ? 1800 : 1300);
+  src.close?.();
+  const medium = scaled(big, 720);
+  const small = scaled(medium, 220);
+  const [full, mid, thumb, soft] = await Promise.all([jpeg(big, 0.84), jpeg(medium, 0.82), jpeg(small, 0.8), wall ? softCopy(medium) : null]);
+  return { full, mid, thumb: new Uint8Array(await thumb.arrayBuffer()), color: dominantColor(small), ...(soft ? { soft } : {}) };
+}
+
+// Tres pasadas de media corrida, por filas y por columnas, sobre una copia pequeña: al ampliarla queda un desenfoque limpio.
+function softCopy(src) {
+  const c = scaled(src, 300);
+  const { width: W, height: H } = c;
+  const ctx = c.getContext('2d');
+  const img = ctx.getImageData(0, 0, W, H);
+  let a = Float32Array.from(img.data);
+  let b = new Float32Array(a.length);
+  const R = Math.max(3, Math.round(Math.max(W, H) / 50));
+  const pass = (w, h) => {
+    for (let y = 0; y < h; y++) {
+      for (let k = 0; k < 3; k++) {
+        const at = (x) => a[(y * w + (x < 0 ? 0 : x > w - 1 ? w - 1 : x)) * 4 + k];
+        let sum = 0;
+        for (let x = -R; x <= R; x++) sum += at(x);
+        for (let x = 0; x < w; x++) { b[(x * h + y) * 4 + k] = sum / (2 * R + 1); sum += at(x + R + 1) - at(x - R); } // se gira: la siguiente pasada va por el otro lado
+      }
+    }
+    [a, b] = [b, a];
+  };
+  for (let i = 0; i < 3; i++) { pass(W, H); pass(H, W); }
+  for (let i = 0; i < a.length; i++) if (i % 4 < 3) img.data[i] = a[i];
+  ctx.putImageData(img, 0, 0);
+  return c.convertToBlob ? c.convertToBlob({ type: 'image/png' }) : new Promise((res) => { c.toBlob(res, 'image/png'); });
+}
+
 async function sha1(data) {
   if (crypto.subtle) {
     const buf = await crypto.subtle.digest('SHA-1', data);

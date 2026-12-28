@@ -9,7 +9,7 @@ import { readName, betterName } from './names.js';
 import { GEN_V, GENRES, NONE, genre, wave, VERSIONS, versionsOf, LANGS } from './genres.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
-  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, pressFeedback,
+  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, sideways, pressFeedback,
 } from './motion.js';
 
 // Lo que no hace falta para arrancar se carga cuando se usa.
@@ -76,10 +76,13 @@ function fmtBytes(n) {
   if (n >= 1e6) return `${nf1.format(n / 1e6)} MB`;
   return `${nf.format(Math.round(n / 1e3))} kB`;
 }
-function greeting() {
+function hello(name = S.settings.name) {
   const h = new Date().getHours();
-  return h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+  const text = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+  return name ? `${text}, ${name}` : text;
 }
+// Un nombre escrito a toda prisa: sin espacios de más y con su mayúscula.
+const tidyName = (s) => { const n = String(s || '').replace(/\s+/g, ' ').trim().slice(0, 24).trim(); return n && n === n.toLowerCase() ? n.replace(/(^|[\s-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()) : n; };
 const splitArtists = cached((s) => String(s || '')
   .split(/\s*(?:,|;|\/|\s&\s|\sx\s|\s(?:feat|ft|featuring)\.?\s)\s*/i)
   .map((x) => x.trim())
@@ -109,6 +112,7 @@ const S = {
   artists: new Map(),
   genres: new Map(),      // por tipo de música
   recent: [],
+  pics: {},               // fotos puestas a mano: de un tipo de música, de una lista o el fondo de Inicio
   folder: null,           // carpeta vinculada
   ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
   settings: {
@@ -126,6 +130,10 @@ const S = {
     kinds: true,                          // ordenar las canciones por tipo de música
     home: null,                           // cómo está Inicio: qué apartados, en qué orden y cuáles abiertos
     lib: 'kinds',                         // por dónde se abre la Biblioteca
+    name: null,                           // cómo te saluda Onda en Inicio (null: aún no lo ha preguntado)
+    topBy: 'n',                           // las que más escuchas: por veces (n) o por tiempo (t)
+    wall: null,                           // fondo de Inicio: { kind: 'photo' o 'colors', look: cuánto se ve, soft: desenfocado }
+    flow: null,                           // movimiento al deslizar (null: puesto, salvo que el móvil vaya justo)
     lite: null,                           // reducir efectos (null: según el dispositivo)
     cleanup: 'off',                       // iPhone: borrar originales con un atajo (off | ask | auto)
     cleanupName: 'Borrar originales Onda',
@@ -224,14 +232,15 @@ const COMPARE = {
   title: (a, b) => collator.compare(a.title, b.title),
   artist: (a, b) => collator.compare(a.artist || '~', b.artist || '~') || collator.compare(a.album || '', b.album || '') || (a.trackNo || 0) - (b.trackNo || 0),
   album: (a, b) => collator.compare(a.album || '~', b.album || '~') || (a.trackNo || 0) - (b.trackNo || 0),
-  plays: (a, b) => heardOf(b) - heardOf(a) || byAdded(a, b),
+  plays: (a, b) => (b.playCount || 0) - (a.playCount || 0) || heardOf(b) - heardOf(a) || byAdded(a, b),
+  heard: (a, b) => heardOf(b) - heardOf(a) || (b.playCount || 0) - (a.playCount || 0) || byAdded(a, b),
 };
 const sortedBy = memo((sort) => allTracks().sort(COMPARE[sort] || byAdded));
 const sortedSongs = (sort = S.settings.songSort) => sortedBy(sort);
 const sortedAlbums = memo(() => [...S.albums.values()].sort((a, b) => collator.compare(a.name, b.name)));
 const sortedArtists = memo(() => [...S.artists.values()].sort((a, b) => collator.compare(a.name, b.name)));
 const sortedKinds = memo(() => [...S.genres.values()].sort((a, b) => (!a.key) - (!b.key) || b.ids.length - a.ids.length || collator.compare(a.name, b.name))); // las que faltan por ordenar, al final
-const SORTS = { added: 'Añadidas recientemente', title: 'Título', artist: 'Artista', album: 'Álbum', plays: 'Más escuchadas' };
+const SORTS = { added: 'Añadidas recientemente', title: 'Título', artist: 'Artista', album: 'Álbum', plays: 'Más veces escuchadas', heard: 'Más minutos escuchadas' };
 
 // ═════════════════════════ Trabajo en segundo plano ═════════════════════════
 // Importar canciones, leer todas las letras o encoger portadas se hace en otro hilo para que la app no se pare.
@@ -353,7 +362,7 @@ async function findInLyrics(q, max = 25) {
 
 const THUMB = 't:';          // clave de cada miniatura en el almacén de carátulas
 const BIG_MAX = 80;          // portadas medianas o grandes que se conservan
-const URL_MAX = 400;         // miniaturas con dirección propia
+const URL_MAX = 1500;        // miniaturas con dirección propia: es lo que más tarda al pintar una fila, y cada una son 5 kB
 const bigArts = new Set();   // en orden de uso
 const thumbUrls = new Set();
 
@@ -366,7 +375,11 @@ class Art {
 
   url(size) {
     if (size === 'thumb') { thumbUrls.delete(this); thumbUrls.add(this); } else { bigArts.delete(this); bigArts.add(this); }
-    if (!this.urls[size]) this.urls[size] = URL.createObjectURL(this.blob(size));
+    if (!this.urls[size]) {
+      const b = this.blob(size);
+      this.urls[size] = URL.createObjectURL(b);
+      if (size === 'thumb') this.data.thumb = b; // los datos ya están en el blob: no se guardan dos veces
+    }
     if (thumbUrls.size > URL_MAX * 1.5) trimSoon();
     return this.urls[size];
   }
@@ -454,14 +467,17 @@ function artHTML(item, cls = '', seed = '') {
   if (item && item.artId) {
     const a = artCache.get(item.artId);
     const size = artSize(cls);
+    const at = item.at ? `object-position:${item.at};background-position:${item.at}` : ''; // por dónde se encuadra una foto
     if (size === 'full') {
       // Mientras llega la grande se ve la que haya.
       const under = a?.has('mid') ? 'mid' : a?.has('thumb') ? 'thumb' : '';
       const src = a?.has('full') ? ` src="${a.url('full')}"` : '';
-      return `<img class="art ${cls}${under ? ' ready' : ''}" data-art="${item.artId}"${src}${under ? ` style="background-image:url(${a.url(under)})"` : ''} alt="" decoding="async">`;
+      const css = [under && `background-image:url(${a.url(under)})`, at].filter(Boolean).join(';');
+      return `<img class="art ${cls}${under ? ' ready' : ''}" data-art="${item.artId}"${src}${css ? ` style="${css}"` : ''} alt="" decoding="async">`;
     }
-    if (!a?.has(size)) return `<img class="art ${cls}" data-art="${item.artId}" alt="" decoding="async">`;
-    return `<img class="art ${cls} ready" data-art="${item.artId}" src="${a.url(size)}" alt="" decoding="${size === 'thumb' ? 'sync' : 'async'}">`;
+    const css = at ? ` style="${at}"` : '';
+    if (!a?.has(size)) return `<img class="art ${cls}" data-art="${item.artId}"${css} alt="" decoding="async">`;
+    return `<img class="art ${cls} ready" data-art="${item.artId}" src="${a.url(size)}"${css} alt="" decoding="${size === 'thumb' ? 'sync' : 'async'}">`;
   }
   return `<span class="art ph ${cls}" style="--h:${hue(seed || item?.album || item?.title || item?.name || '')}">${icon('note')}</span>`;
 }
@@ -492,17 +508,22 @@ function loadImg(img) {
       return;
     }
     if (size === 'full' && !img.style.backgroundImage) img.style.backgroundImage = `url(${a.url('mid')})`;
-    img.onload = () => { img.onload = null; img.classList.add('ready'); };
+    img.onload = () => { img.onload = null; if (img.classList.contains('ready')) return; img.classList.add('ready'); if (!img.closest('.k-pic, .w-look')) fade(img, 0, 1, 180); };
     img.src = a.url(size);
   });
 }
 
 // Pone las carátulas que falten dentro de root. now: sin esperar a que se acerquen a la pantalla.
 function hydrate(root, now = false) {
-  for (const img of root.querySelectorAll('img[data-art]:not([src])')) {
+  const imgs = [...root.querySelectorAll('img[data-art]:not([src])')];
+  for (const img of imgs) {
     if (now) { loadImg(img); continue; }
     near.observe(img.closest('.shelf') || img);
   }
+  // Inicio es corto: las de más abajo se cargan en cuanto el móvil está libre, y así no hay que cargar nada mientras se desliza.
+  if (now || !imgs.length || !root.closest('.v-home')) return;
+  const rest = () => { for (const img of imgs.splice(0, 3)) if (img.isConnected && !img.getAttribute('src')) loadImg(img); if (imgs.length) whenIdle(rest); };
+  setTimeout(() => whenIdle(rest), 700);
 }
 const hydrateNow = (root) => hydrate(root, true);
 
@@ -548,6 +569,12 @@ async function warmArt() {
   for (let i = 0; i < old.length && !document.hidden; i += 20) {
     await new Promise((res) => whenIdle(res));
     await Promise.all(old.slice(i, i + 20).map((id) => loadArt(id)));
+  }
+  // Y se les da ya su dirección, unas pocas cada vez: así, al deslizar, pintar una fila es solo poner texto.
+  const all = [...artCache.values()].filter((a) => a.has('thumb') && !a.urls.thumb).slice(0, URL_MAX);
+  while (all.length && !document.hidden) {
+    await new Promise((res) => whenIdle(res));
+    for (const a of all.splice(0, 24)) if (a.has('thumb')) a.url('thumb');
   }
 }
 
@@ -612,12 +639,258 @@ function applyTheme() {
 }
 
 // Menos desenfoque y movimiento: a mano en Ajustes, o solo en móviles con poca memoria.
-const isLite = () => S.settings.lite ?? (navigator.deviceMemory > 0 && navigator.deviceMemory <= 3);
+const SLOW_FOR = 10 * 864e5; // lo que dura quitar algo porque el móvil iba justo (ver feelPace)
+const lately = (at) => Date.now() - (at || 0) < SLOW_FOR;
+const isLite = () => S.settings.lite ?? ((navigator.deviceMemory > 0 && navigator.deviceMemory <= 3) || lately(S.settings.heavyAt));
+// Movimiento al deslizar: puesto, si no se dice otra cosa en Ajustes.
+const isFlow = () => !isLite() && (S.settings.flow ?? !lately(S.settings.slowAt));
 function applyLite() {
   const on = isLite();
   document.documentElement.classList.toggle('lite', on);
+  document.documentElement.classList.toggle('flow', isFlow());
   setLite(on);
   try { localStorage.setItem('onda-lite', on ? 1 : ''); } catch { /* sin localStorage */ } // para la animación del logo, que sale antes de cargar nada
+}
+
+// ═════════════════════════ Fotos puestas a mano ═════════════════════════
+// Portadas de los tipos de música («kind:reggaeton») y de las listas («list:…»), y el fondo de Inicio («wall»). La imagen se guarda con
+// las carátulas. En S.pics solo está cuál es la de cada uno y por dónde se encuadra (x, y: de 0 a 100).
+
+const picAt = (p) => `${p.x}% ${p.y}%`;
+// La foto de un tipo, para poner detrás de su onda y su nombre. Su color la cubre por un lado (ver .k-pic).
+function picHTML(key, cls) {
+  const p = S.pics[key];
+  return p ? `<span class="k-pic" data-pic="${esc(key)}" data-k="${p.a}">${artHTML({ artId: p.a, at: picAt(p) }, cls)}</span>` : '';
+}
+
+let picFor = ''; // para quién es la foto que se está eligiendo
+function pickPhoto(key) { picFor = key; $('#photo-input').click(); }
+
+async function photoChosen(file) {
+  const key = picFor;
+  if (!key || !(await setPhoto(key, file))) return;
+  if (key === 'wall') { setWall({ kind: 'photo' }); return; }
+  staleAll();
+  if (shown && !playerOpen) refresh();
+  fitSheet(key);
+}
+
+async function setPhoto(key, file, { x = 50, y = 50 } = {}) {
+  const late = setTimeout(() => toast('Preparando la foto…', { ms: 30000 }), 450);
+  let pic;
+  try { pic = await (await loadMedia()).makePhoto(file, key === 'wall'); } catch (e) {
+    console.warn('Foto:', e);
+    toast('No se ha podido leer esa foto. Prueba con otra', { ms: 3500 });
+    return false;
+  } finally { clearTimeout(late); }
+  const { thumb, ...rec } = pic;
+  const id = `pic-${uid()}`;
+  const old = S.pics[key];
+  const pics = { ...S.pics, [key]: { a: id, x, y } };
+  try {
+    await DB.batch(['art', 'kv'], (s) => {
+      s('art').put(rec, id);
+      s('art').put(thumb, THUMB + id);
+      if (old) { s('art').delete(old.a); s('art').delete(THUMB + old.a); }
+      s('kv').put(pics, 'pics');
+    });
+  } catch (e) {
+    console.warn('Foto:', e);
+    toast(isFullError(e) ? 'No queda sitio para guardar la foto' : 'No se ha podido guardar la foto', { ms: 3500 });
+    return false;
+  }
+  S.pics = pics;
+  const a = artOf(id);
+  Object.assign(a.data, { thumb, mid: rec.mid, full: rec.full });
+  bigArts.add(a);
+  artColors.set(id, rec.color);
+  if (old) forgetArts([old.a]); else saveArtColors();
+  if (toastText.textContent === 'Preparando la foto…') toastEl.classList.remove('show');
+  return true;
+}
+
+async function dropPhoto(key) {
+  const p = S.pics[key];
+  if (!p) return;
+  delete S.pics[key];
+  forgetArts([p.a]);
+  await DB.batch(['art', 'kv'], (s) => { s('art').delete(p.a); s('art').delete(THUMB + p.a); s('kv').put(S.pics, 'pics'); }).catch((e) => console.warn(e));
+}
+
+// Pone el encuadre nuevo en todos los sitios donde se ve esa foto, sin repintar nada más.
+function paintPic(key) {
+  const p = S.pics[key];
+  for (const img of $$(`img[data-art="${p.a}"]`)) img.style.objectPosition = img.style.backgroundPosition = picAt(p);
+  if (key === 'wall' && wall.in.firstElementChild?.tagName === 'IMG') wall.in.lastElementChild.style.objectPosition = picAt(p);
+}
+
+const picName = (key) => (key === 'wall' ? 'Fondo de Inicio' : key.startsWith('list:') ? S.playlists.get(key.slice(5))?.name || 'Lista' : genre(key.slice(5)).name);
+
+// Encuadrar: la foto se arrastra dentro de una muestra de cómo va a quedar.
+function fitSheet(key) {
+  const p = S.pics[key];
+  if (!p) return;
+  const g = key.startsWith('kind:') ? genre(key.slice(5)) : null;
+  const img = artHTML({ artId: p.a, at: picAt(p) }, 'big');
+  const box = g ? `<div class="fit f-kind" data-pic="${esc(key)}" style="--c:${g.color}"><span class="k-pic">${img}</span>${wave(g)}<b>${esc(g.name)}</b></div>`
+    : `<div class="fit ${key === 'wall' ? 'f-wall' : 'f-list'}" data-pic="${esc(key)}" style="--w:${window.innerWidth};--h:${window.innerHeight}">${img}</div>`;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(picName(key))}</h3><p>Arrastra la foto para encuadrarla</p></div><button class="btn small" data-act="${key === 'wall' ? 'wall-open' : 'sheet-cancel'}">Listo</button></div>
+    <div class="fit-box">${box}</div>
+    <div class="actions"><button class="btn" data-act="pic-pick" data-key="${esc(key)}">Otra foto</button><button class="btn danger" data-act="pic-drop" data-key="${esc(key)}">Quitarla</button></div>`, { kind: `fit-${key}` });
+}
+
+function startFit(ev, box) {
+  const key = box.dataset.pic;
+  const p = S.pics[key];
+  const img = $('img', box);
+  if (!p || !img?.naturalWidth) return;
+  const k = Math.max(box.clientWidth / img.naturalWidth, box.clientHeight / img.naturalHeight);
+  const over = [img.naturalWidth * k - box.clientWidth, img.naturalHeight * k - box.clientHeight]; // lo que sobra de la foto por cada lado
+  const from = [p.x, p.y, ev.clientX, ev.clientY];
+  let raf = 0;
+  box.setPointerCapture(ev.pointerId);
+  box.classList.add('held');
+  const onMove = (e) => {
+    if (over[0] > 1) p.x = Math.round(clamp(from[0] - ((e.clientX - from[2]) / over[0]) * 100, 0, 100) * 10) / 10;
+    if (over[1] > 1) p.y = Math.round(clamp(from[1] - ((e.clientY - from[3]) / over[1]) * 100, 0, 100) * 10) / 10;
+    raf ||= requestAnimationFrame(() => { raf = 0; paintPic(key); });
+  };
+  const onEnd = () => {
+    box.classList.remove('held');
+    box.removeEventListener('pointermove', onMove);
+    box.removeEventListener('pointerup', onEnd);
+    box.removeEventListener('pointercancel', onEnd);
+    staleAll(); // las pantallas guardadas aún tienen el encuadre de antes
+    if (key === 'wall') { delete p.light; applyWall(); }
+    DB.put('kv', S.pics, 'pics').catch(() => {});
+  };
+  box.addEventListener('pointermove', onMove);
+  box.addEventListener('pointerup', onEnd);
+  box.addEventListener('pointercancel', onEnd);
+}
+
+// ─── Fondo de Inicio ───
+// Una capa fija detrás de la pantalla: al deslizar no se vuelve a dibujar, solo cambia la opacidad de un velo. Cuánto se oscurece (o se
+// aclara, con la apariencia clara) sale de la luz que tiene la propia foto donde va el texto: así se lee siempre, sea la que sea.
+
+const WALL_LET = { dark: [0.15, 0.26, 0.37], light: [0.08, 0.15, 0.25] }; // cuánta foto puede quedar detrás del texto, de 0 a 1: poco, normal y mucho
+const wall = { el: $('#wall'), in: $('#wall .w-in'), veil: $('#wall b'), key: '', url: '', y: -1, turn: 0 };
+const wallOn = () => (S.settings.wall?.kind === 'photo' ? !!S.pics.wall : S.settings.wall?.kind === 'colors');
+// Los colores de los cuatro tipos de música que más tienes.
+function wallColors() {
+  const mine = sortedKinds().filter((g) => g.key).slice(0, 4).map((g) => g.color);
+  return [...mine, '#d42281', '#7622c8', '#ce4700', '#017d9f'].filter((c, i, all) => all.indexOf(c) === i).slice(0, 4);
+}
+const meshOf = ([a, b, c, d]) => `radial-gradient(95% 44% at 0% 0%, ${a}, transparent 78%), radial-gradient(90% 46% at 100% 16%, ${b}, transparent 76%), radial-gradient(95% 44% at 0% 66%, ${c}, transparent 78%), radial-gradient(110% 48% at 100% 100%, ${d}, transparent 76%)`;
+
+// Solo está puesto mientras se ve Inicio, o mientras se va o se viene de ahí (from).
+function showWall(from = null) { wall.el.classList.toggle('on', wallOn() && (shown?.v === 'home' || from?.v === 'home')); }
+
+function setWall(change) {
+  S.settings.wall = change && { look: 1, soft: false, ...S.settings.wall, ...change };
+  saveSettings();
+  applyWall();
+  wallSheet();
+}
+
+async function applyWall() {
+  const on = wallOn();
+  document.body.classList.toggle('walled', on);
+  showWall();
+  if (!on) { wall.key = ''; wall.in.textContent = ''; if (wall.url) URL.revokeObjectURL(wall.url); wall.url = ''; return; }
+  const { kind, soft } = S.settings.wall;
+  const p = S.pics.wall;
+  const colors = wallColors();
+  const key = kind === 'photo' ? `${p.a}${soft ? '|soft' : ''}` : colors.join();
+  if (key !== wall.key) {
+    wall.key = key;
+    let el = document.createElement('div');
+    if (kind === 'photo') {
+      const rec = await DB.get('art', p.a).catch(() => 0);
+      if (wall.key !== key) return;
+      if (!rec) { wall.key = ''; if (rec !== 0) { delete S.pics.wall; applyWall(); } return; } // no está; si solo ha fallado al leerla, otra vez será
+      const url = URL.createObjectURL((soft && rec.soft) || rec.full);
+      el = new Image();
+      el.alt = '';
+      el.decoding = 'sync';
+      el.src = url;
+      await el.decode().catch(() => {});
+      if (wall.key !== key) { URL.revokeObjectURL(url); return; }
+      if (wall.url) URL.revokeObjectURL(wall.url);
+      wall.url = url;
+    } else el.style.background = meshOf(colors);
+    const old = [...wall.in.children];
+    wall.in.append(el);
+    if (old.length || !$('#splash')) fade(el, 0, 1, 240).then(() => old.forEach((o) => o.remove()));
+  }
+  if (kind === 'photo') {
+    wall.in.lastElementChild.style.objectPosition = picAt(p);
+    if (!p.light) { p.light = lightOf(wall.in.lastElementChild, p); DB.put('kv', S.pics, 'pics').catch(() => {}); }
+  }
+  veilWall();
+}
+
+// La luz de lo que se ve de la foto, arriba (donde va el saludo) y en el resto. hi: lo más claro; lo: cuánto le falta a lo más oscuro.
+// Cada punto que se mira es como una letra de grande. busy: cuánto cambia de un punto al de al lado; las ventanas de una ciudad de noche,
+// por ejemplo, se confunden con las letras aunque no brillen mucho.
+function lightOf(img, p) {
+  const [w, h] = [56, 120];
+  const k = Math.max(window.innerWidth / img.naturalWidth, window.innerHeight / img.naturalHeight);
+  const [sw, sh] = [window.innerWidth / k, window.innerHeight / k];
+  const shrink = (from, x, y, fw, fh, tw, th) => {
+    const c = Object.assign(document.createElement('canvas'), { width: tw, height: th });
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(from, x, y, fw, fh, 0, 0, tw, th);
+    return c;
+  };
+  const half = shrink(img, (img.naturalWidth - sw) * (p.x / 100), (img.naturalHeight - sh) * (p.y / 100), sw, sh, w * 4, h * 4);
+  const d = shrink(half, 0, 0, w * 4, h * 4, w, h).getContext('2d').getImageData(0, 0, w, h).data;
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const zone = (y0, y1) => {
+    const l = [];
+    for (let i = y0 * w * 4; i < y1 * w * 4; i += 4) l.push((d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255);
+    let step = 0;
+    for (let i = w; i < l.length; i++) if (i % w) step += Math.abs(l[i] - l[i - 1]) + Math.abs(l[i] - l[i - w]);
+    const busy = r3(step / l.length / 2);
+    l.sort((a, b) => a - b);
+    return [r3(l[Math.floor(l.length * 0.97)]), r3(1 - l[Math.floor(l.length * 0.03)]), busy];
+  };
+  const [top, rest] = [zone(0, 34), zone(34, h)];
+  return { hi: [top[0], rest[0]], lo: [top[1], rest[1]], busy: rest[2] };
+}
+
+function veilWall() {
+  if (!wallOn()) return;
+  const { kind, look = 1 } = S.settings.wall;
+  const dark = isDark();
+  const light = (kind === 'photo' && S.pics.wall.light) || { hi: [0.62, 0.62], lo: [0.8, 0.8] };
+  const [top, rest] = light[dark ? 'hi' : 'lo'];
+  const let1 = WALL_LET[dark ? 'dark' : 'light'][look] ?? 0.2;
+  const calmer = dark ? clamp(1 - ((light.busy || 0) - 0.015) * 14, 0.5, 1) : 1; // con mucho detalle detrás, menos luz
+  const need = (v, t) => (v > t ? 1 - t / v : 0);
+  const a0 = need(top, let1 + 0.2);  // arriba solo va el saludo, en grande: puede quedar más luz
+  const a1 = need(rest, let1 * calmer);
+  const d = 1 - (1 - Math.max(a0, need(top, let1))) / (1 - a0); // lo que falta ahí cuando suben las canciones
+  for (const [k, v] of [['--a0', a0], ['--a1', a1], ['--d', d]]) wall.el.style.setProperty(k, v.toFixed(3));
+}
+
+// Elegir el fondo. Detrás de la hoja se ve Inicio, tal y como va quedando.
+function wallSheet() {
+  const st = S.settings.wall;
+  const now = wallOn() ? st.kind : '';
+  const opt = (v, name, look, act = 'wall-set') => `<button class="w-opt${now === v ? ' on' : ''}" data-act="${act}" data-v="${v}" data-key="wall" aria-pressed="${now === v}"><span class="w-look">${look}</span>${name}</button>`;
+  const p = S.pics.wall;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Fondo de Inicio</h3></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
+    <div class="sheet-body"><div class="w-opts">
+      ${opt('', 'Sin fondo', '')}
+      ${opt('colors', 'Tus colores', `<i style="background:${meshOf(wallColors())}"></i>`)}
+      ${p ? opt('photo', 'Tu foto', artHTML({ artId: p.a, at: picAt(p) }, 'mid')) : opt('photo', 'Una foto', icon('photo'), 'pic-pick')}
+    </div>
+    ${now ? `<div class="group-title">Cuánto se ve</div><div class="pad">${segment('wall-look', [['0', 'Poco'], ['1', 'Normal'], ['2', 'Mucho']], String(st.look ?? 1))}</div>` : ''}
+    ${now === 'photo' ? `<label class="cell"><span class="grow">Desenfocar la foto</span><span class="switch"><input type="checkbox" switch data-wall="soft"${st.soft ? ' checked' : ''}><span></span></span></label>
+      ${sheetItem('move', 'Encuadrar', 'pic-fit', { key: 'wall' })}${sheetItem('photo', 'Elegir otra foto', 'pic-pick', { key: 'wall' })}${sheetItem('trash', 'Borrar la foto', 'pic-drop', { key: 'wall' }, 'danger')}` : ''}
+    </div>`, { kind: 'wall' });
 }
 
 // ═════════════════════════ Importar canciones ═════════════════════════
@@ -1874,7 +2147,10 @@ function homeSoon(ms = 1100) {
 // Marca en las listas la canción que suena.
 function markPlaying(root = document) {
   for (const row of root.querySelectorAll('.row.track.playing')) if (row.dataset.id !== P.cur) row.classList.remove('playing');
-  if (P.cur) for (const row of root.querySelectorAll(`.row.track[data-id="${CSS.escape(P.cur)}"]`)) row.classList.add('playing');
+  if (P.cur) for (const row of root.querySelectorAll(`.row.track[data-id="${CSS.escape(P.cur)}"]`)) {
+    row.classList.add('playing');
+    if (!row.querySelector('.eq')) row.querySelector('.t1')?.insertAdjacentHTML('afterbegin', EQ); // las barras solo están en la fila que suena
+  }
   const t = curTrack();
   for (const k of root.querySelectorAll('.kind[data-act="open-kind"]')) k.classList.toggle('on', !!t && k.dataset.key === kindOf(t));
 }
@@ -2323,6 +2599,7 @@ function paintLyJob(end = false) {
     lyPaint = 0;
     if (document.hidden || !shown?.el) return;
     if (playerOpen) { viewDirty = true; return; }
+    if (Date.now() - lastTouch < 350) { paintLyJob(end); return; } // mientras se desliza no se toca la pantalla
     // En «Sin letra» van desapareciendo las que ya la tienen, y en Ajustes crece la cuenta de nombres por arreglar. Cada
     // varios segundos y sin mover nada mientras se usa.
     const live = shown.v === 'settings' || (shown.v === 'list' && (shown.key === 'nolyrics' || shown.key === 'check'));
@@ -3074,9 +3351,11 @@ function switchTab(tab) {
     return;
   }
   const from = topEntry();
+  const order = Object.keys(NAV.stacks);
+  const dir = Math.sign(order.indexOf(tab) - order.indexOf(NAV.tab)); // la pantalla entra por el lado de su pestaña
   NAV.tab = tab;
   updateTabs(true);
-  show(topEntry(), { kind: 'tab', from });
+  show(topEntry(), { kind: 'tab', from, dir });
   syncHistory();
 }
 
@@ -3087,6 +3366,7 @@ function scrollToTop() {
 }
 
 function updateTabs(animate = false) {
+  $('#tabs').style.setProperty('--t', Object.keys(NAV.stacks).indexOf(NAV.tab));
   for (const b of $$('#tabs button')) {
     const on = b.dataset.tab === NAV.tab;
     if (b.classList.contains('on') === on) continue;
@@ -3109,7 +3389,7 @@ function paintPage(e) {
   e.actions = v.actions || [];
   if (!e.el) {
     e.el = document.createElement('div');
-    e.el.className = 'page';
+    e.el.className = `page v-${e.v}`;
     e.el._entry = e;
     e.el.innerHTML = v.html;
     MOUNT[e.v]?.(e);
@@ -3143,7 +3423,7 @@ function refresh() {
 
 // ─── Transiciones ───
 
-function show(e, { kind = 'none', from = shown } = {}) {
+function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
   trans?.end();
   const a = from && from !== e && from.el?.isConnected ? from : null;
   const y = window.scrollY;
@@ -3170,6 +3450,7 @@ function show(e, { kind = 'none', from = shown } = {}) {
   e.scrollers?.forEach(([s, x]) => { s.scrollLeft = x; });
   window.scrollTo(0, e.scroll || 0);
   shown = e;
+  showWall(kind === 'none' ? null : a);
   markPlaying(e.el);
   updateBar(e, kind);
   if (kind === 'none') return;
@@ -3190,17 +3471,20 @@ function show(e, { kind = 'none', from = shown } = {}) {
       }
       stop(shade);
       shade.hidden = true;
+      showWall();
       clean.forEach((f) => f());
     },
   };
   trans = t;
-  const moves = kind === 'tab' ? [tabIn(e)] : kind === 'push' ? pushIn(e, a, clean) : popOut(e, a, clean);
+  const moves = kind === 'tab' ? [tabIn(e, dir)] : kind === 'push' ? pushIn(e, a, clean) : popOut(e, a, clean);
   hold(Promise.all(moves)).then(() => t.end());
 }
 
-const tabIn = (e) => (calm()
-  ? fade(e.el, 0, 1, 140)
-  : run(e.el, sample({ response: 0.28, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(0, 9 * (1 - p)) }))));
+const tabIn = (e, dir) => {
+  if (e.v === 'home' && wallOn()) fade(wall.el, 0, 1, 200);
+  return calm() ? fade(e.el, 0, 1, 140)
+    : run(e.el, sample({ response: 0.3, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(dir * 24 * (1 - p), dir ? 0 : 9 * (1 - p)) })));
+};
 
 const visible = (r) => r.width > 0 && r.bottom > 50 && r.top < window.innerHeight - 60 && r.right > 8 && r.left < window.innerWidth - 8;
 
@@ -3286,9 +3570,9 @@ function coverOut(e, a, cover, o, clean) {
 
 // ─── Barra superior ───
 
-const bar = { el: $('#topbar'), bg: $('#topbar .tb-bg'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, o: 0, titled: null, from: 2, at: 36, tint: false };
-const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more', 'kind-menu': 'more' };
-const BAR_LABEL = { add: 'Añadir canciones', settings: 'Ajustes' };
+const bar = { el: $('#topbar'), bg: $('#topbar .tb-bg'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, o: 0, titled: null, from: 2, at: 36, tint: false, near: null };
+const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more', 'kind-menu': 'more', 'kind-photo': 'photo' };
+const BAR_LABEL = { add: 'Añadir canciones', settings: 'Ajustes', 'kind-photo': 'Foto de portada' };
 const BAR_ACT = { add: 'add-music', settings: 'open-settings' };
 
 function updateBar(e, kind = 'none') {
@@ -3330,8 +3614,46 @@ function updateTopbar() {
   if (o !== bar.o) { bar.o = o; bar.bg.style.opacity = o; }
   if (titled !== bar.titled) { bar.titled = titled; bar.el.classList.toggle('titled', titled); }
   bar.el.classList.toggle('on-color', bar.tint && !titled);
+  if (shown?.v === 'home' && document.body.classList.contains('walled')) { // las canciones suben hasta donde el fondo se ve más: ahí se cubre un poco
+    const v = Math.round(clamp(y / 180) * 50) / 50;
+    if (v !== wall.y) { wall.y = v; wall.veil.style.opacity = v; }
+  }
+  if (y < 0 || pull.y) stretch(Math.min(0, y));
+  // Lo que acompaña al dedo arriba del todo (títulos y cabeceras) solo está puesto cerca del principio: más abajo no se ve y gastaría.
+  if (y < 420 !== bar.near) { bar.near = y < 420; document.documentElement.classList.toggle('near-top', bar.near); }
+}
+
+// Al tirar de la pantalla hacia abajo (el rebote del iPhone), el título o la portada crecen un poco con el dedo.
+const pull = { y: 0, el: null };
+function stretch(y) {
+  if (y === pull.y || (calm() && y)) return;
+  if (!pull.y) pull.el = $('.kind-hero > .k-pic, .kind-hero > .wave, .hero > .cover, .large-title', shown.el);
+  pull.y = y;
+  if (pull.el) pull.el.style.scale = y ? (1 - y / (pull.el.matches('.large-title') ? 1300 : 460)).toFixed(4) : '';
+}
+
+// ─── Ritmo ───
+// El navegador avisa del deslizamiento una vez por fotograma: si esos avisos llegan tarde, el móvil va justo. Entonces Onda quita sola el
+// movimiento al deslizar y, si aun así no llega, también los desenfoques. Pasados unos días lo vuelve a probar.
+const pace = { at: 0, n: 0, slow: 0, good: 0 };
+function feelPace() {
+  const now = performance.now();
+  const d = now - pace.at;
+  pace.at = now;
+  if (d > 400 || pace.good > 3) return; // es otro deslizamiento, o ya se ha visto que va bien
+  pace.n++;
+  if (d > 42) pace.slow++;
+  if (pace.n < 150) return;
+  const slow = pace.slow / pace.n > 0.2;
+  pace.n = pace.slow = 0;
+  if (!slow) { pace.good++; return; }
+  const st = S.settings;
+  if (isFlow() && st.flow == null) st.slowAt = Date.now(); else if (!isLite() && st.lite == null) st.heavyAt = Date.now(); else { pace.good = 9; return; }
+  saveSettings();
+  applyLite();
 }
 window.addEventListener('scroll', updateTopbar, { passive: true });
+window.addEventListener('scroll', feelPace, { passive: true });
 
 // ═════════════════════════ Vistas ═════════════════════════
 
@@ -3342,12 +3664,18 @@ const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>';
 function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null, share = 0 } = {}) {
   const playing = P.cur === t.id;
   const second = sub ?? artistOf(t);
-  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${EQ}<span>${esc(t.title)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${esc(second)}</span></div></div>${extra || `<button class="icon-btn more" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}">${icon('more')}</button>`}</div>`;
+  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${playing ? EQ : ''}<span>${esc(t.title)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${esc(second)}</span></div></div>${extra || `<button class="icon-btn more dots" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}"></button>`}</div>`;
 }
 
 // Lo que va a la derecha de una fila: un dato y, debajo, otro más pequeño.
 const stat = (top, under, heard = false) => `<span class="stat"><span class="s1">${heard ? icon('ears') : ''}${top}</span><span class="s2">${under}</span></span>`;
 const times = (n) => plural(n || 0, 'vez', 'veces');
+
+// Un selector de dos o tres opciones. La pastilla se desliza hasta la elegida (ver .seg.slide).
+function segment(act, options, on, cls = '') {
+  const i = Math.max(0, options.findIndex(([v]) => v === on));
+  return `<div class="seg slide ${cls}" data-k="seg-${act}" style="--n:${options.length};--i:${i}">${options.map(([v, label], k) => `<button data-act="${act}" data-v="${v}" class="${k === i ? 'on' : ''}" aria-pressed="${k === i}">${label}</button>`).join('')}</div>`;
+}
 
 function registerList(key, ids, name, ref) { listScope.set(key, { ids, name, ref }); }
 
@@ -3426,18 +3754,18 @@ function kindBoard(max = Infinity) {
   const cut = all.length > max ? all.slice(0, max - 1) : all;
   const rest = all.slice(cut.length);
   const now = curTrack();
-  const tiles = cut.map((g) => [g.ids.length, `data-act="open-kind" data-key="${g.key}"`, g.color, g.short, wave(g), !!now && kindOf(now) === g.key]);
+  const tiles = cut.map((g) => [g.ids.length, `data-act="open-kind" data-key="${g.key}"`, g.color, g.short, picHTML(`kind:${g.key}`, 'mid') + wave(g), !!now && kindOf(now) === g.key, !!S.pics[`kind:${g.key}`]]);
   if (rest.length) tiles.push([rest.reduce((n, g) => n + g.ids.length, 0), 'data-act="open-kinds"', NONE.color, `${rest.length} tipos más`, wave({ wave: [22, 44, 66, 88, 66, 44, 22] }), false]);
   // Filas de dos y de tres, con las de dos (más anchas) primero.
   const n = tiles.length;
   const rows = [];
   const twos = n === 1 ? 0 : [0, 2, 1][n % 3];
   for (let i = 0; i < n;) { const w = n === 1 ? 1 : rows.length < twos ? 2 : 3; rows.push(tiles.slice(i, i + w)); i += w; }
-  const tile = ([c, act, color, name, art, on]) => `<button class="kind${on ? ' on' : ''}" ${act} style="--c:${color};flex-grow:${Math.round(c ** 0.62 * 10)}" aria-label="${esc(name)}, ${plural(c, 'canción', 'canciones')}">${art}<span class="k1">${esc(name)}</span><span class="k2">${nf.format(c)}</span></button>`;
+  const tile = ([c, act, color, name, art, on, pic]) => `<button class="kind${pic ? ' pic' : ''}${on ? ' on' : ''}" ${act} style="--c:${color};flex-grow:${Math.round(c ** 0.62 * 10)}" aria-label="${esc(name)}, ${plural(c, 'canción', 'canciones')}">${art}<span class="k1">${esc(name)}</span><span class="k2">${nf.format(c)}</span></button>`;
   return `<div class="kinds">${rows.map((r) => `<div class="kind-row">${r.map(tile).join('')}</div>`).join('')}</div>`;
 }
 // Mientras se ordenan, cuántas quedan.
-const kindLeft = () => (KD.all && KD.left > 2 ? `Ordenando. Quedan ${nf.format(KD.left)}` : '');
+const kindLeft = () => (KD.all && KD.left > 2 ? `Quedan ${nf.format(KD.left)} por ordenar` : '');
 
 // ─── Inicio ───
 // Apartados que se pliegan, se cambian de orden y se quitan. En los ajustes (home) se guarda cómo los ha dejado cada uno.
@@ -3450,10 +3778,19 @@ function homeState() {
 function setHome(change) { S.settings.home = { ...homeState(), ...change }; saveSettings(); }
 
 const playedLast = () => allTracks().filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 100);
-const mostHeard = () => allTracks().filter((t) => heardOf(t) >= 60).sort((a, b) => heardOf(b) - heardOf(a)).slice(0, 100);
+// Las que más escuchas, de dos maneras: por las veces que han sonado y por los minutos que las has escuchado.
+const TOP = {
+  n: { name: 'Por veces', sort: 'plays', val: (t) => t.playCount || 0, right: (t) => stat(times(t.playCount), heardOf(t) >= 1 ? fmtHeard(heardOf(t)) : '') },
+  t: { name: 'Por minutos', sort: 'heard', val: (t) => heardOf(t), right: (t) => stat(fmtHeard(heardOf(t)), times(t.playCount), true) },
+};
+const topNow = () => TOP[S.settings.topBy] || TOP.n;
+const mostHeard = () => allTracks().filter((t) => t.playCount > 0 || heardOf(t) >= 60).sort(COMPARE[topNow().sort]).slice(0, 100);
+const topSegment = () => segment('top-by', Object.entries(TOP).map(([k, x]) => [k, x.name]), S.settings.topBy === 't' ? 't' : 'n', 'top-seg');
+// Su fila: el puesto, el dato por el que se ordena y una raya que lo compara con la primera.
+const topRow = (t, i, songs) => ({ sub: subLong(t), lead: `<span class="rank">${i + 1}</span>${artHTML(t)}`, extra: topNow().right(t), share: topNow().val(t) / (topNow().val(songs[0]) || 1) });
 const SONGS = { // apartados de canciones: cuáles son, qué se dice de cada una y qué va a la derecha
   recent: { get: playedLast, right: (t) => stat(fmtHeard(heardOf(t)), ago(t.lastPlayedAt), true) },
-  top: { get: mostHeard, right: (t) => stat(fmtHeard(heardOf(t)), times(t.playCount), true) },
+  top: { get: mostHeard, right: TOP.t.right },
   added: { get: () => sortedSongs('added').slice(0, 100), right: (t) => stat(t.duration ? fmtTime(t.duration) : '', ago(t.addedAt)) },
 };
 const subLong = (t) => (t.duration ? `${artistOf(t)} · ${fmtTime(t.duration)}` : artistOf(t));
@@ -3465,15 +3802,9 @@ function homeSongs(key, e) {
   const long = !!e.more?.has(key);
   const show = songs.slice(0, long ? 12 : 4);
   registerList(key, songs.map((t) => t.id), HOME[key], null);
-  const most = key === 'top' ? heardOf(songs[0]) : 0;
-  const rows = show.map((t, i) => trackRow(t, i, key, {
-    sub: key === 'added' ? null : subLong(t),
-    lead: most ? `<span class="rank">${i + 1}</span>${artHTML(t)}` : null,
-    extra: def.right(t),
-    share: most ? heardOf(t) / most : 0,
-  })).join('');
-  const more = songs.length > 4 ? `<div class="sec-foot"><button data-act="home-more" data-key="${key}">${long ? 'Ver menos' : 'Ver más'}</button>${long && songs.length > 12 ? `<button data-act="open-list" data-key="${key}">Ver todas</button>` : ''}</div>` : '';
-  return { body: `<div class="list slim">${rows}</div>${more}`, arts: songs };
+  const rows = show.map((t, i) => trackRow(t, i, key, key === 'top' ? topRow(t, i, songs) : { sub: key === 'added' ? null : subLong(t), extra: def.right(t) })).join('');
+  const foot = songs.length > 4 ? `<button data-act="home-more" data-key="${key}">${long ? 'Ver menos' : 'Ver más'}</button>${long && songs.length > 12 ? `<button data-act="open-list" data-key="${key}">Ver todas</button>` : ''}` : '';
+  return { body: `${key === 'top' ? topSegment() : ''}<div class="list slim">${rows}</div>`, foot, arts: songs };
 }
 
 const HOME_PART = {
@@ -3501,7 +3832,7 @@ function homeSection(key, e, shut) {
   const peek = shut && part.arts ? `<span class="peek">${part.arts.filter((x) => x.artId).slice(0, 4).map((x) => artHTML(x)).join('')}</span>` : part.note ? `<span class="sec-note">${part.note}</span>` : '';
   return `<section class="sec${shut ? ' shut' : ''}" data-k="h-${key}">
     <h2 class="sec-head"><button data-act="home-fold" data-key="${key}" aria-expanded="${!shut}"><span class="sec-name">${HOME[key]}</span>${peek}${icon('down', 'sec-chev')}</button></h2>
-    ${shut ? '' : `<div class="sec-body">${part.body}</div>`}
+    ${shut ? '' : `<div class="sec-body"><div class="sec-in">${part.body}</div></div>${part.foot ? `<div class="sec-foot">${part.foot}</div>` : ''}`}
   </section>`;
 }
 
@@ -3518,19 +3849,22 @@ function homePills() {
 }
 
 VIEWS.home = (e) => {
-  const head = `<h1 class="large-title">${greeting()}</h1>`;
+  const head = `<h1 class="large-title hello" style="--n:${hello().length}">${esc(hello())}</h1>`;
   if (!S.tracks.size) return { title: 'Inicio', html: head + banners() + emptyLibrary(), actions: ['settings'] };
   const { order, off, shut } = homeState();
   const html = `${head}${banners()}${homePills()}${order.filter((k) => !off.includes(k)).map((k) => homeSection(k, e, shut.includes(k))).join('')}
-    <div class="home-foot"><div class="vz-home">${vzHome()}</div><button class="quiet" data-act="home-edit">Organizar Inicio</button></div>`;
+    <div class="home-foot"><div class="vz-home">${vzHome()}</div><button class="quiet" data-act="home-edit">Personalizar Inicio</button></div>`;
   return { title: 'Inicio', html, actions: ['add', 'settings'] };
 };
 
-// Qué apartados se ven y en qué orden.
+// El fondo, el nombre, qué apartados se ven y en qué orden.
+const wallName = () => (wallOn() ? S.settings.wall.kind === 'photo' ? 'Tu foto' : 'Tus colores' : 'Ninguno');
 function homeSheet() {
   const { order, off } = homeState();
-  openSheet(`<div class="sheet-head"><div class="grow"><h3>Organizar Inicio</h3><p>Arrastra para cambiar el orden</p></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
-    <div class="sheet-body"><div class="list editing home-order">${order.map((k, i) => `<div class="row" data-k="o-${k}"><label class="switch"><input type="checkbox" switch data-home="${k}"${off.includes(k) ? '' : ' checked'} aria-label="${HOME[k]}"><span></span></label><div class="meta"><div class="t1"><span>${HOME[k]}</span></div></div>
+  const cell = (act, ic, label, val) => `<button class="cell action" data-act="${act}">${icon(ic)}<span class="grow">${label}</span><span class="val">${esc(val)}</span>${icon('back', 'chev')}</button>`;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Personalizar Inicio</h3></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
+    <div class="sheet-body">${cell('wall-open', 'photo', 'Fondo', wallName())}${cell('name-open', 'person', 'Tu nombre', S.settings.name || 'Añadir')}
+    <div class="group-title">Apartados</div><div class="list editing home-order">${order.map((k, i) => `<div class="row" data-k="o-${k}"><label class="switch"><input type="checkbox" switch data-home="${k}"${off.includes(k) ? '' : ' checked'} aria-label="${HOME[k]}"><span></span></label><div class="meta"><div class="t1"><span>${HOME[k]}</span></div></div>
       <span class="reorder"><button class="sr" data-act="home-move" data-d="-1" data-i="${i}" aria-label="Subir ${HOME[k]}"${i ? '' : ' disabled'}></button><button class="sr" data-act="home-move" data-d="1" data-i="${i}" aria-label="Bajar ${HOME[k]}"${i < order.length - 1 ? '' : ' disabled'}></button><span class="grip">${icon('grip')}</span></span></div>`).join('')}</div></div>`, { kind: 'home' });
 }
 function moveHome(from, to) {
@@ -3645,6 +3979,8 @@ async function searchLyricsText(e) {
 }
 
 function playlistArt(p, cls) {
+  const pic = S.pics[`list:${p.id}`]; // la que se le ha puesto a mano
+  if (pic) return artHTML({ artId: pic.a, at: picAt(pic) }, cls);
   const arts = [];
   for (const id of p.ids) {
     const t = S.tracks.get(id);
@@ -3660,7 +3996,8 @@ function playlistRow(p) {
   return `<div class="row" data-act="open-playlist" data-id="${esc(p.id)}">${playlistArt(p, '')}<div class="meta"><div class="t1"><span>${esc(p.name)}</span></div><div class="t2">${plural(p.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
 }
 
-const kindRow = (g) => `<div class="row" data-act="open-kind" data-key="${g.key}"><span class="art kind-art" style="--c:${g.color}">${wave(g)}</span><div class="meta"><div class="t1"><span>${esc(g.name)}</span></div><div class="t2">${plural(g.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
+const kindArt = (g, pic = S.pics[`kind:${g.key}`]) => (pic ? artHTML({ artId: pic.a, at: picAt(pic) }) : `<span class="art kind-art" style="--c:${g.color}">${wave(g)}</span>`);
+const kindRow = (g) => `<div class="row" data-act="open-kind" data-key="${g.key}">${kindArt(g)}<div class="meta"><div class="t1"><span>${esc(g.name)}</span></div><div class="t2">${plural(g.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
 // Los álbumes de verdad. Cuando casi todo son canciones sueltas, un álbum por cada una solo estorba.
 const realAlbums = memo(() => sortedAlbums().filter((a) => a.ids.length > 1));
 const singles = memo(() => sortedSongs('title').filter((t) => { const a = S.albums.get(albumKeyOf(t)); return !a || a.ids.length < 2; }));
@@ -3670,8 +4007,7 @@ const libSeg = (e) => (LIB.some(([k]) => k === (e.seg || S.settings.lib)) ? e.se
 // Dos vistas de lo mismo: lo que tiene varias canciones y lo que solo tiene una. Lo segundo suele ser casi todo y taparía lo primero.
 function halves(e, [name1, n1], [name2, n2]) {
   if (!n1 || !n2) return '';
-  const alone = !!e.alone;
-  return `<div class="seg halves"><button data-act="lib-half" data-v="" class="${alone ? '' : 'on'}">${name1}<small>${nf.format(n1)}</small></button><button data-act="lib-half" data-v="1" class="${alone ? 'on' : ''}">${name2}<small>${nf.format(n2)}</small></button></div>`;
+  return segment('lib-half', [['', `${name1}<small>${nf.format(n1)}</small>`], ['1', `${name2}<small>${nf.format(n2)}</small>`]], e.alone ? '1' : '', 'halves');
 }
 
 VIEWS.library = (e) => {
@@ -3681,7 +4017,7 @@ VIEWS.library = (e) => {
   if (!S.tracks.size && seg !== 'playlists') body = emptyLibrary();
   else if (seg === 'kinds') {
     const left = kindLeft();
-    body = `${kindBoard()}<p class="note kinds-note">${left ? `${left}. ` : ''}${S.settings.kinds ? 'Onda las ordena sola. Si una canción no está donde toca, mantenla pulsada y elige «Tipo de música».' : 'Actívalo en Ajustes, «Ordenar por tipo de música».'}</p>`;
+    body = `${kindBoard()}<p class="note kinds-note">${left ? `${left}. ` : ''}${S.settings.kinds ? 'Onda las ordena sola. Si una canción no está donde toca, mantenla pulsada y elige «Tipo de música». Y para ponerle una foto a un tipo, mantén pulsado el tipo.' : 'Actívalo en Ajustes, «Ordenar por tipo de música».'}</p>`;
   } else if (seg === 'playlists') {
     const favs = allTracks().filter((t) => t.favorite).length;
     const lists = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -3696,7 +4032,7 @@ VIEWS.library = (e) => {
     const names = betterNames().length;
     const tip = names > 4 ? `<button class="tip" data-act="open-names">${icon('edit')}<span class="grow">Arreglar títulos y artistas<small>Onda ha reconocido ${plural(names, 'canción', 'canciones')} con el nombre del vídeo o del canal.</small></span>${icon('back', 'chev')}</button>` : '';
     body = `${songIndex(songs)}${playButtons('lib')}${tip}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>`
-      + trackList(songs, 'lib', 'Canciones', { type: 'songs' }, S.settings.songSort === 'plays' ? (t) => ({ extra: SONGS.top.right(t) }) : {});
+      + trackList(songs, 'lib', 'Canciones', { type: 'songs' }, S.settings.songSort === 'plays' ? (t) => ({ extra: TOP.n.right(t) }) : S.settings.songSort === 'heard' ? (t) => ({ extra: TOP.t.right(t) }) : {});
   } else if (seg === 'albums') {
     const albums = realAlbums();
     const one = singles();
@@ -3719,6 +4055,60 @@ VIEWS.library = (e) => {
   }
   return { title: 'Biblioteca', html: `<h1 class="large-title">Biblioteca</h1><div class="chips lib">${chips}</div><div class="lib-body" data-k="seg-${seg}">${body}</div>`, actions: ['add', 'settings'] };
 };
+
+// Biblioteca: se pasa al apartado de al lado deslizando con el dedo. El de ahora sigue al dedo y, al soltar, el otro entra pegado a él.
+const turn = { body: null, x: 0, free: null };
+const libNext = (e, way) => LIB[LIB.findIndex(([k]) => k === libSeg(e)) + way]?.[0];
+function startTurns() {
+  sideways(view, {
+    can: (ev) => shown?.v === 'library' && !trans && !sheet && !playerOpen && !isBusy() && ev.clientX > 24 && !!ev.target.closest('.v-library') && !ev.target.closest('.chips, .seg, .az, input'),
+    start() {
+      turn.body = $('.lib-body', shown.el);
+      turn.x = 0;
+      stop(turn.body);
+      hold(new Promise((r) => { turn.free = r; })); // mientras tanto no se vuelve a pintar nada
+    },
+    move(dx) {
+      turn.x = libNext(shown, dx < 0 ? 1 : -1) ? dx : rubber(dx, 150);
+      if (!calm()) turn.body.style.transform = tf(turn.x);
+    },
+    end({ dx, vx, ok }) {
+      const way = dx < 0 ? 1 : -1;
+      const to = libNext(shown, way);
+      turn.free();
+      if (ok && to && (Math.abs(vx) > 380 ? vx < 0 === dx < 0 : Math.abs(dx) > 90)) { turnTo(shown, to, way, turn.x, vx); return; }
+      turn.body.style.transform = '';
+      if (turn.x && !calm()) spring(turn.body, { x: [turn.x, 0] }, SPRING.snap);
+    },
+  });
+}
+function turnTo(e, to, way, x, vx) {
+  const old = $('.lib-body', e.el);
+  const w = view.clientWidth;
+  const at = old.getBoundingClientRect().top;
+  const under = bar.el.offsetHeight;
+  const deep = $('.chips.lib', e.el).getBoundingClientRect().top < under; // con los botones escondidos, el nuevo se ve desde el principio
+  tick(5);
+  old.remove();
+  setLib(e, to);
+  if (deep) { window.scrollTo(0, 0); updateTopbar(); }
+  showChip($(`.chip[data-seg="${to}"]`, e.el));
+  const body = $('.lib-body', e.el);
+  if (calm()) { fade(body, 0, 1, 140); return; }
+  old.removeAttribute('data-k');
+  Object.assign(old.style, { position: 'absolute', left: 0, right: 0, top: `${at - e.el.getBoundingClientRect().top}px`, transform: tf(-way * w), pointerEvents: 'none', clipPath: deep ? `inset(${under - at}px 0 0)` : '' });
+  e.el.append(old);
+  const k = sample({ response: 0.38, damping: 1, velocity: clamp((-way * vx) / (w - Math.abs(x)), 0, 14) }, (p) => p);
+  const play = (el, from, end) => run(el, { frames: k.frames.map((p) => ({ transform: tf(lerp(from, end, p)) })), duration: k.duration });
+  const coming = deep ? [...$$('.large-title, .chips.lib', e.el), body] : [body];
+  hold(Promise.all([play(old, x, -way * w), ...coming.map((el) => play(el, x + way * w, 0))])).then(() => old.remove());
+}
+function setLib(e, seg) {
+  e.seg = S.settings.lib = seg; // la próxima vez se abre por donde se dejó
+  e.alone = false;
+  saveSettings();
+  refresh();
+}
 
 // Índice alfabético: con muchas canciones, deslizar el dedo por el borde lleva directo a la letra.
 function letterIndex(list, name) {
@@ -3797,7 +4187,7 @@ VIEWS.playlist = (e) => {
   } else {
     rows = `<div class="list"><div class="row" data-act="pl-add" data-id="${esc(p.id)}"><span class="art ph" style="--h:220">${icon('plus')}</span><div class="meta"><div class="t1"><span>Añadir canciones</span></div></div></div></div>${trackList(tracks, 'v', p.name, { type: 'playlist', key: p.id })}`;
   }
-  const html = `<div class="hero">
+  const html = `<div class="hero"${heroTint(S.pics[`list:${p.id}`]?.a)}>
       ${playlistArt(p, 'cover big')}
       <h1>${esc(p.name)}</h1>
       <div class="meta-line">${tracks.length ? `${plural(tracks.length, 'canción', 'canciones')}, ${fmtTotal(totalDuration(p.ids))}` : 'Lista vacía'}</div>
@@ -3830,14 +4220,15 @@ VIEWS.genre = (e) => {
   const tracks = sortedSongs().filter((t) => ids.has(t.id));
   const heard = g.ids.reduce((n, id) => n + heardOf(S.tracks.get(id)), 0);
   const chips = cuts.length ? `<div class="chips">${[['', 'Todas', g.ids], ...cuts].map(([k, name, l]) => `<button class="chip${(e.cut || '') === k ? ' on' : ''}" data-act="kind-cut" data-key="${k}">${name}<small>${nf.format(l.length)}</small></button>`).join('')}</div>` : '';
-  const html = `<div class="kind-hero" style="--c:${g.color}">${wave(g)}
+  const pic = picHTML(`kind:${g.key}`, 'big');
+  const html = `<div class="kind-hero${pic ? ' pic' : ''}" style="--c:${g.color}">${pic}${wave(g)}
       <h1>${esc(g.name)}</h1>
       <p>${plural(g.ids.length, 'canción', 'canciones')} · ${fmtTotal(g.secs)}${heard >= 60 ? `<br>${fmtHeard(heard)} escuchadas` : ''}</p>
     </div>
-    ${songIndex(tracks)}${playButtons('v')}${g.key ? '' : `<p class="note" style="margin-bottom:12px">${kindLeft() || 'Onda aún no sabe de qué tipo son.'} Mantén pulsada una canción y elige «Tipo de música» para ponerla en su sitio.</p>`}${chips}
+    ${songIndex(tracks)}${playButtons('v')}${g.key ? '' : `<p class="note" style="margin-bottom:12px">${kindLeft() ? `${kindLeft()}.` : 'Onda aún no sabe de qué tipo son.'} Mantén pulsada una canción y elige «Tipo de música» para ponerla en su sitio.</p>`}${chips}
     <div class="toolbar"><span>${cut ? plural(tracks.length, 'canción', 'canciones') : 'Canciones'}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>
-    ${trackList(tracks, 'v', cut ? `${g.name}, ${cut[1].toLowerCase()}` : g.name, { type: 'genre', key: g.key }, S.settings.songSort === 'plays' ? (t) => ({ extra: SONGS.top.right(t) }) : {})}`;
-  return { title: g.name, html, actions: [['kind-menu', g.key]] };
+    ${trackList(tracks, 'v', cut ? `${g.name}, ${cut[1].toLowerCase()}` : g.name, { type: 'genre', key: g.key }, S.settings.songSort === 'plays' ? (t) => ({ extra: TOP.n.right(t) }) : S.settings.songSort === 'heard' ? (t) => ({ extra: TOP.t.right(t) }) : {})}`;
+  return { title: g.name, html, actions: g.key ? [['kind-photo', g.key], ['kind-menu', g.key]] : [['kind-menu', g.key]] };
 };
 
 const LONG_AGO = 45 * 864e5;
@@ -3867,7 +4258,7 @@ VIEWS.list = (e) => {
   const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : e.key === 'check' ? 'Ninguna. Las letras revisadas coinciden con lo que se canta.' : 'No hay canciones aquí todavía.'}</p>`;
   return {
     title: def.title,
-    html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t, i) => (SONGS[e.key] ? { sub: e.key === 'added' ? null : subLong(t), extra: SONGS[e.key].right(t), ...(e.key === 'top' ? { lead: `<span class="rank">${i + 1}</span>${artHTML(t)}`, share: heardOf(t) / heardOf(tracks[0]) } : {}) } : { sub: e.key === 'check' ? vzWhy(t) : null }))}`,
+    html: `<h1 class="large-title">${esc(def.title)}</h1>${e.key === 'top' && tracks.length ? topSegment() : ''}${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t, i) => (e.key === 'top' ? topRow(t, i, tracks) : SONGS[e.key] ? { sub: e.key === 'added' ? null : subLong(t), extra: SONGS[e.key].right(t) } : { sub: e.key === 'check' ? vzWhy(t) : null }))}`,
   };
 };
 
@@ -4187,7 +4578,7 @@ VIEWS.settings = () => {
   const away = tracks.filter((t) => t.src === 'dir');
   const names = betterNames().length;
   const fixed = tracks.filter((t) => t.was).length;
-  const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${(key === 'lite' ? isLite() : st[key]) ? ' checked' : ''}><span></span></span></label>`;
+  const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${(key === 'lite' ? isLite() : key === 'flow' ? isFlow() : st[key]) ? ' checked' : ''}${key === 'flow' && isLite() ? ' disabled' : ''}><span></span></span></label>`;
   const langs = [['auto', 'Detectar'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán']];
   const folderCell = !CAN_LINK_FOLDER ? '' : S.folder
     ? `<button class="cell action" data-act="open-folder">${icon('folder')}<span class="grow">Carpeta «${esc(S.folder.name)}»<small>${folderStatus()}</small></span>${icon('back', 'chev')}</button>`
@@ -4240,9 +4631,13 @@ VIEWS.settings = () => {
     <div class="group"><button class="cell action" data-act="open-move">${icon('note')}<span class="grow">Al tocar la canción se abre otra app<small>Se arregla con un icono nuevo, sin perder tu música.</small></span>${icon('back', 'chev')}</button></div>` : ''}
 
     <div class="group-title">Apariencia</div>
-    <div class="group"><div class="cell"><div class="seg grow">
-      ${[['auto', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']].map(([k, l]) => `<button data-act="theme" data-v="${k}" class="${st.theme === k ? 'on' : ''}">${l}</button>`).join('')}
-    </div></div>
+    <div class="group">
+      <button class="cell action" data-act="name-open"><span class="grow">Tu nombre</span><span class="val">${esc(st.name || 'Añadir')}</span>${icon('back', 'chev')}</button>
+      <button class="cell action" data-act="wall-open"><span class="grow">Fondo de Inicio</span><span class="val">${wallName()}</span>${icon('back', 'chev')}</button>
+      <div class="cell">${segment('theme', [['auto', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']], st.theme, 'grow')}</div>
+    </div>
+    <div class="group">
+      ${sw('flow', 'Movimiento al deslizar', isLite() ? 'Con «Reducir efectos» está apagado.' : isFlow() || st.flow === false ? 'Las portadas y los títulos acompañan al dedo. Si el móvil va justo, Onda lo quita sola.' : 'Onda lo ha quitado porque este móvil iba justo. Puedes volver a activarlo.')}
       ${sw('lite', 'Reducir efectos', 'Menos movimiento y desenfoque. Gasta menos batería y ayuda en móviles antiguos.')}
     </div>
 
@@ -4260,12 +4655,12 @@ VIEWS.settings = () => {
       <button class="cell action" data-act="export"><span class="grow">Exportar listas, favoritas y letras</span></button>
       <button class="cell action" data-act="import"><span class="grow">Importar una copia</span></button>
     </div>
-    <p class="note" style="margin:6px 32px 0">La copia no incluye los archivos de audio. Si reinstalas, añade las canciones y después importa la copia.</p>
+    <p class="note" style="margin:6px 32px 0">Lleva también tu nombre, tus fotos y tus ajustes, pero no los archivos de audio. Si reinstalas, añade las canciones y después importa la copia.</p>
 
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.7. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.8. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -5286,7 +5681,7 @@ function dragSheet(s) {
   const scroller = (ev) => { const b = ev.target.closest('.sheet-body'); return b && b.scrollHeight > b.clientHeight + 1 ? b : null; };
   drag(s.box, {
     axis: 'y',
-    can: (ev) => sheet === s && !calm() && !ev.target.closest('input, textarea, select, .grip, .switch'),
+    can: (ev) => sheet === s && !calm() && !ev.target.closest('input, textarea, select, .grip, .switch, .fit'),
     early: ({ dy, ev }) => { const b = scroller(ev); return !!b && dy > 0 && b.scrollTop <= 0; },
     start({ dy, ev }) {
       const b = scroller(ev);
@@ -5477,6 +5872,33 @@ function nameSheet({ title, value = '', button, form, id = '' }) {
       <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">${esc(button)}</button></div>
     </form>`);
   setTimeout(() => { const i = $('.sheet input[name="name"]'); if (i) { i.focus(); i.select(); } }, 350);
+}
+
+// Cómo te llamas: la primera vez lo pregunta Onda y después se cambia en Ajustes. El saludo se va escribiendo a la vez.
+function helloSheet({ first = false } = {}) {
+  const now = S.settings.name || '';
+  const el = openSheet(`<div class="sheet-head"><div class="grow"><h3>${first ? '¿Cómo te llamas?' : 'Tu nombre'}</h3><p>${first ? 'Onda te saludará por tu nombre en Inicio' : 'Con él te saluda Onda en Inicio'}</p></div></div>
+    <form data-form="my-name" class="pad">
+      <p class="hello-demo" aria-hidden="true">${esc(hello(now))}</p>
+      <label class="field"><input name="name" value="${esc(now)}" maxlength="24" placeholder="Tu nombre" aria-label="Tu nombre" autocomplete="given-name" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done"></label>
+      <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">${first ? 'Ahora no' : 'Cancelar'}</button><button class="btn primary">Guardar</button></div>
+    </form>`, { onClose: () => { if (S.settings.name == null) setName(''); }, kind: 'hello' }); // si se cierra sin más, no se vuelve a preguntar
+  const input = $('input[name="name"]', el);
+  input.addEventListener('input', () => { $('.hello-demo', el).textContent = hello(tidyName(input.value)); });
+  if (!first) setTimeout(() => { input.focus(); input.select(); }, 350);
+}
+function setName(name) {
+  S.settings.name = tidyName(name);
+  saveSettings();
+  try { localStorage.setItem('onda-name', S.settings.name); } catch { /* sin localStorage */ } // index.html saluda antes de que cargue nada
+  NAV.stacks.home[0].stale = true;
+}
+// Solo la primera vez que se abre Onda, y si no se está haciendo otra cosa.
+function askName() {
+  let asked = S.settings.name != null;
+  try { asked ||= localStorage.getItem('onda-name') != null; } catch { /* sin localStorage */ }
+  if (asked || sheet || playerOpen || document.hidden || importing || shown !== NAV.stacks.home[0]) return;
+  helloSheet({ first: true });
 }
 
 async function createPlaylist(name, ids = []) {
@@ -5761,10 +6183,15 @@ function collectionMenu(kind, key) {
     ${sheetItem('queue', 'Añadir a la cola', 'col-queue')}
     ${sheetItem('list-plus', 'Añadir a una lista', 'col-playlist')}
     ${kind === 'artist' ? sheetItem('wave', 'Tipo de música', 'col-kind', {}, '', kindsOf(ids)) : ''}
+    ${kind === 'kind' && key ? photoItems(`kind:${key}`) : ''}
     ${kind === 'album' ? sheetItem('trash', 'Eliminar el álbum de la biblioteca', 'col-delete', {}, 'danger') : ''}
   </div>`);
 }
 let collectionIds = [];
+// Lo que se puede hacer con la foto de un tipo de música o de una lista.
+const photoItems = (key) => (S.pics[key]
+  ? sheetItem('photo', 'Cambiar la foto', 'pic-pick', { key }) + sheetItem('move', 'Encuadrar la foto', 'pic-fit', { key }) + sheetItem('close', 'Quitar la foto', 'pic-drop', { key })
+  : sheetItem('photo', 'Poner una foto', 'pic-pick', { key }));
 // Los tipos de unas canciones, del que más al que menos.
 const kindsOf = (ids) => [...new Set(ids.map((id) => kindOf(S.tracks.get(id))))].map((k) => genre(k).name).slice(0, 3).join(', ');
 
@@ -5792,6 +6219,7 @@ function playlistMenu(id) {
     ${sheetItem('plus', 'Añadir canciones', 'pl-add', { id })}
     ${p.ids.length > 1 ? sheetItem('text', 'Ordenar canciones', 'pl-edit', { id }) : ''}
     ${p.ids.length ? sheetItem('play-next', 'Reproducir a continuación', 'pl-next', { id }) : ''}
+    ${photoItems(`list:${id}`)}
     ${sheetItem('edit', 'Cambiar el nombre', 'pl-rename', { id })}
     ${sheetItem('trash', 'Eliminar la lista', 'pl-delete', { id }, 'danger')}
   </div>`);
@@ -5900,8 +6328,8 @@ async function deleteTracks(ids) {
   saveQueueSoon();
 }
 
-// Vuelve a pintar haciendo que las filas se deslicen a su nuevo sitio (gone: las que desaparecen).
-function renderGlide(gone = []) {
+// Vuelve a pintar haciendo que las filas se deslicen a su nuevo sitio (gone: las que desaparecen; fresh: las nuevas entran con un fundido).
+function renderGlide(gone = [], fresh = false) {
   if (playerOpen || calm() || document.hidden || isBusy() || !shown?.el?.isConnected) { render(); return; }
   staleAll();
   const rows = () => $$('.row[data-id]', shown.el).map((r) => [r, r.getBoundingClientRect()]).filter(([, b]) => b.bottom > 0 && b.top < window.innerHeight);
@@ -5922,36 +6350,56 @@ function renderGlide(gone = []) {
   if (Math.abs(window.scrollY - y) > 1) return;
   for (const [r, b] of rows()) {
     const top = before.get(key(r));
-    if (top !== undefined && Math.abs(top - b.top) > 1) spring(r, { y: [top - b.top, 0] }, SPRING.snap);
+    if (top === undefined) { if (fresh) fade(r, 0, 1, 240, 70); } else if (Math.abs(top - b.top) > 1) spring(r, { y: [top - b.top, 0] }, fresh ? SPRING.page : SPRING.snap);
   }
 }
 
-// Cambia algo de la pantalla (abrir o cerrar un apartado, enseñar más filas) y hace que lo de debajo se deslice hasta su sitio.
-// sel: los bloques que se pueden mover. gone: lo que va a desaparecer.
-function glide(change, sel, gone = null) {
+// Abre (open), cierra (shut), alarga (more) o acorta (less) un apartado de Inicio. change es lo que lo cambia de verdad.
+// El contenido no se mueve: se descubre o se tapa justo por donde pasa el apartado de abajo, como con una persiana. Todo son
+// transformaciones: la caja (.sec-body) se desplaza y lo de dentro (.sec-in) se desplaza lo mismo al revés.
+function glide(change, key, how) {
   const root = shown.el;
   if (playerOpen || calm() || document.hidden || isBusy()) { change(); return; }
   const top = (n) => n.getBoundingClientRect().top;
+  const part = (c) => $(`[data-k="h-${key}"] .${c}`, root);
+  const tall = () => (part('sec-body')?.offsetHeight || 0) + (part('sec-foot')?.offsetHeight || 0);
+  const sel = '.sec, .sec-foot, .home-foot';
   const before = new Map($$(sel, root).map((n) => [n, top(n)]));
-  const rows = new Set($$('.row, .kind-row, .shelf', root));
-  let ghost = null;
-  if (gone) {
-    ghost = gone.cloneNode(true);
-    const y = top(gone) - top(root);
-    Object.assign(ghost.style, { position: 'absolute', left: 0, right: 0, top: `${y}px`, height: `${gone.offsetHeight}px`, zIndex: -1, pointerEvents: 'none' });
-  }
+  const closing = how === 'shut' || how === 'less';
+  const h0 = tall();
+  const ghosts = closing ? [part('sec-body'), how === 'shut' && part('sec-foot')].filter(Boolean) : [];
+  const at0 = ghosts.map((g) => [top(g) - top(root), g.offsetHeight]);
+  for (const g of ghosts) g.remove(); // los de antes hacen de persiana mientras se cierra
   change();
-  if (ghost) { root.append(ghost); ghost.style.opacity = 0; fade(ghost, 1, 0, 130).then(() => ghost.remove()); }
+  const now = part('sec-body');
+  const d = tall() - h0; // lo que se mueve lo de abajo
+  if (Math.abs(d) < 2) return;
+  const k = sample(SPRING.page, (p) => p);
+  const slide = (el, from, to, o = null) => run(el, { frames: k.frames.map((p) => ({ transform: tf(0, lerp(from, to, p)), ...(o ? { opacity: clamp(lerp(o[0], o[1], p)) } : {}) })), duration: k.duration });
+  ghosts.forEach((g, i) => { Object.assign(g.style, { position: 'absolute', left: 0, right: 0, top: `${at0[i][0]}px`, height: `${at0[i][1]}px`, zIndex: 1, pointerEvents: 'none', transform: tf(0, d) }); root.append(g); });
+  const box = closing ? ghosts[0] : now;
+  const inside = box.firstElementChild;
+  box.classList.add('rolling');
+  if (closing) inside.style.transform = tf(0, -d);
+  if (closing && now) now.style.visibility = 'hidden'; // es igual que lo de encima: que no se vea doble
+  const foot = closing ? ghosts[1] : how === 'open' && part('sec-foot');
+  if (foot) { if (closing) foot.style.opacity = 0; slide(foot, closing ? 0 : -d, closing ? d : 0, closing ? [1, -1] : [-1, 1]); }
+  Promise.all([slide(box, closing ? 0 : -d, closing ? d : 0), slide(inside, closing ? 0 : d, closing ? -d : 0)]).then(() => {
+    box.classList.remove('rolling');
+    if (!closing) return;
+    ghosts.forEach((g) => g.remove());
+    if (now) now.style.visibility = '';
+  });
   const moving = new Set();
   for (const [n, was] of before) {
-    if (!n.isConnected) continue;
-    const now = top(n);
-    if (Math.abs(was - now) < 1 || Math.min(was, now) > window.innerHeight) continue;
+    if (!n.isConnected || ghosts.includes(n)) continue;
+    const by = was - top(n);
+    if (Math.abs(by) < 1 || Math.min(was, was - by) > window.innerHeight) continue;
     moving.add(n);
-    if (!moving.has(n.parentElement.closest(sel))) spring(n, { y: [was - now, 0] }, SPRING.page); // si se mueve lo que lo contiene, ya va con él
+    if (!moving.has(n.parentElement.closest(sel))) slide(n, by, 0); // si se mueve lo que lo contiene, ya va con él
   }
-  let i = 0;
-  for (const r of $$('.row, .kind-row, .shelf', root)) if (!rows.has(r) && top(r) < window.innerHeight) fade(r, 0, 1, 200, Math.min(i++ * 14, 160));
+  const peek = how === 'shut' && part('peek');
+  if (peek) fade(peek, 0, 1, 260);
 }
 
 async function saveInfo(id, data) {
@@ -5983,7 +6431,7 @@ async function saveInfo(id, data) {
 
 const pluck = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
 const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute', 'kind'];
-const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib'];
+const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib', 'name', 'topBy', 'wall', 'flow'];
 
 // Todo menos el audio. names y prints (nombre y huella con los que sale cada canción) solo van cuando también sale la música.
 async function backupData({ names = null, prints = {} } = {}) {
@@ -6002,7 +6450,33 @@ async function backupData({ names = null, prints = {} } = {}) {
     })),
     lyrics: Object.fromEntries(lyr.filter(([id]) => keyOf(id)).map(([id, rec]) => [keyOf(id), rec])),
     playlists: [...S.playlists.values()].map((p) => ({ name: p.name, keys: p.ids.map(keyOf).filter(Boolean), createdAt: p.createdAt })),
+    you: { name: S.settings.name || '', wall: S.settings.wall },
+    pics: await picsForCopy(),
   };
+}
+// Las fotos puestas a mano van dentro de la copia. Las de las listas, con el nombre de la lista: al recuperarla tendrá otro número.
+async function picsForCopy() {
+  const out = {};
+  for (const [key, p] of Object.entries(S.pics)) {
+    const rec = await DB.get('art', p.a).catch(() => null);
+    const list = key.startsWith('list:') ? S.playlists.get(key.slice(5)) : null;
+    if (rec?.full && (list || !key.startsWith('list:'))) out[list ? `list:${list.name}` : key] = { x: p.x, y: p.y, jpg: await blobToDataURL(rec.full) };
+  }
+  return out;
+}
+// Lo que ya se haya puesto aquí no se cambia.
+async function picsFromCopy(data) {
+  for (const [name, v] of Object.entries(data.pics || {})) {
+    const list = name.startsWith('list:') ? [...S.playlists.values()].find((p) => p.name === name.slice(5)) : null;
+    const key = list ? `list:${list.id}` : name;
+    if ((name.startsWith('list:') && !list) || S.pics[key] || !/^data:image\//.test(v.jpg)) continue;
+    await setPhoto(key, await (await fetch(v.jpg)).blob(), { x: Number(v.x) || 0, y: Number(v.y) || 0 });
+  }
+  const { you } = data;
+  if (you?.name && !S.settings.name) setName(you.name);
+  if (you?.wall && !S.settings.wall) S.settings.wall = you.wall;
+  saveSettings();
+  await applyWall();
 }
 
 async function exportBackup() {
@@ -6102,10 +6576,12 @@ async function applyCopy(data, only = null) {
   if (data.full && data.settings && S.settings.icon && !S.settings.copies?.length) {
     Object.assign(S.settings, pluck(data.settings, COPY_SETTINGS));
     if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small'; // la clave no viaja en la copia
+    if (S.settings.name) setName(S.settings.name);
     applyTheme();
     applyLite();
     if (!S.settings.autoLyrics && LY.run) stopLySearch();
   }
+  if (!only) await picsFromCopy(data).catch((e) => console.warn('Fotos:', e));
   knowCopy(data.exportedAt);
   rebuild();
   render();
@@ -6119,7 +6595,12 @@ async function wipeAll() {
   cancelAI();
   stopLySearch();
   aligner.cancel();
+  // Las fotos de los tipos y del fondo no son música: se quedan.
+  for (const k of Object.keys(S.pics)) if (k.startsWith('list:')) delete S.pics[k];
+  const mine = Object.values(S.pics).flatMap((p) => [p.a, THUMB + p.a]);
+  const keep = await DB.getMany('art', mine).catch(() => []);
   for (const s of ['tracks', 'files', 'art', 'lyrics', 'playlists']) await DB.clear(s);
+  await DB.batch(['art', 'kv'], (s) => { mine.forEach((k, i) => { if (keep[i]) s('art').put(keep[i], k); }); s('kv').put(S.pics, 'pics'); }).catch(() => {});
   for (const k of ['queue', 'pos', 'recent', 'artColors', IDBKeyRange.bound('ear:', 'ear:\uffff')]) await DB.del('kv', k).catch(() => {});
   S.tracks.clear(); S.keys.clear(); S.playlists.clear(); S.recent = [];
   for (const x of artCache.values()) x.free();
@@ -6178,19 +6659,49 @@ const ACTIONS = {
     const open = shut.includes(key);
     setHome({ shut: open ? shut.filter((k) => k !== key) : [...shut, key] });
     tick(5);
-    glide(refresh, '.sec, .home-foot', open ? null : $('.sec-body', el.closest('.sec')));
+    glide(refresh, key, open ? 'open' : 'shut');
   },
   'home-more'(el) {
     const e = topEntry();
     e.more ||= new Set();
-    if (!e.more.delete(el.dataset.key)) e.more.add(el.dataset.key);
-    glide(refresh, '.sec, .sec-foot, .home-foot');
-    if (!e.more.has(el.dataset.key)) { // al recoger, que no se quede mirando a otra parte
+    const less = e.more.delete(el.dataset.key);
+    if (!less) e.more.add(el.dataset.key);
+    glide(refresh, el.dataset.key, less ? 'less' : 'more');
+    if (less) { // al recoger, que no se quede mirando a otra parte
       const y = $(`[data-k="h-${el.dataset.key}"]`, e.el).getBoundingClientRect().top - bar.el.offsetHeight;
       if (y < 0) window.scrollBy({ top: y - 8, behavior: calm() ? 'auto' : 'smooth' });
     }
   },
   'home-edit'() { homeSheet(); },
+  'name-open'() { helloSheet(); },
+  'top-by'(el) {
+    if (S.settings.topBy === el.dataset.v) return;
+    S.settings.topBy = el.dataset.v;
+    saveSettings();
+    tick(5);
+    renderGlide([], true);
+  },
+  // Fotos
+  'pic-pick'(el) { pickPhoto(el.dataset.key); if (sheet && el.dataset.key !== 'wall') closeSheet(); },
+  'pic-fit'(el) { fitSheet(el.dataset.key); },
+  async 'pic-drop'(el) {
+    const { key } = el.dataset;
+    const name = picName(key);
+    if (key !== 'wall') await closeSheet();
+    await dropPhoto(key);
+    if (key === 'wall') { setWall(null); return; }
+    render();
+    toast(key.startsWith('kind:') ? `${name} vuelve a su color` : 'Foto quitada', { ms: 1800 });
+  },
+  'kind-photo'(el) { const key = `kind:${el.dataset.key}`; if (S.pics[key]) fitSheet(key); else pickPhoto(key); },
+  // El fondo se elige viendo Inicio.
+  'wall-open'() {
+    const home = NAV.stacks.home[0];
+    if (shown !== home) { NAV.stacks.home.length = 1; home.scroll = 0; if (NAV.tab === 'home') show(home, { kind: 'pop' }); else switchTab('home'); syncHistory(); } else scrollToTop();
+    wallSheet();
+  },
+  'wall-set'(el) { tick(5); setWall(el.dataset.v ? { kind: el.dataset.v } : null); },
+  'wall-look'(el) { setWall({ look: Number(el.dataset.v) }); },
   'home-move'(el) { const i = Number(el.dataset.i); moveHome(i, i + Number(el.dataset.d)); },
   'lib-half'(el) {
     const e = topEntry();
@@ -6337,10 +6848,7 @@ const ACTIONS = {
     const order = LIB.map(([k]) => k);
     const dir = Math.sign(order.indexOf(el.dataset.seg) - order.indexOf(libSeg(e)));
     if (!dir) return;
-    e.seg = S.settings.lib = el.dataset.seg; // la próxima vez se abre por donde se dejó
-    e.alone = false;
-    saveSettings();
-    refresh();
+    setLib(e, el.dataset.seg);
     showChip(el);
     const body = $('.lib-body', e.el);
     if (calm()) fade(body, 0, 1, 140);
@@ -6376,6 +6884,7 @@ const ACTIONS = {
     const ok = await confirmSheet({ title: `¿Eliminar «${p.name}»?`, text: 'Las canciones seguirán en tu biblioteca.', yes: 'Eliminar la lista' });
     if (!ok) return;
     S.playlists.delete(p.id);
+    dropPhoto(`list:${p.id}`);
     await DB.del('playlists', p.id);
     S.recent = S.recent.filter((r) => !(r.type === 'playlist' && r.key === p.id));
     DB.put('kv', S.recent, 'recent').catch(() => {});
@@ -6646,7 +7155,7 @@ const ACTIONS = {
   'q-remove'(el) { P.upNext.splice(Number(el.dataset.i), 1); saveQueueSoon(); prepareNext(); queueSheet(); },
   'q-clear'() { P.upNext = []; saveQueueSoon(); prepareNext(); queueSheet(); },
   // Ajustes
-  'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); render(); },
+  'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); veilWall(); render(); },
   async 'persist'() {
     const ok = await navigator.storage.persist().catch(() => false);
     toast(ok ? 'Protección activada'
@@ -6684,6 +7193,14 @@ const ACTIONS = {
 };
 
 const FORMS = {
+  async 'my-name'(form) {
+    setName(form.elements.name.value);
+    await closeSheet();
+    if (playerOpen) return;
+    refresh();
+    const h1 = shown.v === 'home' && $('.large-title', shown.el);
+    if (h1 && !calm()) spring(h1, { y: [12, 0], o: [0, 1] }, SPRING.page);
+  },
   async 'dbx-connect'(form) {
     const appKey = form.elements.appKey.value.trim();
     const code = form.elements.code.value.trim();
@@ -6946,6 +7463,7 @@ function wireEvents() {
       loadDropbox().then((D) => D.setOptions({ [dbxInput.dataset.dbx]: dbxInput.checked })).then((cfg) => { if (cfg) dbx = cfg; });
       return;
     }
+    if (ev.target.closest('[data-wall]')) { setWall({ soft: ev.target.checked }); return; }
     const sub = ev.target.closest('[data-subs]');
     if (sub) { setSubs({ [sub.dataset.subs]: sub.checked }); return; }
     const part = ev.target.closest('[data-home]');
@@ -6968,7 +7486,8 @@ function wireEvents() {
     if (key === 'folderAuto' && input.checked) checkFolder();
     if (key === 'lyAwake') watchReading(0);
     if (key === 'kinds') { if (input.checked) soonKinds(300); render(); }
-    if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); }
+    if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); refresh(); }
+    if (key === 'flow') applyLite();
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
     if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
     if (key === 'autoAI' && input.checked && curTrack()) maybeAutoAI(curTrack());
@@ -6987,6 +7506,11 @@ function wireEvents() {
     if (!files.length) toast('Esa carpeta está vacía');
     else if (bringing) await bringSongs(files);
     else await importFromPicker(files, true);
+  });
+  $('#photo-input').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0];
+    ev.target.value = '';
+    if (f) await photoChosen(f);
   });
   $('#backup-input').addEventListener('change', async (ev) => {
     const f = ev.target.files[0];
@@ -7015,6 +7539,7 @@ function wireEvents() {
     else if (ev.key === 'Escape') { if (sheet) closeSheet(); else if (playerOpen) closePlayer(); }
   });
 
+  startTurns();
   // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
   pressFeedback(document, {
     selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .kind, .pill, .tag, .tip, .sec-head button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .ly',
@@ -7031,7 +7556,9 @@ function wireEvents() {
     const grip = ev.target.closest('.grip');
     if (grip) { ev.preventDefault(); startReorder(ev, grip); return; }
     const az = ev.target.closest('.az');
-    if (az) { ev.preventDefault(); startIndex(ev, az); }
+    if (az) { ev.preventDefault(); startIndex(ev, az); return; }
+    const fit = ev.target.closest('.fit');
+    if (fit) { ev.preventDefault(); startFit(ev, fit); }
   });
   const touched = () => { lastTouch = Date.now(); };
   document.addEventListener('touchstart', touched, { passive: true });
@@ -7049,6 +7576,8 @@ function wireEvents() {
     LY.wake?.();
     pumpLyrics();
     updateProgress();
+    const h1 = shown?.v === 'home' && $('.large-title', shown.el);
+    if (h1 && h1.textContent !== hello()) render(); // se abrió por la mañana y ya es por la tarde
     if (lyricsMode && playerOpen) { syncLyrics(true, true); lyricsTick(); }
     soonKinds(2500);
     soonVz();
@@ -7056,7 +7585,7 @@ function wireEvents() {
     autoImport();
   });
   window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); markAI(''); markVz(''); });
-  darkMQ.addEventListener?.('change', () => applyColors(currentColor));
+  darkMQ.addEventListener?.('change', () => { applyColors(currentColor); veilWall(); });
   let resizeTimer = 0;
   let width = window.innerWidth;
   window.addEventListener('resize', () => {
@@ -7080,7 +7609,7 @@ function trimMemory() {
   transcriber.free();
   if (!aligner.busy) aligner.cancel();
   for (const st of Object.values(NAV.stacks)) st.forEach((_, i) => dropPage(st, i));
-  trimArts(3, 60);
+  trimArts(3);
   lyricsMem.clear();
   freeLyricIndex();
   warmed.clear();
@@ -7135,9 +7664,9 @@ function joinTwice(queue, pos) {
 
 // Lo mínimo para enseñar la primera pantalla: ni carátulas ni letras.
 async function loadAll() {
-  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox, groq] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
+  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox, groq, pics] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
     const kv = s('kv');
-    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq'].map((k) => kv.get(k))];
+    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq', 'pics'].map((k) => kv.get(k))];
   });
   if (settings) Object.assign(S.settings, settings);
   else if (!tracks.length && IS_IOS && IS_STANDALONE) { S.settings.icon = 'onda-app'; saveSettings(); } // icono añadido con la 2.3.1 o posterior
@@ -7157,6 +7686,7 @@ async function loadAll() {
   if (Array.isArray(videoKeys)) S.videoKeys = new Set(videoKeys);
   if (colors) for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
   dbx = dropbox || null;
+  S.pics = pics || {};
   joinTwice(queue, pos);
   rebuild();
   return { needColors: !colors && tracks.some((t) => t.artId), queue, pos };
@@ -7218,6 +7748,7 @@ async function init() {
     updateMini();
     applyColors(artColors.get(curTrack().artId) || null);
   }
+  applyWall().catch((e) => console.warn(e));
   show(topEntry());
   // Al recargar en una pantalla interior quedan pasos de más en el historial: se vuelve al principio.
   if (history.state?.onda) { hDepth = history.state.onda; syncHistory(); }
@@ -7236,6 +7767,7 @@ async function init() {
   }
   checkAICrash();
   checkVzCrash();
+  setTimeout(() => whenIdle(askName), 700);
   // Las letras que faltan se buscan solas en cuanto la app está en calma. Sigue por donde iba la última vez.
   setTimeout(() => whenIdle(async () => {
     await lyricsUpgrade().catch((e) => console.warn(e));

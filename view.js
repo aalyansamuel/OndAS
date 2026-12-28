@@ -28,6 +28,7 @@ function morphNode(a, b) {
     const ready = a.classList.contains('ready');
     const cls = b.className.replace(/\s*\bready\b/, '') + (ready ? ' ready' : '');
     if (a.className !== cls) a.className = cls;
+    if (a.style.objectPosition !== b.style.objectPosition) a.style.objectPosition = a.style.backgroundPosition = b.style.objectPosition;
     return;
   }
   if (a.classList.contains('vl') && b.classList.contains('vl')) {
@@ -124,9 +125,39 @@ function onCross(entries) {
     const c = e.target;
     // Una pantalla guardada (fuera del documento) conserva sus filas.
     if (!c.isConnected || !c._list || (!e.isIntersecting && !e.boundingClientRect.height)) continue;
-    if (e.isIntersecting) c._list.fill(c); else c._list.empty(c);
+    if (!e.isIntersecting) { wanted.delete(c); if (c._on) spare.add(c); continue; }
+    spare.delete(c);
+    if (c._on && !c._half) continue;
+    const { top, bottom } = e.boundingClientRect;
+    if (bottom > -SOON && top < viewH() + SOON) c._list.fill(c); else wanted.add(c);
   }
+  if (wanted.size && !filling) filling = requestAnimationFrame(fillNext);
+  if (spare.size) { clearTimeout(tidying); tidying = setTimeout(tidy, spare.size > 60 ? 0 : 700); }
 }
+
+// Al deslizar deprisa llegan varios trozos a la vez. Los que ya casi se ven se pintan en el momento; los demás, medio por fotograma y el más
+// cercano primero, para no juntar todo el trabajo en el mismo. Los que quedan atrás se vacían al parar.
+const SOON = 260;
+const wanted = new Set();
+const spare = new Set();
+let filling = 0;
+let tidying = 0;
+function fillNext() {
+  filling = 0;
+  let best = null;
+  let gap = Infinity;
+  for (const c of wanted) {
+    if (!c.isConnected || (c._on && !c._half)) { wanted.delete(c); continue; }
+    const { top, bottom } = c.getBoundingClientRect();
+    const d = Math.max(top - viewH(), -bottom, 0);
+    if (d < gap) { gap = d; best = c; }
+  }
+  if (!best) return;
+  best._list.fill(best, best._half || gap < SOON ? 0 : 1);
+  if (!best._half) wanted.delete(best);
+  if (wanted.size) filling = requestAnimationFrame(fillNext);
+}
+function tidy() { for (const c of spare) if (c.isConnected) c._list.empty(c); spare.clear(); }
 
 class LongList {
   constructor(el, spec, root, ready) {
@@ -166,27 +197,32 @@ class LongList {
     if (n > 1 && spec.h * (per / cols) < viewH() && !kids[1]._on) this.fill(kids[1]);
   }
 
-  html(c) {
-    const a = c._i * this.per;
-    const b = Math.min(this.spec.count, a + this.per);
+  html(c, half = 0) { // half: solo la primera mitad (1) o la segunda (2)
+    let a = c._i * this.per;
+    let b = Math.min(this.spec.count, a + this.per);
+    const mid = Math.min(b, a + this.per / 2);
+    if (half === 1) b = mid; else if (half === 2) a = mid;
     let s = '';
     for (let i = a; i < b; i++) s += this.spec.row(i);
-    return s;
+    // Las portadas del primer trozo salen ya pintadas. Las demás aún no se ven: se descodifican aparte, sin parar el deslizamiento.
+    return a ? s.replaceAll('decoding="sync"', 'decoding="async"') : s;
   }
 
-  fill(c) {
-    if (c._on) return;
+  fill(c, half = 0) {
+    if (c._on && !c._half) return;
+    if (c._half) { c._half = false; c.insertAdjacentHTML('beforeend', this.html(c, 2)); this.ready?.(c); return; }
     c._on = true;
+    c._half = half === 1;
     c.classList.add('on');
-    c.innerHTML = this.html(c);
+    c.innerHTML = this.html(c, half);
     this.ready?.(c);
   }
 
-  paint(c) { morph(c, this.html(c)); this.ready?.(c); }
+  paint(c) { c._half = false; morph(c, this.html(c)); this.ready?.(c); }
 
   empty(c) {
     if (!c._on) return;
-    c._on = false;
+    c._on = c._half = false;
     c.classList.remove('on');
     c.textContent = '';
   }

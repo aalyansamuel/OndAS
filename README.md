@@ -5,7 +5,8 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 ## Qué hace
 
 - **Tipos de música**: Onda pone sola cada canción con las de su tipo (reguetón, pop, phonk, rock, anime…). Mira [Tipos de música](#tipos-de-música).
-- **Inicio a tu gusto**: los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, y debajo las escuchadas hace poco y las que más escuchas, en lista y con el tiempo que has escuchado cada una. Los apartados se pliegan, y en **Organizar Inicio** eliges cuáles se ven y en qué orden.
+- **Inicio a tu gusto**: te saluda por tu nombre. Debajo, los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, las escuchadas hace poco y las que más escuchas, **por veces o por minutos**. Los apartados se pliegan, y en **Personalizar Inicio** eliges cuáles se ven y en qué orden.
+- **Con tus fotos**: de portada en cada tipo de música o lista, y de fondo en Inicio. Mira [Hacerla tuya](#hacerla-tuya).
 - **Biblioteca**: tipos, canciones, artistas, álbumes y listas. Los artistas y álbumes con una sola canción van aparte para que no tapen a los demás. Lee automáticamente el título, artista, álbum y carátula de los archivos (MP3, M4A/AAC, FLAC, OGG/Opus, WAV) y quita a las carátulas las franjas negras de los vídeos.
 - **Reproductor tipo Spotify**: cola, reproducir a continuación, aleatorio, repetir, favoritas, lo más escuchado, controles en la pantalla de bloqueo y en los auriculares.
 - **Letras**:
@@ -18,7 +19,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 - **También en horizontal**: al girar el móvil, la portada o la letra quedan a la izquierda y los botones a la derecha. La letra a pantalla completa ocupa todo el ancho.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Sin escribir nada, lleva a las que no has escuchado, las aceleradas, los remixes o las de cada idioma.
-- **Copia de seguridad** de listas, favoritas, letras y los tipos que hayas elegido tú, en un archivo JSON.
+- **Copia de seguridad** de listas, favoritas, letras, tu nombre, tus fotos y los tipos que hayas elegido tú, en un archivo JSON.
 - **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
 
 ## Gestos
@@ -31,12 +32,29 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 | Deslizar el reproductor o un menú hacia abajo | Lo cierra. |
 | Arrastrar por la barra de progreso | Avanza o retrocede. No hace falta acertar en el punto. |
 | Mantener pulsada una canción, un álbum, un artista, un tipo de música o una lista | Abre su menú (en el ordenador, clic derecho). |
+| Deslizar de lado en Biblioteca | Pasa de Tipos a Canciones, Artistas, Álbumes y Listas. |
 | Arrastrar por las letras A–Z de la derecha | Salta en la lista de canciones, si está ordenada por título, artista o álbum. |
 | En una lista: ⋯ › **Ordenar canciones** y arrastrar por ☰ | Cambia el orden. |
 
-Si prefieres menos movimiento, o el móvil es antiguo, activa **Ajustes › Reducir efectos**. Onda también respeta los ajustes de reducir movimiento y transparencia del sistema.
+Al deslizar, las portadas y los títulos acompañan al dedo. Son movimientos cortos que hace el propio navegador, sin quitarle fuerza a la lista (en iPhone, con iOS 26.4 o posterior). En **Ajustes › Apariencia** hay dos interruptores:
+
+- **Movimiento al deslizar** quita solo eso. Si el móvil va justo, Onda lo quita sola y lo vuelve a probar al cabo de unos días.
+- **Reducir efectos** quita todos los movimientos y los desenfoques. Ayuda en móviles antiguos.
+
+Onda también respeta los ajustes de reducir movimiento y transparencia del sistema.
 
 En los iPhone con pantalla de 120 Hz, iOS suele limitar las apps web a unos 60 fotogramas por segundo. Para probar a 120: **Ajustes › Apps › Safari › Avanzado › Feature Flags**, desactiva **Prefer Page Rendering Updates near 60fps** y cierra Safari y Onda del todo. Es un ajuste experimental de Apple y gasta algo más de batería.
+
+## Hacerla tuya
+
+| Qué | Dónde |
+|---|---|
+| **Tu nombre** en el saludo de Inicio | Onda lo pregunta la primera vez. Se cambia en **Personalizar Inicio** o en **Ajustes › Apariencia › Tu nombre**. Si lo dejas vacío, saluda sin nombre. |
+| **Una foto en un tipo de música** | Mantén pulsado el tipo y elige **Poner una foto**, o ábrelo y toca el icono de la foto, arriba. Sin foto se queda con su color y su onda. |
+| **Una foto en una lista** | Ábrela y toca **⋯ › Poner una foto**. |
+| **El fondo de Inicio** | **Personalizar Inicio › Fondo**: una foto tuya o **Tus colores**, los de los tipos de música que más tienes. Eliges cuánto se ve y si la foto va desenfocada. |
+
+Al elegir una foto puedes arrastrarla para encuadrarla. Se guarda una copia reducida dentro de Onda; la original no se toca. Las fotos y el nombre no salen del dispositivo, salvo en la copia de seguridad que exportes tú.
 
 ## Publicarla en GitHub Pages
 
@@ -116,7 +134,7 @@ Probado con 108 canciones, con la lista de artistas hecha conociéndolas: 106 bi
 
 ### El tiempo escuchado
 
-Junto a cada canción, el tiempo con auriculares es lo que ha sonado de verdad: saltar hacia delante no cuenta. Hasta la versión 2.6 solo se apuntaban las veces, así que lo anterior se calcula con lo que dura la canción.
+Junto a cada canción, el tiempo con auriculares es lo que ha sonado de verdad: saltar hacia delante no cuenta. **Las que más escuchas** se pueden ver **por veces** (cuántas has reproducido cada una) o **por minutos** (cuánto tiempo han sonado), que no siempre son las mismas. Hasta la versión 2.6 solo se apuntaban las veces, así que lo anterior se calcula con lo que dura la canción.
 
 ## Traer tu música de Lark Player
 
@@ -256,6 +274,7 @@ En **Ajustes › Qué IA usar** hay tres:
 ## Privacidad
 
 - La música, las listas y las letras viven en el almacenamiento del navegador de cada dispositivo. No hay servidor ni cuentas.
+- Tu nombre y las fotos que pongas se guardan solo en el dispositivo.
 - Para buscar letras, la app envía a LRCLIB y a lyrics.ovh el título, el artista y la duración de la canción.
 - Para saber de qué tipo es una canción que no conoce, envía a Deezer, y si hace falta a iTunes, el título y el artista. Lo de Deezer se carga en un marco cerrado que no puede ver nada de la app.
 - Si conectas Dropbox, Onda solo habla con Dropbox desde tu dispositivo para leer la carpeta que elijas; no hay ningún servidor intermedio.
@@ -266,7 +285,7 @@ En **Ajustes › Qué IA usar** hay tres:
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.7`; por ejemplo, pásalo a `onda-2.7.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.8`; por ejemplo, pásalo a `onda-2.8.1`).
 
 ### Qué hay en cada archivo
 

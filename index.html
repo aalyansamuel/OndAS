@@ -91,10 +91,14 @@
   <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10v4M8 6.5v11M12 9v6M16 4.5v15M20 10v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10.8v2.4M6 8.6v6.8M9 6.8v10.4M12 8.4v7.2M15 5v14M18 8v8M21 10v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
   <symbol id="i-ears" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 16v-3.4a8 8 0 0 1 16 0V16"/><path d="M4.6 14.8v3.6M19.4 14.8v3.6" stroke-width="4.6"/></g></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.8"/><circle cx="8.7" cy="9.5" r="1.6"/><path d="m4 17.2 4.7-4.5 3.4 3.1 3.4-4 5 5.2"/></g></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3.6v16.8M3.6 12h16.8M9.6 6 12 3.6 14.4 6M9.6 18l2.4 2.4 2.4-2.4M6 9.6 3.6 12 6 14.4M18 9.6l2.4 2.4-2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></g></symbol>
 </svg>
 
 <div id="app">
+  <!-- El fondo de Inicio: la foto o los colores y, encima, dos velos para que el texto se lea siempre -->
+  <div id="wall" aria-hidden="true"><div class="w-in"></div><i></i><b></b></div>
   <header id="topbar"><div class="tb-bg"></div><div class="tb">
     <button id="back" class="icon-btn" aria-label="Atrás" hidden><svg><use href="#i-back"/></svg></button>
     <div id="topbar-title" aria-hidden="true"><span></span></div>
@@ -103,7 +107,7 @@
   <main id="view" tabindex="-1">
     <!-- Se ve un instante, mientras se abre la biblioteca -->
     <div class="page boot" aria-hidden="true">
-      <h1 class="large-title"></h1>
+      <h1 class="large-title hello"></h1>
       <div class="pills"><i></i><i></i><i></i></div>
       <div class="kinds"><div class="kind-row"><i></i><i></i></div><div class="kind-row"><i></i><i></i><i></i></div><div class="kind-row"><i></i><i></i><i></i></div></div>
       <div class="boot-rows"><i></i><i></i><i></i><i></i></div>
@@ -111,7 +115,11 @@
     <script>
       (function () {
         var h = new Date().getHours(), b = document.querySelector('.boot');
-        b.firstElementChild.textContent = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
+        var t = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches', n = '';
+        try { n = localStorage.getItem('onda-name'); } catch (e) {}
+        if (n) t += ', ' + n;
+        b.firstElementChild.textContent = t;
+        b.firstElementChild.style.setProperty('--n', t.length);
         try { if (!Number(localStorage.getItem('onda-n'))) b.classList.add('new'); } catch (e) { b.classList.add('new'); }
       })();
     </script>
@@ -192,6 +200,7 @@
 <input type="file" id="file-input" multiple hidden
   accept="audio/*,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.wav,.aif,.aiff,.webm,.mp4,.m4b">
 <input type="file" id="folder-input" webkitdirectory multiple hidden>
+<input type="file" id="photo-input" accept="image/*" hidden>
 <input type="file" id="backup-input" accept=".json,application/json" hidden>
 <audio id="audio" preload="auto"></audio>
 </body>

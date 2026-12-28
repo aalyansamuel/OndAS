@@ -200,6 +200,56 @@ export function drag(el, { axis = 'y', slop = 7, can, early, start, move, end })
   el.addEventListener('touchcancel', () => finish(true), { passive: true });
 }
 
+// ───────────────────────── De lado ─────────────────────────
+// Para pasar de apartado deslizando en horizontal. Lo vertical es del navegador desde el primer milímetro (touch-action: pan-y en el CSS):
+// deslizar una lista no espera a JavaScript, aquí solo llegan los gestos que van de lado.
+export function sideways(el, { can, start, move, end }) {
+  let id = null; // el dedo que se sigue
+  let on = false;
+  let sx = 0;
+  let sy = 0;
+  let cx = 0;
+  let pts = [];
+  let raf = 0;
+  const flush = () => { raf = 0; if (on) move(cx - sx); };
+  const finish = (ok) => {
+    id = null;
+    if (!on) return;
+    on = false;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    const now = performance.now();
+    const a = pts.find((p) => now - p[0] < 110);
+    const b = pts[pts.length - 1];
+    const dt = a ? (b[0] - a[0]) / 1000 : 0;
+    end({ dx: cx - sx, vx: ok && dt > 0.008 ? (b[1] - a[1]) / dt : 0, ok });
+  };
+  el.addEventListener('pointerdown', (ev) => {
+    finish(false);
+    if (ev.pointerType === 'mouse' || !ev.isPrimary || !can(ev)) return;
+    id = ev.pointerId;
+    sx = cx = ev.clientX;
+    sy = ev.clientY;
+    pts = [[performance.now(), sx]];
+  });
+  window.addEventListener('pointermove', (ev) => {
+    if (id == null || ev.pointerId !== id) return;
+    cx = ev.clientX;
+    if (!on) {
+      const ax = Math.abs(cx - sx);
+      const ay = Math.abs(ev.clientY - sy);
+      if (Math.max(ax, ay) < 10) return;
+      if (ax < ay * 1.4 || start() === false) { id = null; return; }
+      on = true;
+      sx = cx; // se cuenta desde aquí para que no dé un salto
+    }
+    pts.push([performance.now(), cx]);
+    if (pts.length > 12) pts.shift();
+    if (!raf) raf = requestAnimationFrame(flush);
+  });
+  window.addEventListener('pointerup', (ev) => { if (ev.pointerId === id) finish(true); });
+  window.addEventListener('pointercancel', (ev) => { if (ev.pointerId === id) finish(false); });
+}
+
 // ───────────────────────── Pulsación ─────────────────────────
 // Como en una app nativa: lo que tocas responde al momento, pero no parpadea si solo estabas deslizando la lista.
 
@@ -207,13 +257,17 @@ export function pressFeedback(root, { selector, onLongPress, longSelector }) {
   let el = null;
   let x = 0;
   let y = 0;
+  let sy = 0;
   let showTimer = 0;
   let longTimer = 0;
   let long = false;
+  const still = () => Math.abs(window.scrollY - sy) < 3; // en un móvil lento, el aviso de que el dedo se mueve puede llegar después que el de pulsación larga
+  // Al soltar, el resaltado se va con suavidad. La transición solo está puesta en ese momento.
+  const letGo = (e) => { e.classList.add('let-go'); e.classList.remove('pressed'); setTimeout(() => e.classList.remove('let-go'), 420); };
   const release = () => {
     clearTimeout(showTimer);
     clearTimeout(longTimer);
-    el?.classList.remove('pressed');
+    if (el?.classList.contains('pressed')) letGo(el);
     el = null;
   };
   root.addEventListener('touchstart', (ev) => {
@@ -225,11 +279,13 @@ export function pressFeedback(root, { selector, onLongPress, longSelector }) {
     el = target;
     x = ev.touches[0].clientX;
     y = ev.touches[0].clientY;
+    sy = window.scrollY;
     const scrolls = target.matches('.row, .tile, .cell, .sheet-item, .kind, .pill, .tag, .sec-head button');
-    showTimer = setTimeout(() => el?.classList.add('pressed'), scrolls ? 55 : 0);
+    showTimer = setTimeout(() => { if (still()) el?.classList.add('pressed'); }, scrolls ? 55 : 0);
     const holder = longSelector && ev.target.closest?.(longSelector);
     if (holder && !ev.target.closest('.more, .reorder')) {
       longTimer = setTimeout(() => {
+        if (!still()) { release(); return; }
         long = true;
         tick(12);
         onLongPress(holder);
@@ -251,7 +307,7 @@ export function pressFeedback(root, { selector, onLongPress, longSelector }) {
       clearTimeout(showTimer);
       e.classList.add('pressed');
       el = null;
-      setTimeout(() => e.classList.remove('pressed'), 90);
+      setTimeout(() => letGo(e), 90);
     } else release();
   }, { passive: true });
   root.addEventListener('touchcancel', release, { passive: true });
