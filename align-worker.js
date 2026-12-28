@@ -3,6 +3,7 @@
 import { Splitter, isolate, share, melOf, melSpan, melFrames, retime } from './align.js';
 import { pack, open, follow } from './follow.js';
 import { readLines, loadEnglish } from './phones.js';
+import { picture, blend } from './genre-net.js';
 
 const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/'; // el mismo motor que usa la IA de las letras
 const FILES = { voice: ['voz.onnx', 9872692], a: ['letra-a.onnx', 550491], b: ['letra-b.onnx', 2689544] };
@@ -227,6 +228,22 @@ async function match(lyrics) {
   return { rows, used, lang, sure: round(out.sure), gain: round(out.gain), cover: round(out.cover), holes: round(out.holes), voiced: round(out.voiced), speed: round(out.speed) };
 }
 
+// Qué estilos se oyen en unos trozos de la canción (ver genre-net.js). Es otra red, muy pequeña, que va por su cuenta.
+let ear = null;
+async function taste(parts) {
+  if (!ear) {
+    try {
+      await engine();
+      const r = await fetch(new URL('./tipos.onnx?v=1', import.meta.url));
+      if (!r.ok) throw new Error('No se pudo descargar tipos.onnx');
+      ear = await make(new Uint8Array(await r.arrayBuffer()));
+    } catch (e) { e.code = 'load'; throw e; }
+  }
+  const out = [];
+  for (const x of parts) { const { data, dims } = picture(x); out.push(await run(ear, new ort.Tensor('float32', data, dims))); }
+  return blend(out.map((x) => x.data));
+}
+
 // La canción la guarda la página, que la va mandando por trozos a quien los pide.
 const asked = new Map();
 let ask = 0;
@@ -241,6 +258,10 @@ onmessage = async ({ data }) => {
   if (data.type === 'mate') { mate = hire(data.port); return; }
   if (data.type === 'alone') { mate?.fail('Se ha cerrado'); return; }
   if (data.type === 'help') { help(data.port); return; }
+  if (data.type === 'taste') {
+    try { postMessage({ type: 'result', id, styles: await taste(data.parts) }); } catch (e) { postMessage({ type: 'error', id, message: String(e?.message || e), code: e?.code || '' }); }
+    return;
+  }
   let shown = '';
   const say = (p) => { const s = `${p.phase}${p.progress}`; if (s !== shown) { shown = s; postMessage({ type: 'progress', id, ...p }); } };
   try {

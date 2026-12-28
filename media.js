@@ -18,14 +18,16 @@ function makeCanvas(w, h) {
   return c;
 }
 
-function scaled(src, max) {
+// box: [x, y, ancho, alto] de la parte que se quiere, de 0 a 1.
+function scaled(src, max, box = [0, 0, 1, 1]) {
   const w0 = src.naturalWidth || src.width;
   const h0 = src.naturalHeight || src.height;
-  const k = Math.min(1, max / Math.max(w0, h0));
-  const c = makeCanvas(Math.max(1, Math.round(w0 * k)), Math.max(1, Math.round(h0 * k)));
+  const [x, y, w, h] = [box[0] * w0, box[1] * h0, box[2] * w0, box[3] * h0];
+  const k = Math.min(1, max / Math.max(w, h));
+  const c = makeCanvas(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
   const ctx = c.getContext('2d', { alpha: false });
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(src, 0, 0, c.width, c.height);
+  ctx.drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
   return c;
 }
 
@@ -65,10 +67,83 @@ function dominantColor(src) {
   return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
 
-// Tres tamaños: el reproductor (full), las portadas de las estanterías (mid) y las filas (thumb).
-export async function makeArt(blob) {
+// ─── Franjas ───
+// Las carátulas de los vídeos traen franjas negras arriba y abajo, o son una portada pequeña en mitad de un fondo liso. Se busca la
+// imagen de verdad quitando bordes de un solo color, siempre que lo que quede dentro sea un rectángulo: un logo sobre un fondo liso
+// o un texto suelto se dejan como están.
+export function frameOf(data, W, H) {
+  let [x0, y0, x1, y1] = [0, 0, W, H];
+  // Una línea horizontal, o vertical (v), entre a y b: su color medio, qué parte se aparta de otro color y el tramo seguido más largo que lo hace.
+  const line = (v, at, a, b) => {
+    const step = Math.max(1, Math.floor((b - a) / 160));
+    const px = (i) => (v ? i * W + at : at * W + i) * 4;
+    const n = Math.ceil((b - a) / step);
+    return {
+      mean() { const c = [0, 0, 0]; for (let i = a; i < b; i += step) for (let k = 0; k < 3; k++) c[k] += data[px(i) + k] / n; return c; },
+      off(c, tol) {
+        let m = 0; let run = 0; let best = 0; let gap = 0;
+        for (let i = a; i < b; i += step) {
+          const p = px(i);
+          if (Math.max(Math.abs(data[p] - c[0]), Math.abs(data[p + 1] - c[1]), Math.abs(data[p + 2] - c[2])) > tol) { m++; run++; gap = 0; best = Math.max(best, run); } else if (++gap > 1) run = 0;
+        }
+        return [m / n, best / n];
+      },
+    };
+  };
+  // Cuánto borde liso hay desde un lado (n) y qué parte de la línea cambia de golpe donde se acaba (edge). La compresión ensucia
+  // unas pocas líneas antes del canto: se busca el salto de verdad un poco más allá.
+  const side = (v, end) => {
+    const [a, b] = v ? [y0, y1] : [x0, x1];
+    const [from, to] = v ? [x0, x1] : [y0, y1];
+    const size = to - from;
+    const at = (i) => line(v, end ? to - 1 - i : from + i, a, b);
+    const ref = at(3).mean(); // las tres primeras pueden venir sucias
+    let n = 3;
+    while (n < size && at(n).off(ref, 11)[0] <= 0.03) n++;
+    if (n < 6 || n >= size * 0.8) return { n: 0, edge: n < 6 ? 1 : 0, run: 0, size };
+    const next = Array.from({ length: Math.min(14, size - n) }, (_, i) => at(n + i).off(ref, 14));
+    const edge = Math.max(...next.slice(0, 7).map((x) => x[0]));
+    const m = next.findIndex((x) => x[0] >= edge * 0.7);
+    const run = (i) => next[Math.min(next.length - 1, i)][1];
+    return { n: n + m, edge, run: run(m + 1) >= run(m + 6) * 0.85 ? run(m + 1) : 0, size }; // si sigue ensanchándose es una curva
+  };
+  // Las dos franjas de una dirección, si de verdad lo son: iguales y con el canto recto, o al menos un buen trozo.
+  // Las letras y los dibujos no valen: empiezan poco a poco o a trozos.
+  const pair = (v) => {
+    const p = side(v, false);
+    const q = side(v, true);
+    const { size } = p;
+    if (size < 60) return null;
+    const inner = size - p.n - q.n;
+    if (!p.n || !q.n || p.n + q.n < size * 0.03 || inner < size * 0.2) return null;
+    if (Math.abs(p.n - q.n) > size * 0.03) return null; // siempre van a la par: una banda lisa a un solo lado es de la portada
+    return (p.edge >= 0.5 && q.edge >= 0.5) || (p.run >= 0.16 && q.run >= 0.16) ? [p.n + 1, q.n + 1] : null; // sin la línea del canto
+  };
+  for (let i = 0; i < 4; i++) {
+    const rows = pair(false);
+    if (rows) { y0 += rows[0]; y1 -= rows[1]; }
+    const cols = pair(true);
+    if (cols) { x0 += cols[0]; x1 -= cols[1]; }
+    if (!rows && !cols) break;
+  }
+  const all = [x0 / W, y0 / H, (W - x1) / W, (H - y1) / H];
+  if (all.every((x) => x === 0) || (x1 - x0) * (y1 - y0) < W * H * 0.06) return null;
+  // Un marco fino por los cuatro lados es parte del diseño de la portada.
+  if (all.every((x) => x > 0.01 && x < 0.12)) return null;
+  return [all[0], all[1], 1 - all[0] - all[2], 1 - all[1] - all[3]];
+}
+function findFrame(bmp) {
+  const c = scaled(bmp, 480);
+  return frameOf(c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+}
+
+// Tres tamaños: el reproductor (full), las portadas grandes (mid) y las filas (thumb). onlyFramed: solo si tenía franjas.
+export async function makeArt(blob, onlyFramed = false) {
   const bmp = await loadBitmap(blob);
-  const big = scaled(bmp, 1000);
+  let box = null;
+  try { box = findFrame(bmp); } catch { /* sin acceso a los píxeles: se queda entera */ }
+  if (onlyFramed && !box) { bmp.close?.(); return null; }
+  const big = scaled(bmp, 1000, box || undefined);
   bmp.close?.();
   const medium = scaled(big, 480);
   const small = scaled(medium, 160);

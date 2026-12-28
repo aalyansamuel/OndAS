@@ -19,6 +19,10 @@
 <link rel="modulepreload" href="db.js">
 <link rel="modulepreload" href="lyrics.js">
 <link rel="modulepreload" href="names.js">
+<link rel="modulepreload" href="genres.js">
+<link rel="modulepreload" href="sync.js">
+<link rel="modulepreload" href="stanzas.js">
+<link rel="modulepreload" href="subs.js">
 <link rel="modulepreload" href="view.js">
 <link rel="modulepreload" href="motion.js">
 <script>
@@ -28,6 +32,22 @@
 <script type="module" src="app.js"></script>
 </head>
 <body class="paused">
+<!-- El logo, al abrir la app (no al recargarla) -->
+<div id="splash" aria-hidden="true"><i style="--h:44px;--i:0"></i><i style="--h:80px;--i:1"></i><i style="--h:126px;--i:2"></i><i style="--h:90px;--i:3"></i><i style="--h:146px;--i:4"></i><i style="--h:102px;--i:5"></i><i style="--h:62px;--i:6"></i></div>
+<script>
+  (function () {
+    var s = document.getElementById('splash'), again = false;
+    var end = function () { if (s) s.remove(); s = null; };
+    try {
+      again = !!sessionStorage.getItem('onda-on');
+      sessionStorage.setItem('onda-on', '1');
+      if (localStorage.getItem('onda-lite')) s.className = 'calm';
+    } catch (e) {}
+    if (again || document.visibilityState === 'hidden') { end(); return; }
+    s.addEventListener('animationend', function (e) { if (e.target === s) end(); });
+    setTimeout(end, 2500);
+  })();
+</script>
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-home-fill" viewBox="0 0 24 24"><path d="M3.5 10.2 12 3.5l8.5 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-6h-5.6v6H5A1.5 1.5 0 0 1 3.5 19z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
@@ -69,11 +89,13 @@
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M13.8 4.2h6v6M19.6 4.4l-6 6M10.2 19.8h-6v-6M4.4 19.6l6-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M19.8 9.8h-5.6V4.2M14.4 9.6l5.4-5.4M4.2 14.2h5.6v5.6M9.6 14.4l-5.4 5.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10v4M8 6.5v11M12 9v6M16 4.5v15M20 10v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10.8v2.4M6 8.6v6.8M9 6.8v10.4M12 8.4v7.2M15 5v14M18 8v8M21 10v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-ears" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 16v-3.4a8 8 0 0 1 16 0V16"/><path d="M4.6 14.8v3.6M19.4 14.8v3.6" stroke-width="4.6"/></g></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></g></symbol>
 </svg>
 
 <div id="app">
-  <header id="topbar"><div class="tb">
+  <header id="topbar"><div class="tb-bg"></div><div class="tb">
     <button id="back" class="icon-btn" aria-label="Atrás" hidden><svg><use href="#i-back"/></svg></button>
     <div id="topbar-title" aria-hidden="true"><span></span></div>
     <div id="topbar-actions"></div>
@@ -82,9 +104,9 @@
     <!-- Se ve un instante, mientras se abre la biblioteca -->
     <div class="page boot" aria-hidden="true">
       <h1 class="large-title"></h1>
-      <div class="quick"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <div class="boot-shelf"><i></i><i></i><i></i></div>
-      <div class="boot-shelf"><i></i><i></i><i></i></div>
+      <div class="pills"><i></i><i></i><i></i></div>
+      <div class="kinds"><div class="kind-row"><i></i><i></i></div><div class="kind-row"><i></i><i></i><i></i></div><div class="kind-row"><i></i><i></i><i></i></div></div>
+      <div class="boot-rows"><i></i><i></i><i></i><i></i></div>
     </div>
     <script>
       (function () {

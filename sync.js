@@ -87,6 +87,7 @@ function rows(rec, duration) {
 }
 
 let decoder = null;
+let taster = null;
 export class Aligner {
   constructor() {
     this.worker = null;
@@ -174,6 +175,26 @@ export class Aligner {
 
   // Lo mismo con otra letra, sin volver a escuchar. heard: lo que se guardó, por si ya no lo tiene a mano.
   again(key, lyrics, heard = null) { return this._ask({ type: 'match', key, lyrics, heard }); }
+
+  // Qué estilos se oyen en la canción: { estilo: probabilidad }. Basta con unos trozos, en un solo canal.
+  async taste(blob) {
+    const { turn } = this;
+    clearTimeout(this.idle);
+    this._worker();
+    const { HZ, PIECE, spots } = await import('./genre-net.js');
+    taster ||= new OfflineAudioContext(1, HZ, HZ);
+    const buf = await taster.decodeAudioData(await blob.arrayBuffer());
+    if (turn !== this.turn) throw Object.assign(new Error('Cancelado'), { cancelled: true });
+    const parts = spots(buf.length).map((from) => {
+      const x = new Float32Array(Math.min(PIECE, buf.length - from));
+      const y = new Float32Array(x.length);
+      const n = Math.min(2, buf.numberOfChannels);
+      for (let c = 0; c < n; c++) { buf.copyFromChannel(y, c, from); for (let i = 0; i < x.length; i++) x[i] += y[i] / n; }
+      return x;
+    }).filter((x) => x.length > HZ);
+    if (!parts.length) throw new Error('Demasiado corta');
+    return (await this._ask({ type: 'taste', parts })).styles;
+  }
 
   // Deja lo que esté haciendo sin soltar lo que ya tiene cargado.
   stop() {

@@ -8,7 +8,11 @@ letra-a.onnx y letra-b.onnx — LyricsAlignment-Multilingual (pesos a 8 bits en 
 https://github.com/jhuang448/LyricsAlignment-Multilingual
 Copyright (c) 2022 Jiawen Huang
 
-Las dos con licencia MIT:
+tipos.onnx — EfficientAT (red mn04_as, entrenada con AudioSet; solo las clases de música y pesos a 8 bits).
+https://github.com/fschmid56/EfficientAT
+Copyright (c) 2022 Florian Schmid
+
+Las tres con licencia MIT:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

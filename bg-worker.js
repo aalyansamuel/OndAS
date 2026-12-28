@@ -2,7 +2,7 @@
 // Así la app sigue respondiendo aunque se estén añadiendo mil canciones.
 import './db-schema.js';
 import * as DB from './db.js';
-import { processFile, store, makeMid, isFull, CAN_DRAW } from './media.js';
+import { processFile, store, makeArt, makeMid, putArt, isFull, CAN_DRAW } from './media.js';
 import { lyricTexts } from './lyrics.js';
 
 const known = new Set();     // carátulas ya guardadas
@@ -68,6 +68,22 @@ const HANDLERS = {
     }
     return { done };
   },
+  // Quita las franjas a las carátulas que ya estaban guardadas (ver frameOf en media.js). Devuelve las que han cambiado.
+  async 'art-trim'(id, { ids }) {
+    if (!CAN_DRAW) return { done: [], cant: true };
+    const done = [];
+    for (const a of ids) {
+      const rec = await DB.get('art', a).catch(() => null);
+      if (!rec?.full) continue;
+      const art = await makeArt(rec.full, true).catch(() => null); // una que no se puede leer se queda como está
+      if (!art) continue;
+      await DB.batch(['art'], (s) => putArt(s('art'), { id: a, ...art }));
+      done.push([a, art.color]);
+    }
+    return { done };
+  },
+  // De qué tipo de música es cada canción (ver sorter.js).
+  async sort(id, { items, mine }) { return { list: await (await import('./sorter.js')).sortSongs(DB, items, mine) }; },
   async 'art-colors'() {
     const colors = {};
     for (const [a, rec] of await DB.entries('art')) if (rec.color) colors[a] = rec.color;

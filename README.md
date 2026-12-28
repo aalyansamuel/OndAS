@@ -4,7 +4,9 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 
 ## Qué hace
 
-- **Biblioteca**: canciones, álbumes, artistas, géneros y listas. Lee automáticamente el título, artista, álbum y carátula de los archivos (MP3, M4A/AAC, FLAC, OGG/Opus, WAV).
+- **Tipos de música**: Onda pone sola cada canción con las de su tipo (reguetón, pop, phonk, rock, anime…). Mira [Tipos de música](#tipos-de-música).
+- **Inicio a tu gusto**: los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, y debajo las escuchadas hace poco y las que más escuchas, en lista y con el tiempo que has escuchado cada una. Los apartados se pliegan, y en **Organizar Inicio** eliges cuáles se ven y en qué orden.
+- **Biblioteca**: tipos, canciones, artistas, álbumes y listas. Los artistas y álbumes con una sola canción van aparte para que no tapen a los demás. Lee automáticamente el título, artista, álbum y carátula de los archivos (MP3, M4A/AAC, FLAC, OGG/Opus, WAV) y quita a las carátulas las franjas negras de los vídeos.
 - **Reproductor tipo Spotify**: cola, reproducir a continuación, aleatorio, repetir, favoritas, lo más escuchado, controles en la pantalla de bloqueo y en los auriculares.
 - **Letras**:
   1. Si el archivo ya trae la letra, se usa esa.
@@ -15,8 +17,8 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 - **Cinco formatos de letra**: la canción entera por estrofas que se va marcando, karaoke, clásica, foco y elegante. Con tamaño, tipo de letra, color y fondo (portada, negro o blanco) a tu gusto, y a pantalla completa.
 - **También en horizontal**: al girar el móvil, la portada o la letra quedan a la izquierda y los botones a la derecha. La letra a pantalla completa ocupa todo el ancho.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
-- **Búsqueda** por título, artista, álbum y también por frases de la letra.
-- **Copia de seguridad** de listas, favoritas y letras en un archivo JSON.
+- **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Sin escribir nada, lleva a las que no has escuchado, las aceleradas, los remixes o las de cada idioma.
+- **Copia de seguridad** de listas, favoritas, letras y los tipos que hayas elegido tú, en un archivo JSON.
 - **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
 
 ## Gestos
@@ -28,7 +30,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 | Deslizar la carátula grande a los lados | Canción siguiente o anterior. |
 | Deslizar el reproductor o un menú hacia abajo | Lo cierra. |
 | Arrastrar por la barra de progreso | Avanza o retrocede. No hace falta acertar en el punto. |
-| Mantener pulsada una canción, un álbum, un artista o una lista | Abre su menú (en el ordenador, clic derecho). |
+| Mantener pulsada una canción, un álbum, un artista, un tipo de música o una lista | Abre su menú (en el ordenador, clic derecho). |
 | Arrastrar por las letras A–Z de la derecha | Salta en la lista de canciones, si está ordenada por título, artista o álbum. |
 | En una lista: ⋯ › **Ordenar canciones** y arrastrar por ☰ | Cambia el orden. |
 
@@ -96,6 +98,25 @@ En la pantalla de la carpeta, **Dónde se guardan las canciones**:
 | **Solo en Onda** | El de Onda, nada más | Cada archivo se borra de la carpeta en cuanto Onda lo ha guardado. |
 
 Puedes cambiar de opción cuando quieras; Onda copia o libera lo que haga falta.
+
+## Tipos de música
+
+Las etiquetas de los archivos no bastan: lo que viene de vídeos suele poner «Music» o «People & Blogs». Onda junta lo que sabe de cada canción, de lo más rápido a lo más lento:
+
+1. **Quién canta, qué dice el título y en qué idioma está la letra.** Lleva dentro una lista con unos 3700 artistas. Es inmediato y sin conexión.
+2. **Los catálogos.** De las que no tiene claras, pregunta a Deezer y, si no dice el género, a iTunes, con el título y el artista. Va a unas cuatro canciones por segundo.
+3. **El oído.** Si nadie la conoce, escucha un minuto repartido por la canción y mira a qué se parece. Se hace en el propio dispositivo y solo con **Ajustes › Ajustar cada letra a la voz** activado, porque usa el mismo motor.
+
+Probado con 108 canciones, con la lista de artistas hecha conociéndolas: 106 bien solo con el primer paso y las 108 con los catálogos. Si sus artistas no estuvieran en la lista, con los catálogos y la letra habrían sido 94. Escuchando sin saber nada más, 77 de 85, medido con las mismas canciones con las que se ajustó el oído: con otras fallará algo más.
+
+- **Si una no está donde toca**: mantenla pulsada y elige **Tipo de música**. Onda no la vuelve a mover, te ofrece cambiar también las demás de ese artista y lo tiene en cuenta para las que añadas después. Con **Que lo decida Onda** se deshace.
+- Las que no consigue ordenar quedan en **Por ordenar**.
+- Dentro de cada tipo se pueden ver solo las aceleradas, las ralentizadas, los remixes o las de un idioma.
+- Se desactiva en **Ajustes › Ordenar por tipo de música**.
+
+### El tiempo escuchado
+
+Junto a cada canción, el tiempo con auriculares es lo que ha sonado de verdad: saltar hacia delante no cuenta. Hasta la versión 2.6 solo se apuntaban las veces, así que lo anterior se calcula con lo que dura la canción.
 
 ## Traer tu música de Lark Player
 
@@ -236,15 +257,16 @@ En **Ajustes › Qué IA usar** hay tres:
 
 - La música, las listas y las letras viven en el almacenamiento del navegador de cada dispositivo. No hay servidor ni cuentas.
 - Para buscar letras, la app envía a LRCLIB y a lyrics.ovh el título, el artista y la duración de la canción.
+- Para saber de qué tipo es una canción que no conoce, envía a Deezer, y si hace falta a iTunes, el título y el artista. Lo de Deezer se carga en un marco cerrado que no puede ver nada de la app.
 - Si conectas Dropbox, Onda solo habla con Dropbox desde tu dispositivo para leer la carpeta que elijas; no hay ningún servidor intermedio.
-- Las letras se ajustan a la voz en el propio dispositivo: el audio no sale de él.
+- Las letras se ajustan a la voz, y las canciones se escuchan para ordenarlas, en el propio dispositivo: el audio no sale de él.
 - La transcripción con IA se hace en el propio dispositivo y el audio no sale de él, salvo que elijas la IA por internet: entonces la canción se envía a Groq. La clave se guarda solo en tu dispositivo y no sale en la copia de seguridad.
 
 ## Actualizar la app
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.6`; por ejemplo, pásalo a `onda-2.6.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-2.7`; por ejemplo, pásalo a `onda-2.7.1`).
 
 ### Qué hay en cada archivo
 
@@ -255,6 +277,9 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `view.js` | Pinta solo lo que cambia y solo las filas que se ven. |
 | `media.js`, `tags.js`, `bg-worker.js` | Leen las canciones y sus carátulas en segundo plano. |
 | `lyrics.js`, `names.js` | Buscan la letra en internet a partir del nombre de la canción. |
+| `genres.js` | Los tipos de música: nombres, colores y ondas. |
+| `sorter.js`, `artists.js`, `catalogs.js` | Deciden de qué tipo es cada canción: por el artista y el título, y preguntando a los catálogos. |
+| `genre-net.js`, `tipos.onnx` | Escuchan la canción cuando nadie la conoce. |
 | `subs.js`, `f-….woff2` | Los estilos de la letra y sus tipos de letra. |
 | `stanzas.js` | Reparte la letra en estrofas. |
 | `sync.js`, `align.js`, `align-worker.js`, `phones.js`, `en.txt` | Escuchan la canción y pasan la letra a sonidos. |
@@ -280,5 +305,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 Letras de [LRCLIB](https://lrclib.net) y [lyrics.ovh](https://lyrics.ovh). Transcripción con Whisper (OpenAI) mediante [Transformers.js](https://github.com/huggingface/transformers.js) de Hugging Face.
 
 Para ajustar la letra a la voz: [Spleeter](https://github.com/deezer/spleeter) (Deezer, MIT) separa la voz y [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) (Jiawen Huang, MIT) reconoce los sonidos; los ejecuta [ONNX Runtime Web](https://onnxruntime.ai) (Microsoft, MIT). La pronunciación del inglés sale del [CMU Pronouncing Dictionary](http://www.speech.cs.cmu.edu/cgi-bin/cmudict). Para saber cuánto fiarse de lo que oye se ha medido con [JamendoLyrics](https://github.com/f90/jamendolyrics).
+
+Los géneros de las canciones salen de [Deezer](https://www.deezer.com) y del buscador de iTunes. Al escuchar, los reconoce una red de [EfficientAT](https://github.com/fschmid56/EfficientAT) (Florian Schmid, MIT) entrenada con AudioSet y reducida para Onda.
 
 Tipos de letra de Google Fonts: Anton, Caveat, Fredoka, Instrument Serif, Pixelify Sans, Shrikhand y Tilt Neon (SIL Open Font License 1.1) y Special Elite (Apache 2.0). Las licencias completas están en `licencias.txt`.

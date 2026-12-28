@@ -7,7 +7,7 @@ const BLANK = 71;
 const SPACE = 69;
 
 // ───────────────────────── Transformada de Fourier ─────────────────────────
-class FFT {
+export class FFT {
   constructor(n) {
     this.n = n;
     this.cos = new Float32Array(n / 2);

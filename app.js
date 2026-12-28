@@ -6,6 +6,7 @@ import {
 import { Aligner, SYNC_V, EAR_V, SYNC_MAX, queryOf, linesOf, toWords, SURE, verdict, certain } from './sync.js';
 import { Subs, STYLES, SIZES, FONTS, COLORS, BACKS, dress, faceReady, styleOf, specimen, tidy, inkOf, onWhite } from './subs.js';
 import { readName, betterName } from './names.js';
+import { GEN_V, GENRES, NONE, genre, wave, VERSIONS, versionsOf, LANGS } from './genres.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
   SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, pressFeedback,
@@ -17,6 +18,7 @@ const loadTags = () => import('./tags.js');
 const loadMedia = () => import('./media.js');
 const loadFolder = () => import('./folder.js');
 const loadMove = () => import('./move.js');
+const loadCatalogs = () => import('./catalogs.js');
 
 // ═════════════════════════ Utilidades ═════════════════════════
 
@@ -55,9 +57,19 @@ function fmtTime(s) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 function fmtTotal(sec) {
-  const h = Math.floor(sec / 3600);
-  const m = Math.round((sec % 3600) / 60);
-  return h ? `${h} h ${m} min` : `${m} min`;
+  const all = Math.round(sec / 60);
+  const h = Math.floor(all / 60);
+  return h ? `${nf.format(h)} h ${all % 60} min` : `${all} min`;
+}
+const fmtHeard = (sec) => (sec < 60 ? `${Math.round(sec)} s` : sec < 36e4 ? fmtTotal(sec) : `${nf.format(Math.round(sec / 3600))} h`);
+// «hace 5 min», «hace 2 h», «ayer», «hace 3 días»: corto, para las filas.
+function ago(ts) {
+  const min = Math.max(0, (Date.now() - ts) / 6e4);
+  if (min < 1) return 'ahora';
+  if (min < 60) return `hace ${Math.floor(min)} min`;
+  if (min < 1440) return `hace ${Math.floor(min / 60)} h`;
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 864e5);
+  return days <= 1 ? 'ayer' : days < 31 ? `hace ${days} días` : days < 365 ? `hace ${plural(Math.round(days / 30.4), 'mes', 'meses')}` : 'hace más de un año';
 }
 function fmtBytes(n) {
   if (n >= 1e9) return `${nf1.format(n / 1e9)} GB`;
@@ -72,7 +84,11 @@ const splitArtists = cached((s) => String(s || '')
   .split(/\s*(?:,|;|\/|\s&\s|\sx\s|\s(?:feat|ft|featuring)\.?\s)\s*/i)
   .map((x) => x.trim())
   .filter(Boolean));
-const primaryArtist = (s) => splitArtists(s)[0] || '';
+// Al ordenar las canciones por tipo se apunta quién canta de verdad (who): «50 Cent - Topic» es 50 Cent, y «Becky G Y Anitta», dos.
+// Si después cambia el artista, lo apuntado ya no vale.
+const whoOf = (t) => (t.who?.[0] === t.artist ? t.who[1] : splitArtists(t.artist));
+const primaryOf = (t) => whoOf(t)[0] || '';
+const artistOf = (t) => (t.who?.[0] === t.artist ? t.who[1].join(', ') : t.artist) || 'Artista desconocido';
 
 const UA = navigator.userAgent;
 const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -91,7 +107,7 @@ const S = {
   playlists: new Map(),
   albums: new Map(),
   artists: new Map(),
-  genres: new Map(),
+  genres: new Map(),      // por tipo de música
   recent: [],
   folder: null,           // carpeta vinculada
   ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
@@ -107,6 +123,9 @@ const S = {
     theme: 'auto',
     songSort: 'added',
     iosTipDismissed: false,
+    kinds: true,                          // ordenar las canciones por tipo de música
+    home: null,                           // cómo está Inicio: qué apartados, en qué orden y cuáles abiertos
+    lib: 'kinds',                         // por dónde se abre la Biblioteca
     lite: null,                           // reducir efectos (null: según el dispositivo)
     cleanup: 'off',                       // iPhone: borrar originales con un atajo (off | ask | auto)
     cleanupName: 'Borrar originales Onda',
@@ -133,22 +152,24 @@ function flushSaves() {
 }
 const saveSettings = () => DB.put('kv', S.settings, 'settings').catch(() => {});
 
-const artistKeyOf = (name) => flatC(name) || fold(name);
-const albumKeyOf = (t) => (t.album ? `${flatC(t.albumArtist || primaryArtist(t.artist))}|${flatC(t.album) || fold(t.album)}` : null);
+// «Wisin & Yandel» y «Wisin y Yandel» son los mismos, y «The Weeknd» y «Weeknd», también.
+const artistKeyOf = cached((name) => { const f = flatC(name); return f.replace(/\b(?:y|and|the)\b ?/g, '').trim() || f || fold(name); });
+const albumKeyOf = (t) => (t.album ? `${artistKeyOf(t.albumArtist || primaryOf(t))}|${flatC(t.album) || fold(t.album)}` : null);
+const kindOf = (t) => t.kind || t.gen?.k || ''; // el tipo elegido a mano manda sobre el que decide Onda
 
 // Añade una canción a los índices de álbumes, artistas y géneros.
 function indexTrack(t) {
   if (t.album) {
     const key = albumKeyOf(t);
     let a = S.albums.get(key);
-    if (!a) { a = { key, name: t.album, artist: t.albumArtist || primaryArtist(t.artist), ids: [], artId: null, year: null, added: 0 }; S.albums.set(key, a); }
+    if (!a) { a = { key, name: t.album, artist: t.albumArtist || primaryOf(t), ids: [], artId: null, year: null, added: 0 }; S.albums.set(key, a); }
     a.ids.push(t.id);
     a.sorted = false;
     if (!a.artId && t.artId) a.artId = t.artId;
     if (!a.year && t.year) a.year = t.year;
     a.added = Math.max(a.added, t.addedAt);
   }
-  for (const name of splitArtists(t.artist)) {
+  for (const name of whoOf(t)) {
     const key = artistKeyOf(name);
     let ar = S.artists.get(key);
     if (!ar) { ar = { key, name, ids: [], artId: null, plays: 0 }; S.artists.set(key, ar); }
@@ -156,13 +177,11 @@ function indexTrack(t) {
     ar.plays += t.playCount || 0;
     if (!ar.artId && t.artId) ar.artId = t.artId;
   }
-  if (t.genre) {
-    const g = t.genre.trim();
-    const key = fold(g);
-    let ge = S.genres.get(key);
-    if (!ge) { ge = { key, name: g, ids: [] }; S.genres.set(key, ge); }
-    ge.ids.push(t.id);
-  }
+  const k = kindOf(t);
+  let ge = S.genres.get(k);
+  if (!ge) { ge = { key: k, ...genre(k), ids: [], secs: 0 }; S.genres.set(k, ge); }
+  ge.ids.push(t.id);
+  ge.secs += t.duration || 0;
 }
 
 function rebuild() {
@@ -205,12 +224,13 @@ const COMPARE = {
   title: (a, b) => collator.compare(a.title, b.title),
   artist: (a, b) => collator.compare(a.artist || '~', b.artist || '~') || collator.compare(a.album || '', b.album || '') || (a.trackNo || 0) - (b.trackNo || 0),
   album: (a, b) => collator.compare(a.album || '~', b.album || '~') || (a.trackNo || 0) - (b.trackNo || 0),
-  plays: (a, b) => (b.playCount || 0) - (a.playCount || 0) || byAdded(a, b),
+  plays: (a, b) => heardOf(b) - heardOf(a) || byAdded(a, b),
 };
 const sortedBy = memo((sort) => allTracks().sort(COMPARE[sort] || byAdded));
 const sortedSongs = (sort = S.settings.songSort) => sortedBy(sort);
 const sortedAlbums = memo(() => [...S.albums.values()].sort((a, b) => collator.compare(a.name, b.name)));
 const sortedArtists = memo(() => [...S.artists.values()].sort((a, b) => collator.compare(a.name, b.name)));
+const sortedKinds = memo(() => [...S.genres.values()].sort((a, b) => (!a.key) - (!b.key) || b.ids.length - a.ids.length || collator.compare(a.name, b.name))); // las que faltan por ordenar, al final
 const SORTS = { added: 'Añadidas recientemente', title: 'Título', artist: 'Artista', album: 'Álbum', plays: 'Más escuchadas' };
 
 // ═════════════════════════ Trabajo en segundo plano ═════════════════════════
@@ -597,6 +617,7 @@ function applyLite() {
   const on = isLite();
   document.documentElement.classList.toggle('lite', on);
   setLite(on);
+  try { localStorage.setItem('onda-lite', on ? 1 : ''); } catch { /* sin localStorage */ } // para la animación del logo, que sale antes de cargar nada
 }
 
 // ═════════════════════════ Importar canciones ═════════════════════════
@@ -612,7 +633,7 @@ let lastTurn = Promise.resolve();
 function inTurn(fn) {
   inLine++;
   importing = true;
-  const p = lastTurn.then(fn).finally(() => { if (!--inLine) { importing = false; soonVz(2500); } });
+  const p = lastTurn.then(fn).finally(() => { if (!--inLine) { importing = false; soonKinds(1200); soonVz(2500); } });
   lastTurn = p.catch(() => {});
   return p;
 }
@@ -1609,6 +1630,7 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1 } = {}) {
   const t = S.tracks.get(id);
   if (!t) return;
   const token = ++loadToken;
+  if (ears.t && ears.t !== t) saveSoon(ears.t); // lo que se ha escuchado de la anterior
   P.cur = id;
   counted = false;
   pendingSeek = at > 1 ? at : 0;
@@ -1832,15 +1854,29 @@ function onTrackChange(t, dir = 1) {
   setMediaSession(t);
   prepareNext();
   saveQueueSoon();
-  NAV.stacks.home[0].stale = true; // «Escuchado hace poco» ha cambiado
+  NAV.stacks.home[0].stale = true; // «Escuchadas hace poco» ha cambiado
+  homeSoon();
   if (playerOpen && lyricsMode) renderLyrics();
   if (sheet?.kind === 'queue') queueSheet(); // la cola abierta enseña siempre lo que suena
+}
+
+// Si se está viendo Inicio, la que suena sube a la primera fila en cuanto no haya un dedo encima.
+let homeTimer = 0;
+function homeSoon(ms = 1100) {
+  clearTimeout(homeTimer);
+  homeTimer = setTimeout(() => {
+    if (shown?.v !== 'home' || !shown.stale || document.hidden || playerOpen || sheet) return; // ya se pintará al volver
+    if (Date.now() - lastTouch < 900) { homeSoon(); return; }
+    renderGlide();
+  }, ms);
 }
 
 // Marca en las listas la canción que suena.
 function markPlaying(root = document) {
   for (const row of root.querySelectorAll('.row.track.playing')) if (row.dataset.id !== P.cur) row.classList.remove('playing');
   if (P.cur) for (const row of root.querySelectorAll(`.row.track[data-id="${CSS.escape(P.cur)}"]`)) row.classList.add('playing');
+  const t = curTrack();
+  for (const k of root.querySelectorAll('.kind[data-act="open-kind"]')) k.classList.toggle('on', !!t && k.dataset.key === kindOf(t));
 }
 
 // Pantalla de bloqueo, auriculares y mandos.
@@ -1876,7 +1912,7 @@ function setMediaSession(t) {
   if (!('mediaSession' in navigator)) return;
   const set = (artwork) => {
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist || '', album: t.album || '', artwork });
+      navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist ? artistOf(t) : '', album: t.album || '', artwork });
     } catch { /* navegador sin soporte completo */ }
   };
   const ready = t.artId && artDataURLs.get(t.artId);
@@ -1983,9 +2019,31 @@ async function checkLengths() {
   }
   if (wrong) { S.ver++; staleAll(); }
 }
+
+// ─── Tiempo escuchado ───
+// En cada canción se suma lo que ha sonado de verdad (heard, en segundos). Saltar hacia delante o repetir un trozo no engaña: cuenta
+// lo que ha avanzado la música en el tiempo que ha pasado. De lo escuchado con versiones anteriores solo se sabía cuántas veces: se
+// calcula con lo que dura.
+const heardOf = (t) => t.heard ?? (t.playCount || 0) * (t.duration || 0);
+const ears = { t: null, at: 0, pos: 0, saved: 0 };
+function listenTick() {
+  const t = curTrack();
+  const now = performance.now();
+  const pos = audio.currentTime;
+  const same = ears.t === t && t;
+  const plus = same ? Math.min(pos - ears.pos, (now - ears.at) / 1000 * (audio.playbackRate || 1) + 0.6) : 0;
+  Object.assign(ears, { t, at: now, pos });
+  if (!(plus > 0)) return;
+  t.heard = heardOf(t) + plus;
+  if (now - ears.saved > 20000) { ears.saved = now; saveSoon(t); }
+}
+audio.addEventListener('pause', () => { listenTick(); ears.t = null; if (curTrack()?.heard) saveSoon(curTrack()); });
+audio.addEventListener('seeking', () => { ears.t = null; });
+
 let lastQueueSave = 0;
 audio.addEventListener('timeupdate', () => {
   if (switching || !audio.src.startsWith('blob:')) return;
+  listenTick();
   if (!document.hidden) updateProgress();
   if (doubled(curTrack()) && audio.currentTime >= curTrack().secs - 0.05 && !audio.paused) { songOver(); return; } // lo que queda es silencio
   if (!counted && audio.currentTime > Math.min(30, (curDuration() || 60) * 0.5)) countPlay();
@@ -2041,11 +2099,13 @@ async function setLyricsRec(id, rec) {
   if (rec?.source === 'ai') t.lyAI = rec.v ? 'new' : 'old'; else delete t.lyAI;
   if (rec?.words) t.voz = { v: SYNC_V, ok: true, s: rec.fit?.[0] }; else delete t.voz; // letra nueva: hay que volver a ajustarla
   delete t.odd;
+  delete t.lang; // puede estar en otro idioma
   VZ.bad.delete(id);
   tellLyrics(id, rec); // para encontrarla al buscar
   await DB.put('tracks', t);
   emitLyrics(id);
   if (rec && !rec.words) soonVz();
+  soonKinds(6000);
 }
 
 // Con la letra encontrada se sabe cómo se llama de verdad la canción y de quién es (para «Arreglar títulos y artistas»).
@@ -2228,17 +2288,13 @@ function vzCount() {
 const vzMeter = (all, left) => `<span class="meter"><i style="transform:scaleX(${((all - left + (VZ.phase === 'hear' ? VZ.pct / 100 : 0)) / all).toFixed(3)})"></i></span>`;
 const vzTime = (left) => { const mins = Math.round((left * VZ.avg) / 60000); return mins > 90 ? `Quedan unas ${nf.format(Math.round(mins / 60))} h` : mins > 1 ? `Quedan unos ${nf.format(mins)} min` : ''; };
 
-// En Inicio: cómo va el repaso de todas las letras y, al acabar, cómo ha quedado.
+// Al pie de Inicio: cómo va el repaso de todas las letras, mientras dura. Las que no coincidan del todo quedan en Ajustes.
 function vzHome() {
   if (!S.settings.voice) return '';
-  const { all, left, odd } = vzCount();
-  if (left > 3) {
-    if (S.settings.vzRun !== SYNC_V) { S.settings.vzRun = SYNC_V; saveSettings(); }
-    const what = VZ.off ? 'Sin conexión. Sigue sola cuando vuelva.' : [vzTime(left), VZ.awake ? 'La pantalla no se apaga hasta acabar' : 'Sigue sola mientras usas Onda'].filter(Boolean).join('. ');
-    return `<div class="banner" data-k="vz">${icon('voice')}<span class="grow">Repasando tus letras: ${nf.format(all - left)} de ${nf.format(all)}${what ? `<small>${what}</small>` : ''}${vzMeter(all, left)}</span>${VZ.off ? '' : `<button data-act="vz-all">${VZ.awake ? 'Más tarde' : 'Hacer ahora'}</button>`}</div>`;
-  }
-  if (left || S.settings.vzRun !== SYNC_V) return '';
-  return `<div class="banner" data-k="vz-end">${icon('voice')}<span class="grow">${odd ? `Letras repasadas. ${odd === 1 ? '1 no coincide' : `${nf.format(odd)} no coinciden`} del todo con lo que se canta.` : 'Letras repasadas: todas coinciden con lo que se canta.'}</span>${odd ? '<button data-act="open-list" data-key="check">Ver</button>' : ''}<button data-act="vz-seen" aria-label="Cerrar aviso">${icon('close')}</button></div>`;
+  const { all, left } = vzCount();
+  if (left < 4) return '';
+  const what = VZ.off ? 'Sin conexión. Sigue sola cuando vuelva.' : [vzTime(left), VZ.awake ? 'La pantalla no se apaga hasta acabar' : 'Sigue sola mientras usas Onda'].filter(Boolean).join('. ');
+  return `<div class="banner" data-k="vz">${icon('voice')}<span class="grow">Repasando tus letras: ${nf.format(all - left)} de ${nf.format(all)}${what ? `<small>${what}</small>` : ''}${vzMeter(all, left)}</span>${VZ.off ? '' : `<button data-act="vz-all">${VZ.awake ? 'Más tarde' : 'Hacer ahora'}</button>`}</div>`;
 }
 
 // Lo mismo, en Ajustes.
@@ -2516,7 +2572,12 @@ async function pumpVz() {
   VZ.run = true;
   VZ.off = '';
   try {
-    for (let t; vzFree() && (t = vzNext());) {
+    while (vzFree()) {
+      // Entre canción y canción, si no hay prisa, se escucha una de las que no se sabe de qué tipo son: es cosa de segundos.
+      const odd = !VZ.asked && !vzNear() && kindEar();
+      if (odd) { await tasteSong(odd); await new Promise((r) => { whenIdle(r); }); continue; }
+      const t = vzNext();
+      if (!t) break;
       Object.assign(VZ, { now: t.id, phase: 'decode', pct: 0 });
       paintVz();
       aligner.pair = vzPair();
@@ -2693,6 +2754,7 @@ function checkVzCrash() {
   try { id = localStorage.getItem(VZ_MARK); localStorage.removeItem(VZ_MARK); } catch { /* nada */ }
   if (!id) return;
   if (id.endsWith('|2')) { S.settings.voiceSolo = true; saveSettings(); return; }
+  if (id.startsWith('k|')) { const k = S.tracks.get(id.slice(2)); if (k?.gen) { k.gen = { ...k.gen, deaf: true }; saveSoon(k); } return; }
   const t = S.tracks.get(id);
   if (t) { t.voz = { v: SYNC_V, ok: false }; saveSoon(t); }
   S.settings.voiceFell = (S.settings.voiceFell || 0) + 1;
@@ -2723,6 +2785,199 @@ async function lyricsUpgrade() {
   }
   S.settings.lyUp = SEARCH_V;
   saveSettings();
+}
+
+
+// ═════════════════════════ Tipos de música ═════════════════════════
+// Onda pone cada canción con las de su tipo (reguetón, pop, phonk…). Primero lo decide para todas a la vez con lo que hay en el móvil:
+// quién canta, qué dice el título y en qué idioma está la letra (sorter.js). De las que no lo tiene claro pregunta en los catálogos
+// (catalogs.js) y, si allí tampoco están, las escucha. Lo que se elige a mano no se toca, y además sirve para las demás de ese artista.
+// En cada canción: kind, lo elegido a mano; gen, lo que ha decidido Onda y por qué; lang, el idioma; who, los artistas por separado.
+
+const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+const nameSig = (t) => hash(`${t.title}|${t.artist}|${t.fileName}|${(t.real || []).join('|')}`); // con otro nombre, puede que ahora sí aparezca
+const kindSig = (t) => hash(`${t.title}|${t.artist}|${t.album}|${t.genre}|${(t.real || []).join('|')}|${t.lang ?? '?'}`); // si cambia, hay que volver a decidir
+const kindDue = (t) => t.gen?.v !== GEN_V || t.gen.h !== kindSig(t);
+const online = () => navigator.onLine !== false;
+
+const KD = { run: false, all: 0, left: 0, bad: new Set(), deaf: false, painted: 0 };
+// all y left: cuántas se están preguntando y cuántas faltan. bad: las que han fallado en esta visita. deaf: no se puede escuchar ahora.
+const kindAsk = (t) => !t.kind && !!t.gen?.ask && t.gen.wq !== nameSig(t) && !KD.bad.has(t.id) && !kindDue(t);
+// Las que se escuchan: nadie las conoce, o se duda entre dos tipos y ya se ha preguntado. Hace falta el motor que ajusta las letras.
+const kindHear = (t) => !t.kind && !!t.gen && !t.gen.ear && !t.gen.deaf && (!t.gen.k || !!t.gen.alt) && !kindDue(t) && !kindAsk(t) && !KD.bad.has(t.id) && t.duration > 20 && t.duration < AI_MAX && !(t.src === 'dir' && F.state === 'locked');
+const freshFirst = (a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || b.addedAt - a.addedAt;
+
+// Lo que se ha elegido a mano, por artista: { artista: { tipo: cuántas } }
+function myKinds() {
+  const out = {};
+  for (const t of S.tracks.values()) {
+    const who = t.kind && primaryOf(t);
+    if (!who) continue;
+    const mine = out[artistKeyOf(who).replace(/ /g, '')] ||= {};
+    mine[t.kind] = (mine[t.kind] || 0) + 1;
+  }
+  return out;
+}
+
+// Decide el tipo de estas canciones con lo que se sabe de ellas. Devuelve si ha cambiado algo de lo que se ve.
+async function decideKinds(list) {
+  const items = list.map((t) => ({
+    id: t.id, title: t.title, artist: t.artist, album: t.album, genre: t.genre, fileName: t.fileName, real: t.real, lang: t.lang, lyrics: t.lyrics === 'found', web: t.gen?.web, ear: t.gen?.ear,
+  }));
+  const mine = myKinds();
+  let out;
+  try { ({ list: out } = await background().call('sort', { items, mine })); } catch { out = await (await import('./sorter.js')).sortSongs(DB, items, mine); }
+  const saved = [];
+  let changed = false;
+  for (const { id, lang, who, ...r } of out) {
+    const t = S.tracks.get(id);
+    if (!t) continue;
+    const look = () => `${kindOf(t)}|${t.lang}|${whoOf(t).join()}`;
+    const before = look();
+    t.lang = lang;
+    const plain = splitArtists(t.artist);
+    if (who.length && (who.length !== plain.length || who.some((x, i) => x !== plain[i]))) t.who = [t.artist, who]; else delete t.who;
+    const { web, wq, ear, deaf } = t.gen || {};
+    t.gen = { v: GEN_V, h: kindSig(t), ...r, ...(web ? { web, wq } : {}), ...(ear ? { ear } : {}), ...(deaf ? { deaf } : {}) };
+    if (before !== look()) changed = true;
+    saved.push(t);
+  }
+  if (saved.length) await DB.batch(['tracks'], (s) => saved.forEach((t) => s('tracks').put(t))).catch(() => {});
+  return changed;
+}
+
+let kindTimer = 0;
+function soonKinds(ms = 1500) { clearTimeout(kindTimer); kindTimer = setTimeout(() => pumpKinds().catch((e) => console.warn('Tipos:', e)), ms); }
+
+async function pumpKinds() {
+  if (KD.run || document.hidden || importing || !S.settings.kinds) return;
+  KD.run = true;
+  let fine = false;
+  try {
+    // Todas, con lo que ya se sabe.
+    let changed = false;
+    for (let list; !document.hidden && (list = allTracks().filter(kindDue).slice(0, 180)).length;) changed = await decideKinds(list) || changed;
+    if (changed) { rebuild(); paintKinds(true); }
+    // Las dudosas, en los catálogos. De una en una y sin prisa; cada pocas, se enseña lo que va saliendo.
+    let list = allTracks().filter(kindAsk).sort(freshFirst);
+    KD.all = KD.left = list.length;
+    if (list.length && online()) {
+      const { genresOf } = await loadCatalogs();
+      let part = [];
+      let fails = 0;
+      const settle = async () => { const done = part; part = []; if (done.length && await decideKinds(done)) rebuild(); paintKinds(); };
+      for (const t of list) {
+        if (document.hidden || importing || !online() || !S.settings.kinds) break;
+        if (S.tracks.get(t.id) !== t || !kindAsk(t)) { KD.left--; continue; }
+        try {
+          const web = await genresOf(t);
+          t.gen = { ...t.gen, web, wq: nameSig(t) };
+          part.push(t);
+          fails = 0;
+        } catch (e) {
+          KD.bad.add(t.id); // otro día
+          if (!e.transient) console.warn('Tipos:', t.title, e);
+          if (++fails > 3) break; // no hay forma de llegar al catálogo
+        }
+        KD.left--;
+        if (part.length >= 8) await settle();
+      }
+      await settle();
+    }
+    fine = true;
+  } finally {
+    Object.assign(KD, { run: false, all: 0, left: 0 });
+    paintKinds(true);
+    if (fine && !document.hidden && allTracks().some(kindDue)) soonKinds(1500); // mientras tanto han llegado letras o canciones nuevas
+    soonVz(800); // ahora, las que haya que escuchar
+  }
+}
+window.addEventListener('online', () => { KD.bad.clear(); KD.deaf = false; soonKinds(4000); });
+
+// Escucha unos trozos de la canción para saber a qué suena. Lo llama pumpVz, que es quien reparte el turno.
+const kindEar = () => (S.settings.kinds && !KD.run && !KD.deaf ? allTracks().filter(kindHear).sort(freshFirst)[0] : null);
+async function tasteSong(t) {
+  try {
+    const blob = await audioOf(t);
+    if (!blob) throw new Error('Sin audio');
+    markVz(`k|${t.id}`);
+    t.gen = { ...t.gen, ear: await aligner.taste(blob) };
+  } catch (e) {
+    if (e.cancelled) return;
+    if (e.code === 'load') { KD.deaf = true; return; } // sin conexión para bajar lo necesario: en otra visita
+    console.warn('Tipos:', t.title, e);
+    t.gen = { ...t.gen, deaf: true };
+  } finally { markVz(''); }
+  if (S.tracks.get(t.id) !== t) return;
+  if (await decideKinds([t])) { rebuild(); paintKinds(); }
+}
+
+// Repinta lo que enseña los tipos. Mientras se usa la pantalla no se mueve nada: espera a que quede quieta.
+let kindPaint = 0;
+function paintKinds(end = false) {
+  staleAll();
+  clearTimeout(kindPaint);
+  kindPaint = setTimeout(() => {
+    if (document.hidden || !shown?.el) return;
+    const shows = shown.v === 'home' || (shown.v === 'library' && libSeg(shown) === 'kinds') || shown.v === 'genre';
+    if (!shows) return;
+    if (playerOpen) { viewDirty = true; return; }
+    if (sheet || Date.now() - lastTouch < 1200 || (!end && Date.now() - KD.painted < 3500)) { paintKinds(end); return; }
+    KD.painted = Date.now();
+    whenFree(refresh);
+  }, end ? 60 : 1300);
+}
+
+// El usuario dice de qué tipo es (null: que decida Onda). Vale también para las que añada de ese artista.
+async function setKind(ids, kind) {
+  const list = ids.map((id) => S.tracks.get(id)).filter(Boolean);
+  for (const t of list) { if (kind) t.kind = kind; else { delete t.kind; if (t.gen) t.gen.h = 0; } }
+  rebuild();
+  render();
+  await DB.batch(['tracks'], (s) => list.forEach((t) => s('tracks').put(t)));
+  // Las demás de esos artistas que no estaban claras se vuelven a mirar.
+  const who = new Set(list.map((t) => artistKeyOf(primaryOf(t))).filter(Boolean));
+  for (const t of S.tracks.values()) if (!t.kind && t.gen?.ask && who.has(artistKeyOf(primaryOf(t)))) t.gen.h = 0;
+  soonKinds(400);
+}
+
+// ─── Franjas de las carátulas ───
+// Las que se guardaron con versiones anteriores se repasan una vez, poco a poco (las nuevas ya entran sin franjas).
+const TRIM_V = 1; // se sube cuando frameOf (media.js) recorta mejor
+let trimRun = false;
+async function trimArtBars() {
+  if (S.settings.artTrim === TRIM_V || trimRun) return;
+  trimRun = true;
+  try { await trimAll(); } finally { trimRun = false; }
+}
+async function trimAll() {
+  const all = [...new Set(allTracks().map((t) => t.artId).filter(Boolean))].sort();
+  if (!all.length) { S.settings.artTrim = TRIM_V; return; } // aún no hay canciones: las que entren ya vendrán bien
+  const ids = all.filter((id) => id > (S.settings.artTrimAt || ''));
+  while (ids.length) {
+    if (document.hidden || importing) return; // sigue al volver
+    await new Promise((r) => { whenIdle(r); });
+    const part = ids.splice(0, 6);
+    const r = await background().call('art-trim', { ids: part }).catch(() => null);
+    if (!r || r.cant) return;
+    for (const [id, color] of r.done) freshArt(id, color);
+    S.settings.artTrimAt = part[part.length - 1];
+    saveSettings();
+  }
+  S.settings.artTrim = TRIM_V;
+  delete S.settings.artTrimAt;
+  saveSettings();
+}
+// La carátula guardada ha cambiado: se suelta la que hubiera a mano y se vuelve a poner donde se vea.
+function freshArt(id, color) {
+  if (color) { artColors.set(id, color); saveArtColors(); }
+  artCache.get(id)?.free();
+  artCache.delete(id);
+  artDataURLs.delete(id);
+  const saved = Object.values(NAV.stacks).flat().map((e) => e.el).filter((el) => el && !el.isConnected); // las pantallas que se han dejado atrás
+  for (const root of [document, ...saved]) for (const img of $$(`img[data-art="${id}"]`, root)) { img.style.backgroundImage = ''; loadImg(img); }
+  const t = curTrack();
+  if (t?.artId === id) { applyColors(artColors.get(id) || null); setMediaSession(t); backdrops.delete(id); bgKey = null; setBackdrop(t); }
 }
 
 
@@ -2899,9 +3154,16 @@ function show(e, { kind = 'none', from = shown } = {}) {
   if (!e.el || e.stale) paintPage(e);
   if (kind !== 'none' && (!a || document.hidden)) kind = 'none';
   if (kind !== 'none' && calm()) kind = 'tab';
+  let cap = null;
   if (a && (kind === 'push' || kind === 'pop')) {
     a.el.classList.add('frozen'); // se queda quieta, en el mismo sitio, mientras entra la otra
     a.el.scrollTop = y;
+    if (bar.o) { // y se lleva el fondo que tenía la barra, para que lo de debajo no asome por detrás del título nuevo
+      cap = document.createElement('div');
+      cap.className = 'cap';
+      Object.assign(cap.style, { top: `${y}px`, opacity: bar.o });
+      a.el.append(cap);
+    }
   } else if (a) a.el.remove();
   for (const el of [...view.children]) if (el !== e.el && el !== a?.el) el.remove();
   if (!e.el.isConnected) view.append(e.el);
@@ -2924,6 +3186,7 @@ function show(e, { kind = 'none', from = shown } = {}) {
         a.el.remove();
         a.el.classList.remove('frozen');
         a.el.style.cssText = '';
+        cap?.remove();
       }
       stop(shade);
       shade.hidden = true;
@@ -3023,8 +3286,8 @@ function coverOut(e, a, cover, o, clean) {
 
 // ─── Barra superior ───
 
-const bar = { el: $('#topbar'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, on: null, titled: null, at: 36 };
-const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more' };
+const bar = { el: $('#topbar'), bg: $('#topbar .tb-bg'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, o: 0, titled: null, from: 2, at: 36, tint: false };
+const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more', 'kind-menu': 'more' };
 const BAR_LABEL = { add: 'Añadir canciones', settings: 'Ajustes' };
 const BAR_ACT = { add: 'add-music', settings: 'open-settings' };
 
@@ -3048,18 +3311,25 @@ function updateBar(e, kind = 'none') {
     bar.acts.innerHTML = html;
     if (html && kind !== 'none') fade(bar.acts, 0, 1, 220);
   }
-  // El título pequeño aparece justo cuando el grande se esconde bajo la barra.
-  const h = e.el.querySelector('.hero h1, .large-title');
+  // El título pequeño aparece justo cuando el grande se esconde bajo la barra. Si la cabecera es de color, el fondo de la barra también.
+  const h = e.el.querySelector('.hero h1, .kind-hero h1, .large-title');
   bar.at = h ? Math.max(20, h.getBoundingClientRect().bottom + window.scrollY - bar.el.offsetHeight - 6) : 36;
+  bar.tint = !!h?.closest('.kind-hero');
+  bar.from = bar.tint ? bar.at - 12 : 2;
+  bar.el.classList.toggle('flat', e.v === 'search');
+  if (moving) bar.el.classList.add('still'); // al cambiar de pantalla no se funde: ya se mueve la pantalla
   updateTopbar();
+  if (moving) requestAnimationFrame(() => requestAnimationFrame(() => bar.el.classList.remove('still')));
 }
 
+// El fondo de la barra aparece a la vez que se desliza, sin fundido: con uno, al deslizar rápido se veía el contenido por debajo.
 function updateTopbar() {
   const y = window.scrollY;
-  const on = y > 6;
+  const o = Math.round(clamp((y - bar.from) / 16) * 100) / 100;
   const titled = y > bar.at;
-  if (on !== bar.on) { bar.on = on; bar.el.classList.toggle('scrolled', on); }
+  if (o !== bar.o) { bar.o = o; bar.bg.style.opacity = o; }
   if (titled !== bar.titled) { bar.titled = titled; bar.el.classList.toggle('titled', titled); }
+  bar.el.classList.toggle('on-color', bar.tint && !titled);
 }
 window.addEventListener('scroll', updateTopbar, { passive: true });
 
@@ -3069,11 +3339,15 @@ const ROW = 60;         // alto de una fila de canción
 const ROW_ARTIST = 64;
 const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>';
 
-function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null } = {}) {
+function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null, share = 0 } = {}) {
   const playing = P.cur === t.id;
-  const second = sub ?? (t.artist || 'Artista desconocido');
-  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}">${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${EQ}<span>${esc(t.title)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${esc(second)}</span></div></div>${extra || `<button class="icon-btn more" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}">${icon('more')}</button>`}</div>`;
+  const second = sub ?? artistOf(t);
+  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${EQ}<span>${esc(t.title)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${esc(second)}</span></div></div>${extra || `<button class="icon-btn more" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}">${icon('more')}</button>`}</div>`;
 }
+
+// Lo que va a la derecha de una fila: un dato y, debajo, otro más pequeño.
+const stat = (top, under, heard = false) => `<span class="stat"><span class="s1">${heard ? icon('ears') : ''}${top}</span><span class="s2">${under}</span></span>`;
+const times = (n) => plural(n || 0, 'vez', 'veces');
 
 function registerList(key, ids, name, ref) { listScope.set(key, { ids, name, ref }); }
 
@@ -3085,7 +3359,7 @@ function trackList(tracks, key, name, ref, opts = {}) {
 }
 
 function trackTile(t, i, list) {
-  return `<button class="tile" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}">${artHTML(t, 'mid')}<span class="t1">${esc(t.title)}</span><span class="t2">${esc(t.artist || 'Artista desconocido')}</span></button>`;
+  return `<button class="tile" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}">${artHTML(t, 'mid')}<span class="t1">${esc(t.title)}</span><span class="t2">${esc(artistOf(t))}</span></button>`;
 }
 function albumTile(a) {
   return `<button class="tile" data-act="open-album" data-key="${esc(a.key)}">${artHTML(a, 'mid', a.name)}<span class="t1">${esc(a.name)}</span><span class="t2">${esc(a.artist || 'Varios artistas')}</span></button>`;
@@ -3137,56 +3411,137 @@ function banners() {
   if (IS_IOS && !IS_STANDALONE && !S.settings.iosTipDismissed && S.tracks.size) {
     html += `<div class="banner">${icon('plus')}<span class="grow">Para que iOS no borre tu música, añade Onda a la pantalla de inicio: Compartir › Añadir a pantalla de inicio.</span><button data-act="dismiss-ios-tip" aria-label="Cerrar aviso">${icon('close')}</button></div>`;
   }
-  return `${html}<div class="vz-home">${vzHome()}</div>`;
-}
-
-// Si la clave cambió al editar los datos, se busca por el nombre.
-const byKeyOrName = (map, r) => map.get(r.key) || [...map.values()].find((x) => x.name === r.name);
-function resolveRecent(r) {
-  if (r.type === 'album') { const a = byKeyOrName(S.albums, r); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-album" data-key="${esc(a.key)}"` }; }
-  if (r.type === 'artist') { const a = byKeyOrName(S.artists, r); return a && { label: a.name, art: artHTML(a, '', a.name), act: `data-act="open-artist" data-key="${esc(a.key)}"` }; }
-  if (r.type === 'playlist') { const p = S.playlists.get(r.key); return p && { label: p.name, art: playlistArt(p, ''), act: `data-act="open-playlist" data-id="${esc(p.id)}"` }; }
-  if (r.type === 'genre') { const g = S.genres.get(r.key); return g && { label: g.name, art: `<span class="art ph" style="--h:${hue(g.name)}">${icon('note')}</span>`, act: `data-act="open-genre" data-key="${esc(g.key)}"` }; }
-  return null;
+  return html;
 }
 
 const VIEWS = {};
 
-VIEWS.home = () => {
+// ─── Tipos de música ───
+
+// Un mosaico donde cada tipo ocupa según las canciones que tiene. max: cuántos caben; los demás se juntan en el último.
+function kindBoard(max = Infinity) {
+  const all = sortedKinds();
+  const known = all.filter((g) => g.key);
+  if (!known.length && (!S.settings.kinds || KD.run || !all.length || allTracks().some(kindDue))) return `<div class="kinds"><div class="kind-row"><span class="kind wait" style="--c:${NONE.color}">${wave({ wave: [30, 55, 86, 62, 100, 70, 42] })}<span class="k1">${S.settings.kinds ? 'Ordenando tus canciones…' : 'Sin ordenar'}</span></span></div></div>`;
+  const cut = all.length > max ? all.slice(0, max - 1) : all;
+  const rest = all.slice(cut.length);
+  const now = curTrack();
+  const tiles = cut.map((g) => [g.ids.length, `data-act="open-kind" data-key="${g.key}"`, g.color, g.short, wave(g), !!now && kindOf(now) === g.key]);
+  if (rest.length) tiles.push([rest.reduce((n, g) => n + g.ids.length, 0), 'data-act="open-kinds"', NONE.color, `${rest.length} tipos más`, wave({ wave: [22, 44, 66, 88, 66, 44, 22] }), false]);
+  // Filas de dos y de tres, con las de dos (más anchas) primero.
+  const n = tiles.length;
+  const rows = [];
+  const twos = n === 1 ? 0 : [0, 2, 1][n % 3];
+  for (let i = 0; i < n;) { const w = n === 1 ? 1 : rows.length < twos ? 2 : 3; rows.push(tiles.slice(i, i + w)); i += w; }
+  const tile = ([c, act, color, name, art, on]) => `<button class="kind${on ? ' on' : ''}" ${act} style="--c:${color};flex-grow:${Math.round(c ** 0.62 * 10)}" aria-label="${esc(name)}, ${plural(c, 'canción', 'canciones')}">${art}<span class="k1">${esc(name)}</span><span class="k2">${nf.format(c)}</span></button>`;
+  return `<div class="kinds">${rows.map((r) => `<div class="kind-row">${r.map(tile).join('')}</div>`).join('')}</div>`;
+}
+// Mientras se ordenan, cuántas quedan.
+const kindLeft = () => (KD.all && KD.left > 2 ? `Ordenando. Quedan ${nf.format(KD.left)}` : '');
+
+// ─── Inicio ───
+// Apartados que se pliegan, se cambian de orden y se quitan. En los ajustes (home) se guarda cómo los ha dejado cada uno.
+
+const HOME = { kinds: 'Tipos de música', recent: 'Escuchadas hace poco', top: 'Las que más escuchas', added: 'Añadidas hace poco', lists: 'Tus listas', artists: 'Tus artistas', albums: 'Álbumes' };
+function homeState() {
+  const { order = [], off = ['lists', 'artists', 'albums'], shut = playedLast().length > 3 ? ['added'] : [] } = S.settings.home || {}; // al principio, las recién añadidas son lo único que hay
+  return { order: [...order.filter((k) => HOME[k]), ...Object.keys(HOME).filter((k) => !order.includes(k))], off, shut };
+}
+function setHome(change) { S.settings.home = { ...homeState(), ...change }; saveSettings(); }
+
+const playedLast = () => allTracks().filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 100);
+const mostHeard = () => allTracks().filter((t) => heardOf(t) >= 60).sort((a, b) => heardOf(b) - heardOf(a)).slice(0, 100);
+const SONGS = { // apartados de canciones: cuáles son, qué se dice de cada una y qué va a la derecha
+  recent: { get: playedLast, right: (t) => stat(fmtHeard(heardOf(t)), ago(t.lastPlayedAt), true) },
+  top: { get: mostHeard, right: (t) => stat(fmtHeard(heardOf(t)), times(t.playCount), true) },
+  added: { get: () => sortedSongs('added').slice(0, 100), right: (t) => stat(t.duration ? fmtTime(t.duration) : '', ago(t.addedAt)) },
+};
+const subLong = (t) => (t.duration ? `${artistOf(t)} · ${fmtTime(t.duration)}` : artistOf(t));
+
+function homeSongs(key, e) {
+  const def = SONGS[key];
+  const songs = def.get();
+  if (!songs.length) return null;
+  const long = !!e.more?.has(key);
+  const show = songs.slice(0, long ? 12 : 4);
+  registerList(key, songs.map((t) => t.id), HOME[key], null);
+  const most = key === 'top' ? heardOf(songs[0]) : 0;
+  const rows = show.map((t, i) => trackRow(t, i, key, {
+    sub: key === 'added' ? null : subLong(t),
+    lead: most ? `<span class="rank">${i + 1}</span>${artHTML(t)}` : null,
+    extra: def.right(t),
+    share: most ? heardOf(t) / most : 0,
+  })).join('');
+  const more = songs.length > 4 ? `<div class="sec-foot"><button data-act="home-more" data-key="${key}">${long ? 'Ver menos' : 'Ver más'}</button>${long && songs.length > 12 ? `<button data-act="open-list" data-key="${key}">Ver todas</button>` : ''}</div>` : '';
+  return { body: `<div class="list slim">${rows}</div>${more}`, arts: songs };
+}
+
+const HOME_PART = {
+  kinds: () => (S.settings.kinds || sortedKinds().some((g) => g.key) ? { body: kindBoard(8), note: kindLeft() } : null),
+  recent: (e) => homeSongs('recent', e),
+  top: (e) => homeSongs('top', e),
+  added: (e) => homeSongs('added', e),
+  lists() {
+    const lists = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6);
+    return lists.length ? { body: `<div class="list">${lists.map(playlistRow).join('')}</div>`, arts: lists.map((p) => S.tracks.get(p.ids[0])).filter(Boolean) } : null;
+  },
+  artists() {
+    const list = [...S.artists.values()].map((a) => [a.ids.reduce((n, id) => n + heardOf(S.tracks.get(id)), 0), a]).filter(([, a]) => a.ids.length > 1).sort((a, b) => b[0] - a[0] || b[1].ids.length - a[1].ids.length).slice(0, 14).map((x) => x[1]);
+    return list.length ? { body: `<div class="shelf small">${list.map(artistTile).join('')}</div>`, arts: list } : null;
+  },
+  albums() {
+    const list = realAlbums().slice().sort((a, b) => b.added - a.added).slice(0, 14);
+    return list.length ? { body: `<div class="shelf small">${list.map(albumTile).join('')}</div>`, arts: list } : null;
+  },
+};
+
+function homeSection(key, e, shut) {
+  const part = HOME_PART[key](e);
+  if (!part) return '';
+  const peek = shut && part.arts ? `<span class="peek">${part.arts.filter((x) => x.artId).slice(0, 4).map((x) => artHTML(x)).join('')}</span>` : part.note ? `<span class="sec-note">${part.note}</span>` : '';
+  return `<section class="sec${shut ? ' shut' : ''}" data-k="h-${key}">
+    <h2 class="sec-head"><button data-act="home-fold" data-key="${key}" aria-expanded="${!shut}"><span class="sec-name">${HOME[key]}</span>${peek}${icon('down', 'sec-chev')}</button></h2>
+    ${shut ? '' : `<div class="sec-body">${part.body}</div>`}
+  </section>`;
+}
+
+// Los accesos: ponerlo todo en aleatorio, las listas y poco más.
+function homePills() {
+  const pills = [`<button class="pill go" data-act="shuffle-everything">${icon('shuffle')}Aleatorio</button>`];
+  const favs = allTracks().filter((t) => t.favorite).length;
+  if (favs) pills.push(`<button class="pill" data-act="open-favorites">${icon('heart-fill')}Favoritas</button>`);
+  const used = (p) => S.recent.find((r) => r.type === 'playlist' && r.key === p.id)?.at || p.updatedAt;
+  for (const p of [...S.playlists.values()].sort((a, b) => used(b) - used(a)).slice(0, 8)) pills.push(`<button class="pill" data-act="open-playlist" data-id="${esc(p.id)}">${playlistArt(p, '')}<span>${esc(p.name)}</span></button>`);
+  const fresh = allTracks().filter((t) => !t.lastPlayedAt).length;
+  if (fresh > 9 && fresh < S.tracks.size) pills.push(`<button class="pill" data-act="open-list" data-key="new">${icon('sparkle')}Sin escuchar</button>`);
+  return `<div class="pills">${pills.join('')}</div>`;
+}
+
+VIEWS.home = (e) => {
   const head = `<h1 class="large-title">${greeting()}</h1>`;
   if (!S.tracks.size) return { title: 'Inicio', html: head + banners() + emptyLibrary(), actions: ['settings'] };
-  const all = allTracks();
-  const favCount = all.filter((t) => t.favorite).length;
-  const quick = [];
-  if (favCount) quick.push(`<button data-act="open-favorites"><span class="art fav">${icon('heart-fill')}</span><span class="q">Favoritas</span></button>`);
-  quick.push(`<button data-act="shuffle-everything"><span class="art ph" style="--h:300">${icon('shuffle')}</span><span class="q">Todo en aleatorio</span></button>`);
-  for (const r of S.recent) {
-    if (quick.length >= 6) break;
-    const x = resolveRecent(r);
-    if (x) quick.push(`<button ${x.act}>${x.art}<span class="q">${esc(x.label)}</span></button>`);
-  }
-  for (const p of [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
-    if (quick.length >= 6) break;
-    if (!S.recent.some((r) => r.type === 'playlist' && r.key === p.id)) quick.push(`<button data-act="open-playlist" data-id="${esc(p.id)}">${playlistArt(p, '')}<span class="q">${esc(p.name)}</span></button>`);
-  }
-  if (quick.length % 2) quick.push(`<button data-act="open-list" data-key="added"><span class="art ph" style="--h:200">${icon('clock')}</span><span class="q">Añadido hace poco</span></button>`);
-  const recent = all.filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 15);
-  const added = sortedSongs('added').slice(0, 15);
-  const top = all.filter((t) => t.playCount >= 2).sort((a, b) => b.playCount - a.playCount).slice(0, 15);
-  const albums = [...S.albums.values()].sort((a, b) => b.added - a.added).slice(0, 12);
-  const artists = [...S.artists.values()].sort((a, b) => b.plays - a.plays || b.ids.length - a.ids.length || collator.compare(a.name, b.name)).slice(0, 12);
-  registerList('recent', recent.map((t) => t.id), 'Escuchado hace poco', null);
-  registerList('added', added.map((t) => t.id), 'Añadido hace poco', null);
-  registerList('top', top.map((t) => t.id), 'Lo que más escuchas', null);
-  const html = head + banners()
-    + `<div class="quick">${quick.join('')}</div>`
-    + shelf('Escuchado hace poco', recent.map((t, i) => trackTile(t, i, 'recent')))
-    + shelf('Añadido hace poco', added.map((t, i) => trackTile(t, i, 'added')), '<button data-act="open-list" data-key="added">Ver todo</button>')
-    + shelf('Lo que más escuchas', top.map((t, i) => trackTile(t, i, 'top')))
-    + shelf('Álbumes', albums.map(albumTile), S.albums.size > 12 ? '<button data-act="seg-jump" data-seg="albums">Ver todo</button>' : '')
-    + shelf('Artistas', artists.map(artistTile), S.artists.size > 12 ? '<button data-act="seg-jump" data-seg="artists">Ver todo</button>' : '');
+  const { order, off, shut } = homeState();
+  const html = `${head}${banners()}${homePills()}${order.filter((k) => !off.includes(k)).map((k) => homeSection(k, e, shut.includes(k))).join('')}
+    <div class="home-foot"><div class="vz-home">${vzHome()}</div><button class="quiet" data-act="home-edit">Organizar Inicio</button></div>`;
   return { title: 'Inicio', html, actions: ['add', 'settings'] };
 };
+
+// Qué apartados se ven y en qué orden.
+function homeSheet() {
+  const { order, off } = homeState();
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Organizar Inicio</h3><p>Arrastra para cambiar el orden</p></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
+    <div class="sheet-body"><div class="list editing home-order">${order.map((k, i) => `<div class="row" data-k="o-${k}"><label class="switch"><input type="checkbox" switch data-home="${k}"${off.includes(k) ? '' : ' checked'} aria-label="${HOME[k]}"><span></span></label><div class="meta"><div class="t1"><span>${HOME[k]}</span></div></div>
+      <span class="reorder"><button class="sr" data-act="home-move" data-d="-1" data-i="${i}" aria-label="Subir ${HOME[k]}"${i ? '' : ' disabled'}></button><button class="sr" data-act="home-move" data-d="1" data-i="${i}" aria-label="Bajar ${HOME[k]}"${i < order.length - 1 ? '' : ' disabled'}></button><span class="grip">${icon('grip')}</span></span></div>`).join('')}</div></div>`, { kind: 'home' });
+}
+function moveHome(from, to) {
+  const { order } = homeState();
+  if (to < 0 || to >= order.length) return;
+  order.splice(to, 0, ...order.splice(from, 1));
+  setHome({ order });
+  NAV.stacks.home[0].stale = true;
+  homeSheet();
+  if (shown?.v === 'home') refresh();
+}
 
 VIEWS.search = (e) => ({
   title: 'Buscar',
@@ -3201,20 +3556,33 @@ VIEWS.search = (e) => ({
 
 const searchText = memo((id) => {
   const t = S.tracks.get(id);
-  return t ? plainFold(`${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${t.genre}`) : '';
+  return t ? plainFold(`${t.title} ${t.artist} ${t.album} ${t.albumArtist} ${kindOf(t) ? genre(kindOf(t)).name : ''}`) : '';
 });
 const trackSearchText = (t) => searchText(t.id);
 
+// Cuántas canciones hay de cada versión (aceleradas, remixes…) y en cada idioma.
+const versionLists = memo(() => {
+  const m = new Map(VERSIONS.map(([id]) => [id, []]));
+  for (const t of S.tracks.values()) for (const v of versionsOf(t)) m.get(v).push(t.id);
+  return m;
+});
+const langLists = memo(() => {
+  const m = new Map(Object.keys(LANGS).map((id) => [id, []]));
+  for (const t of S.tracks.values()) m.get(t.lang)?.push(t.id);
+  return m;
+});
+
+// Otras formas de recorrer la biblioteca. Los tipos de música están en Inicio y en Biblioteca.
 function explore() {
-  const genres = [...S.genres.values()].sort((a, b) => b.ids.length - a.ids.length).slice(0, 20);
-  const without = allTracks().filter(noLyrics).length;
-  const tiles = [
-    '<button class="genre" style="--h:200" data-act="open-list" data-key="added">Añadido hace poco</button>',
-    '<button class="genre" style="--h:20" data-act="open-list" data-key="top">Más escuchadas</button>',
-    `<button class="genre" style="--h:280" data-act="open-list" data-key="nolyrics">Sin letra<small>${plural(without, 'canción', 'canciones')}</small></button>`,
-    ...genres.map((g) => `<button class="genre" style="--h:${hue(g.name)}" data-act="open-genre" data-key="${esc(g.key)}">${esc(g.name)}<small>${plural(g.ids.length, 'canción', 'canciones')}</small></button>`),
-  ];
-  return `<div data-k="explore"><div class="section-head"><h2>Explorar</h2></div><div class="genres">${tiles.join('')}</div></div>`;
+  const all = allTracks();
+  const tag = (key, name, n) => (n ? `<button class="tag" data-act="open-list" data-key="${key}">${esc(name)}<small>${nf.format(n)}</small></button>` : '');
+  const group = (title, tags) => { const html = tags.join(''); return html ? `<h2 class="tags-title">${title}</h2><div class="tags">${html}</div>` : ''; };
+  const count = (key) => SMART[key].get().length;
+  return `<div data-k="explore" class="explore">
+    ${group('Tu música', [tag('new', 'Sin escuchar', count('new')), tag('top', 'Más escuchadas', count('top')), tag('old', 'Hace tiempo que no suenan', count('old')), tag('added', 'Añadidas hace poco', count('added')), tag('nolyrics', 'Sin letra', all.filter(noLyrics).length)])}
+    ${group('Versiones', VERSIONS.map(([id, name]) => tag(`v:${id}`, name, versionLists().get(id).length)))}
+    ${group('Idioma', Object.entries(LANGS).map(([id, name]) => [id, name, langLists().get(id).length]).sort((a, b) => b[2] - a[2]).map(([id, name, n]) => tag(`l:${id}`, name, n)))}
+  </div>`;
 }
 
 // e.q: lo escrito. e.inLyrics: coincidencias dentro de las letras (llegan un instante después).
@@ -3236,13 +3604,15 @@ function searchResults(e) {
   const artists = [...S.artists.values()].filter((a) => fold(a.name).includes(q)).slice(0, 10);
   const albums = [...S.albums.values()].filter((a) => has(fold(`${a.name} ${a.artist}`))).slice(0, 10);
   const lists = [...S.playlists.values()].filter((p) => fold(p.name).includes(q));
+  const kinds = q.length > 1 ? sortedKinds().filter((g) => g.key && fold(g.name).split(' ').some((w) => w.startsWith(q))) : [];
   const lyr = (e.inLyrics?.q === qRaw ? e.inLyrics.found : e.inLyrics?.found || []).map(([id, s]) => [S.tracks.get(id), s]).filter(([t]) => t);
   const waiting = flat(qRaw).length >= 3 && e.inLyrics?.q !== qRaw;
-  if (!songs.length && !artists.length && !albums.length && !lists.length && !lyr.length) {
+  if (!songs.length && !artists.length && !albums.length && !lists.length && !kinds.length && !lyr.length) {
     if (waiting) return '';
     return `<div class="empty"><h2>Sin resultados para «${esc(qRaw.trim())}»</h2><p>Prueba con otra palabra o escribe una frase de la letra.</p></div>`;
   }
   let html = '';
+  if (kinds.length) html += `<div class="list" data-k="s-kinds">${kinds.map(kindRow).join('')}</div>`;
   if (artists.length) html += shelf('Artistas', artists.map(artistTile));
   if (albums.length) html += shelf('Álbumes', albums.map(albumTile));
   if (songs.length) html += `<section data-k="s-songs"><div class="section-head"><h2>Canciones</h2></div>${trackList(songs, 'sr', `Búsqueda «${qRaw.trim()}»`, null)}</section>`;
@@ -3290,53 +3660,82 @@ function playlistRow(p) {
   return `<div class="row" data-act="open-playlist" data-id="${esc(p.id)}">${playlistArt(p, '')}<div class="meta"><div class="t1"><span>${esc(p.name)}</span></div><div class="t2">${plural(p.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
 }
 
+const kindRow = (g) => `<div class="row" data-act="open-kind" data-key="${g.key}"><span class="art kind-art" style="--c:${g.color}">${wave(g)}</span><div class="meta"><div class="t1"><span>${esc(g.name)}</span></div><div class="t2">${plural(g.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
+// Los álbumes de verdad. Cuando casi todo son canciones sueltas, un álbum por cada una solo estorba.
+const realAlbums = memo(() => sortedAlbums().filter((a) => a.ids.length > 1));
+const singles = memo(() => sortedSongs('title').filter((t) => { const a = S.albums.get(albumKeyOf(t)); return !a || a.ids.length < 2; }));
+
+const LIB = [['kinds', 'Tipos'], ['songs', 'Canciones'], ['artists', 'Artistas'], ['albums', 'Álbumes'], ['playlists', 'Listas']];
+const libSeg = (e) => (LIB.some(([k]) => k === (e.seg || S.settings.lib)) ? e.seg || S.settings.lib : 'kinds');
+// Dos vistas de lo mismo: lo que tiene varias canciones y lo que solo tiene una. Lo segundo suele ser casi todo y taparía lo primero.
+function halves(e, [name1, n1], [name2, n2]) {
+  if (!n1 || !n2) return '';
+  const alone = !!e.alone;
+  return `<div class="seg halves"><button data-act="lib-half" data-v="" class="${alone ? '' : 'on'}">${name1}<small>${nf.format(n1)}</small></button><button data-act="lib-half" data-v="1" class="${alone ? 'on' : ''}">${name2}<small>${nf.format(n2)}</small></button></div>`;
+}
+
 VIEWS.library = (e) => {
-  const seg = e.seg || 'playlists';
-  const chips = [['playlists', 'Listas'], ['songs', 'Canciones'], ['albums', 'Álbumes'], ['artists', 'Artistas']]
-    .map(([k, l]) => `<button class="chip${seg === k ? ' on' : ''}" data-act="seg" data-seg="${k}">${l}</button>`).join('');
+  const seg = libSeg(e);
+  const chips = LIB.map(([k, l]) => `<button class="chip${seg === k ? ' on' : ''}" data-act="seg" data-seg="${k}">${l}</button>`).join('');
   let body = '';
   if (!S.tracks.size && seg !== 'playlists') body = emptyLibrary();
-  else if (seg === 'playlists') {
+  else if (seg === 'kinds') {
+    const left = kindLeft();
+    body = `${kindBoard()}<p class="note kinds-note">${left ? `${left}. ` : ''}${S.settings.kinds ? 'Onda las ordena sola. Si una canción no está donde toca, mantenla pulsada y elige «Tipo de música».' : 'Actívalo en Ajustes, «Ordenar por tipo de música».'}</p>`;
+  } else if (seg === 'playlists') {
     const favs = allTracks().filter((t) => t.favorite).length;
     const lists = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt);
     body = `<div class="list">
       <div class="row" data-act="new-playlist"><span class="art ph" style="--h:220">${icon('plus')}</span><div class="meta"><div class="t1"><span>Nueva lista</span></div></div></div>
-      <div class="row" data-act="open-favorites"><span class="art" style="background:linear-gradient(140deg,var(--accent),#6a3df0);display:grid;place-items:center;color:#fff">${icon('heart-fill')}</span><div class="meta"><div class="t1"><span>Favoritas</span></div><div class="t2">${plural(favs, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>
+      <div class="row" data-act="open-favorites"><span class="art fav-art">${icon('heart-fill')}</span><div class="meta"><div class="t1"><span>Favoritas</span></div><div class="t2">${plural(favs, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>
       ${lists.map(playlistRow).join('')}
     </div>`;
     if (!S.tracks.size) body += emptyLibrary();
   } else if (seg === 'songs') {
     const songs = sortedSongs();
-    const index = songIndex(songs);
-    body = `${index}${playButtons('lib')}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>`
-      + trackList(songs, 'lib', 'Canciones', { type: 'songs' });
+    const names = betterNames().length;
+    const tip = names > 4 ? `<button class="tip" data-act="open-names">${icon('edit')}<span class="grow">Arreglar títulos y artistas<small>Onda ha reconocido ${plural(names, 'canción', 'canciones')} con el nombre del vídeo o del canal.</small></span>${icon('back', 'chev')}</button>` : '';
+    body = `${songIndex(songs)}${playButtons('lib')}${tip}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>`
+      + trackList(songs, 'lib', 'Canciones', { type: 'songs' }, S.settings.songSort === 'plays' ? (t) => ({ extra: SONGS.top.right(t) }) : {});
   } else if (seg === 'albums') {
-    const albums = sortedAlbums();
-    body = albums.length ? tileGrid(albums, albumTile) : '<p class="note">Las canciones sin álbum en sus datos aparecen en Canciones.</p>';
+    const albums = realAlbums();
+    const one = singles();
+    const alone = one.length && (e.alone || !albums.length);
+    body = halves(e, ['Álbumes', albums.length], ['Canciones sueltas', one.length])
+      + (!albums.length && one.length ? '<p class="note half-note">Ningún álbum tiene más de una canción. Estas son todas sueltas.</p>' : '')
+      + (alone ? songIndex(one, 'title') + trackList(one, 'alone', 'Canciones sueltas', null) : tileGrid(albums, albumTile));
   } else if (seg === 'artists') {
-    const artists = sortedArtists();
+    // Los que tienen varias canciones, del que más al que menos; los que solo tienen una, por orden alfabético.
+    const all = sortedArtists();
+    const many = all.filter((a) => a.ids.length > 1).sort((a, b) => b.ids.length - a.ids.length);
+    const one = all.filter((a) => a.ids.length < 2);
+    const alone = one.length && (e.alone || !many.length);
+    const list = alone ? one : many;
     const row = (i) => {
-      const a = artists[i];
-      return `<div class="row artist" data-act="open-artist" data-key="${esc(a.key)}">${artHTML(a, 'round', a.name)}<div class="meta"><div class="t1"><span>${esc(a.name)}</span></div><div class="t2">${plural(a.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
+      const a = list[i];
+      return `<div class="row artist" data-act="open-artist" data-key="${esc(a.key)}">${artHTML(a, 'round', a.name)}<div class="meta"><div class="t1"><span>${esc(a.name)}</span></div><div class="t2">${alone ? esc(S.tracks.get(a.ids[0]).title) : plural(a.ids.length, 'canción', 'canciones')}</div></div>${icon('back', 'chev')}</div>`;
     };
-    body = longList({ count: artists.length, h: ROW_ARTIST, row });
+    body = halves(e, ['Con varias canciones', many.length], ['Con una', one.length]) + (alone ? letterIndex(one, (a) => a.name) : '') + longList({ count: list.length, h: ROW_ARTIST, row });
   }
-  return { title: 'Biblioteca', html: `<h1 class="large-title">Biblioteca</h1><div class="chips">${chips}</div><div class="lib-body" data-k="seg-${seg}">${body}</div>`, actions: ['add', 'settings'] };
+  return { title: 'Biblioteca', html: `<h1 class="large-title">Biblioteca</h1><div class="chips lib">${chips}</div><div class="lib-body" data-k="seg-${seg}">${body}</div>`, actions: ['add', 'settings'] };
 };
 
 // Índice alfabético: con muchas canciones, deslizar el dedo por el borde lleva directo a la letra.
-function songIndex(songs) {
-  const field = { title: 'title', artist: 'artist', album: 'album' }[S.settings.songSort];
-  if (!field || songs.length < 50) return '';
+function letterIndex(list, name) {
+  if (list.length < 50) return '';
   const marks = [];
   let last = '';
-  songs.forEach((t, i) => {
-    const c = fold(t[field]).trim().charAt(0).toUpperCase();
+  list.forEach((x, i) => {
+    const c = fold(name(x)).trim().charAt(0).toUpperCase();
     const l = /[A-ZÑ]/.test(c) ? c : '#';
     if (l !== last && !marks.some((m) => m[0] === l)) { marks.push([l, i]); last = l; }
   });
   if (marks.length < 4) return '';
   return `<div class="az" data-k="az" data-marks="${esc(JSON.stringify(marks))}" aria-hidden="true">${marks.map(([l]) => `<span>${l}</span>`).join('')}</div>`;
+}
+function songIndex(songs, sort = S.settings.songSort) {
+  const field = { title: 'title', artist: 'artist', album: 'album' }[sort];
+  return field ? letterIndex(songs, (t) => t[field]) : '';
 }
 
 function heroTint(artId) {
@@ -3349,7 +3748,7 @@ VIEWS.album = (e) => {
   if (!a) return { title: 'Álbum', html: '<div class="empty"><h2>Este álbum ya no está en tu biblioteca</h2></div>' };
   const tracks = albumIds(a).map((id) => S.tracks.get(id));
   const numbered = tracks.every((t) => t.trackNo);
-  const artistKey = artistKeyOf(primaryArtist(a.artist) || a.artist);
+  const artistKey = artistKeyOf(S.artists.has(artistKeyOf(a.artist)) ? a.artist : splitArtists(a.artist)[0] || a.artist);
   const html = `<div class="hero"${heroTint(a.artId)}>
       ${artHTML(a, 'cover big', a.name)}
       <h1>${esc(a.name)}</h1>
@@ -3367,19 +3766,19 @@ VIEWS.artist = (e) => {
   if (!a) return { title: 'Artista', html: '<div class="empty"><h2>Este artista ya no está en tu biblioteca</h2></div>' };
   const tracks = a.ids.map((id) => S.tracks.get(id));
   const mine = new Set(a.ids);
-  const popular = tracks.filter((t) => t.playCount > 0).sort((x, y) => y.playCount - x.playCount).slice(0, 5);
-  const albums = [...S.albums.values()].filter((al) => al.ids.some((id) => mine.has(id))).sort((x, y) => (y.year || 0) - (x.year || 0));
+  const popular = tracks.filter((t) => heardOf(t) >= 60).sort((x, y) => heardOf(y) - heardOf(x)).slice(0, 5);
+  const albums = realAlbums().filter((al) => al.ids.some((id) => mine.has(id))).sort((x, y) => (y.year || 0) - (x.year || 0));
   const all = tracks.slice().sort((x, y) => collator.compare(x.album || '~', y.album || '~') || (x.trackNo || 0) - (y.trackNo || 0) || collator.compare(x.title, y.title));
   let html = `<div class="hero"${heroTint(a.artId)}>
       ${artHTML(a, 'cover round big', a.name)}
       <h1>${esc(a.name)}</h1>
-      <div class="meta-line">${plural(tracks.length, 'canción', 'canciones')} en tu biblioteca</div>
+      <div class="meta-line">${plural(tracks.length, 'canción', 'canciones')}${popular.length ? ` · ${fmtHeard(tracks.reduce((n, t) => n + heardOf(t), 0))} escuchadas` : ' en tu biblioteca'}</div>
       ${playButtons('v')}
     </div>`;
   registerList('v', all.map((t) => t.id), a.name, { type: 'artist', key: a.key });
-  if (popular.length >= 3 && tracks.length > 6) html += `<div class="section-head"><h2>Lo que más escuchas</h2></div>${trackList(popular, 'pop', a.name, { type: 'artist', key: a.key })}`;
+  if (popular.length >= 3 && tracks.length > 6) html += `<div class="section-head"><h2>Lo que más escuchas</h2></div>${trackList(popular, 'pop', a.name, { type: 'artist', key: a.key }, (t) => ({ sub: t.duration ? fmtTime(t.duration) : '', extra: SONGS.top.right(t) }))}`;
   if (albums.length) html += shelf('Álbumes', albums.map(albumTile));
-  html += `<div class="section-head"><h2>Canciones</h2></div>${trackList(all, 'v', a.name, { type: 'artist', key: a.key }, (t) => ({ sub: t.album || t.artist }))}`;
+  html += `<div class="section-head"><h2>Canciones</h2></div>${trackList(all, 'v', a.name, { type: 'artist', key: a.key }, (t) => ({ sub: [realAlbums().includes(S.albums.get(albumKeyOf(t))) ? t.album : whoOf(t).length > 1 ? artistOf(t) : '', t.duration ? fmtTime(t.duration) : ''].filter(Boolean).join(' · ') }))}`;
   return { title: a.name, html, actions: [['artist-menu', a.key]] };
 };
 
@@ -3419,26 +3818,48 @@ VIEWS.favorites = () => {
   return { title: 'Favoritas', html };
 };
 
+// Un tipo de música: su color, su onda y sus canciones. Con muchas, se pueden ver solo las aceleradas, las de un idioma…
 VIEWS.genre = (e) => {
   const g = S.genres.get(e.key);
-  if (!g) return { title: 'Género', html: '<div class="empty"><h2>No hay canciones de este género</h2></div>' };
-  const tracks = g.ids.map((id) => S.tracks.get(id)).sort(byAdded);
-  return {
-    title: g.name,
-    html: `<h1 class="large-title">${esc(g.name)}</h1><p class="note" style="margin:-6px 16px 12px">${plural(tracks.length, 'canción', 'canciones')}</p>${playButtons('v')}${trackList(tracks, 'v', g.name, { type: 'genre', key: g.key })}`,
-  };
+  if (!g) return { title: genre(e.key).name, html: `<h1 class="large-title">${esc(genre(e.key).name)}</h1><p class="note">${e.key ? 'Ya no hay canciones de este tipo.' : 'Todas las canciones están ordenadas.'}</p>` };
+  const has = new Set(g.ids);
+  const cuts = [...VERSIONS.map(([id, name]) => [`v:${id}`, name, versionLists().get(id)]), ...Object.entries(LANGS).map(([id, name]) => [`l:${id}`, name, langLists().get(id)])]
+    .map(([k, name, ids]) => [k, name, ids.filter((id) => has.has(id))]).filter(([k, , ids]) => ids.length > 2 && ids.length < g.ids.length * (k[0] === 'l' ? 0.9 : 1));
+  const cut = cuts.find(([k]) => k === e.cut);
+  const ids = new Set(cut ? cut[2] : g.ids);
+  const tracks = sortedSongs().filter((t) => ids.has(t.id));
+  const heard = g.ids.reduce((n, id) => n + heardOf(S.tracks.get(id)), 0);
+  const chips = cuts.length ? `<div class="chips">${[['', 'Todas', g.ids], ...cuts].map(([k, name, l]) => `<button class="chip${(e.cut || '') === k ? ' on' : ''}" data-act="kind-cut" data-key="${k}">${name}<small>${nf.format(l.length)}</small></button>`).join('')}</div>` : '';
+  const html = `<div class="kind-hero" style="--c:${g.color}">${wave(g)}
+      <h1>${esc(g.name)}</h1>
+      <p>${plural(g.ids.length, 'canción', 'canciones')} · ${fmtTotal(g.secs)}${heard >= 60 ? `<br>${fmtHeard(heard)} escuchadas` : ''}</p>
+    </div>
+    ${songIndex(tracks)}${playButtons('v')}${g.key ? '' : `<p class="note" style="margin-bottom:12px">${kindLeft() || 'Onda aún no sabe de qué tipo son.'} Mantén pulsada una canción y elige «Tipo de música» para ponerla en su sitio.</p>`}${chips}
+    <div class="toolbar"><span>${cut ? plural(tracks.length, 'canción', 'canciones') : 'Canciones'}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>
+    ${trackList(tracks, 'v', cut ? `${g.name}, ${cut[1].toLowerCase()}` : g.name, { type: 'genre', key: g.key }, S.settings.songSort === 'plays' ? (t) => ({ extra: SONGS.top.right(t) }) : {})}`;
+  return { title: g.name, html, actions: [['kind-menu', g.key]] };
 };
 
+const LONG_AGO = 45 * 864e5;
 const SMART = {
-  added: { title: 'Añadido hace poco', get: () => sortedSongs('added').slice(0, 100) },
-  top: { title: 'Más escuchadas', get: () => allTracks().filter((t) => t.playCount > 0).sort((a, b) => b.playCount - a.playCount).slice(0, 100) },
-  recent: { title: 'Escuchado hace poco', get: () => allTracks().filter((t) => t.lastPlayedAt).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 100) },
+  added: { title: HOME.added, get: SONGS.added.get },
+  top: { title: HOME.top, get: mostHeard },
+  recent: { title: HOME.recent, get: playedLast },
+  new: { title: 'Sin escuchar', get: () => allTracks().filter((t) => !t.lastPlayedAt).sort(byAdded) },
+  old: { title: 'Hace tiempo que no suenan', get: () => allTracks().filter((t) => t.lastPlayedAt && Date.now() - t.lastPlayedAt > LONG_AGO).sort((a, b) => heardOf(b) - heardOf(a)) },
   nolyrics: { title: 'Sin letra', get: () => allTracks().filter(noLyrics).sort(byAdded) },
   check: { title: 'Letras por repasar', get: () => allTracks().filter(vzDoubt).sort((a, b) => (a.voz.ok - b.voz.ok) || (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || byAdded(a, b)) },
 };
+// También las de una versión («v:slowed») y las de un idioma («l:es»).
+function smartOf(key) {
+  if (SMART[key]) return SMART[key];
+  const [kind, id] = String(key).split(':');
+  const name = kind === 'v' ? VERSIONS.find((v) => v[0] === id)?.[1] : LANGS[id];
+  return name ? { title: name, get: () => ((kind === 'v' ? versionLists() : langLists()).get(id) || []).map((x) => S.tracks.get(x)).sort(byAdded) } : SMART.added;
+}
 
 VIEWS.list = (e) => {
-  const def = SMART[e.key] || SMART.added;
+  const def = smartOf(e.key);
   const tracks = def.get();
   let extra = '';
   if (e.key === 'nolyrics' && tracks.length) extra = `<div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
@@ -3446,7 +3867,7 @@ VIEWS.list = (e) => {
   const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : e.key === 'check' ? 'Ninguna. Las letras revisadas coinciden con lo que se canta.' : 'No hay canciones aquí todavía.'}</p>`;
   return {
     title: def.title,
-    html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t) => ({ sub: e.key === 'top' ? `${t.artist || 'Artista desconocido'}, ${plural(t.playCount, 'vez', 'veces')}` : e.key === 'check' ? vzWhy(t) : null }))}`,
+    html: `<h1 class="large-title">${esc(def.title)}</h1>${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t, i) => (SONGS[e.key] ? { sub: e.key === 'added' ? null : subLong(t), extra: SONGS[e.key].right(t), ...(e.key === 'top' ? { lead: `<span class="rank">${i + 1}</span>${artHTML(t)}`, share: heardOf(t) / heardOf(tracks[0]) } : {}) } : { sub: e.key === 'check' ? vzWhy(t) : null }))}`,
   };
 };
 
@@ -3748,6 +4169,7 @@ async function renameTracks(list, how) {
   for (const t of list) how(t);
   await DB.batch(['tracks'], (s) => list.forEach((t) => s('tracks').put(t)));
   rebuild();
+  soonKinds(500);
   if (now && list.includes(now)) { updatePlayerUI(); updateMini(); setMediaSession(now); }
   render();
 }
@@ -3779,6 +4201,7 @@ VIEWS.settings = () => {
       ${CAN_BRING ? `<button class="cell action" data-act="bring">${icon('note')}<span class="grow">Traer tu música de Lark Player<small>${IS_IOS ? 'Toda de una vez y sin ordenador.' : 'Toda de una vez.'}</small></span>${icon('back', 'chev')}</button>` : ''}
       ${CAN_LINK_FOLDER ? '' : `<label class="cell"><span class="grow">Borrar los originales al importar<small>Con un atajo del iPhone. Solo se borran los archivos que ya están en Onda.</small></span><select data-setting="cleanup">${[['off', 'No'], ['ask', 'Preguntar'], ['auto', 'Siempre']].map(([k, l]) => `<option value="${k}"${st.cleanup === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
            <button class="cell action" data-act="cleanup-help"><span class="grow">Crear el atajo para borrar</span></button>`}
+      ${sw('kinds', 'Ordenar por tipo de música', 'Por quién canta, el título y el idioma. Las dudosas se consultan en Deezer e iTunes por su título y artista y, si no están, Onda las escucha.')}
       ${names || fixed ? `<button class="cell action" data-act="open-names">${icon('edit')}<span class="grow">${names ? 'Arreglar títulos y artistas<small>Los de los vídeos y canales, por los de verdad.</small>' : 'Títulos y artistas arreglados'}</span><span class="val">${nf.format(names || fixed)}</span>${icon('back', 'chev')}</button>` : ''}
     </div>
     <p class="note" style="margin:6px 32px 0">${IS_IOS ? 'En iPhone, las canciones y carpetas se eligen desde la app Archivos.' : IS_ANDROID ? 'Con la app instalada, también puedes compartir canciones con Onda desde otras apps. Android no deja vincular la carpeta Descargas entera: usa una subcarpeta o Música.' : CAN_LINK_FOLDER ? 'Puedes arrastrar a esta ventana archivos de audio, o una carpeta para vincularla.' : 'Puedes arrastrar a esta ventana archivos de audio o una carpeta entera.'}</p>
@@ -3842,7 +4265,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.6. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.7. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -3919,7 +4342,6 @@ const pl = $('#player');
 const mini = $('#mini');
 const miniIn = $('.mini-in');
 const miniFill = $('.mini-progress span');
-const unknownArtist = (t) => t.artist || 'Artista desconocido';
 
 // Cambia un texto con un pequeño desplazamiento en el sentido del salto (dir: 1 siguiente, -1 anterior, 0 sin animar).
 function setText(el, text, dir = 0) {
@@ -3944,7 +4366,7 @@ function updateMini(dir = 0) {
     hydrateNow(art);
   }
   $('.mini-title').textContent = t.title;
-  $('.mini-artist').textContent = unknownArtist(t);
+  $('.mini-artist').textContent = artistOf(t);
   if (live) spring(miniIn, { x: [dir * 46, 0], o: [0, 1] }, SPRING.page);
   else if (!was && !document.hidden && dir) spring(mini, { y: [90, 0], o: [0, 1] }, SPRING.sheet);
 }
@@ -3983,9 +4405,9 @@ function updatePlayerUI(dir = 0) {
   pl.dataset.id = t.id;
   const live = change && playerOpen && !document.hidden && !calm() ? dir : 0;
   setTitle(t.title, live);
-  setText($('.p-artist'), unknownArtist(t), live);
+  setText($('.p-artist'), artistOf(t), live);
   setText($('.p-compact-title'), t.title, live);
-  setText($('.p-compact-artist'), unknownArtist(t), live);
+  setText($('.p-compact-artist'), artistOf(t), live);
   paintContext();
   setCover(t, live);
   const small = $('.p-compact-art');
@@ -4864,7 +5286,7 @@ function dragSheet(s) {
   const scroller = (ev) => { const b = ev.target.closest('.sheet-body'); return b && b.scrollHeight > b.clientHeight + 1 ? b : null; };
   drag(s.box, {
     axis: 'y',
-    can: (ev) => sheet === s && !calm() && !ev.target.closest('input, textarea, select'),
+    can: (ev) => sheet === s && !calm() && !ev.target.closest('input, textarea, select, .grip, .switch'),
     early: ({ dy, ev }) => { const b = scroller(ev); return !!b && dy > 0 && b.scrollTop <= 0; },
     start({ dy, ev }) {
       const b = scroller(ev);
@@ -4891,7 +5313,7 @@ function dragSheet(s) {
 }
 
 function sheetHead(t) {
-  return `<div class="sheet-head">${artHTML(t)}<div class="grow"><h3>${esc(t.title)}</h3><p>${esc(t.artist || 'Artista desconocido')}</p></div></div>`;
+  return `<div class="sheet-head">${artHTML(t)}<div class="grow"><h3>${esc(t.title)}</h3><p>${esc(artistOf(t))}</p></div></div>`;
 }
 function sheetItem(ic, label, act, data = {}, cls = '', sub = '') {
   const attrs = Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('');
@@ -5015,8 +5437,9 @@ function openTrackMenu(id, listKey) {
     sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id }),
     sheetItem(t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Quitar de Favoritas' : 'Añadir a Favoritas', 'tm-fav', { id }),
     albumKey && S.albums.has(albumKey) ? sheetItem('disc', 'Ir al álbum', 'tm-album', { key: albumKey }) : '',
-    t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryArtist(t.artist)) }) : '',
+    t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryOf(t)) }) : '',
     sheetItem('lyrics', 'Ver la letra', 'tm-lyrics', { id }),
+    sheetItem('wave', 'Tipo de música', 'tm-kind', { id }, '', genre(kindOf(t)).name),
     sheetItem('edit', 'Editar información', 'tm-edit', { id }),
     inPlaylist ? sheetItem('close', 'Quitar de esta lista', 'tm-remove-pl', { i: (e.lists?.get('v')?.ids || []).indexOf(id) }) : '',
     sheetItem('trash', 'Eliminar de la biblioteca', 'tm-delete', { id }, 'danger'),
@@ -5073,7 +5496,7 @@ function editInfoSheet(id) {
     ${f('artist', 'Artista', t.artist)}
     ${f('album', 'Álbum', t.album)}
     ${f('albumArtist', 'Artista del álbum', t.albumArtist)}
-    ${f('genre', 'Género', t.genre)}
+    <label class="field"><span>Tipo de música</span><select name="kind"><option value="">${t.gen?.k ? `${esc(genre(t.gen.k).name)} (lo ha decidido Onda)` : 'Que lo decida Onda'}</option>${[...GENRES.values()].map((g) => `<option value="${g.id}"${t.kind === g.id ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
     ${f('year', 'Año', t.year || '', 'number')}
     ${f('trackNo', 'Número de pista', t.trackNo || '', 'number')}
     <div class="actions" style="padding:0"><button type="button" class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn primary">Guardar</button></div>
@@ -5306,7 +5729,7 @@ function queueSheet() {
   const upNext = P.upNext.map((id) => S.tracks.get(id)).filter(Boolean);
   const after = [];
   for (let i = P.idx + 1; i < P.ctx.length; i++) { const x = S.tracks.get(P.ctx[i]); if (x) after.push([i, x]); }
-  const row = (x, extra, act, data) => `<div class="row" data-act="${act}" data-id="${x.id}" ${data}>${artHTML(x)}<div class="meta"><div class="t1"><span>${esc(x.title)}</span></div><div class="t2"><span>${esc(unknownArtist(x))}</span></div></div>${extra}</div>`;
+  const row = (x, extra, act, data) => `<div class="row" data-act="${act}" data-id="${x.id}" ${data}>${artHTML(x)}<div class="meta"><div class="t1"><span>${esc(x.title)}</span></div><div class="t2"><span>${esc(artistOf(x))}</span></div></div>${extra}</div>`;
   const nextRow = ([i, x]) => row(x, '', 'q-play', `data-i="${i}"`);
   openSheet(`<div class="sheet-head"><div class="grow"><h3>Cola</h3><p>${P.shuffle ? 'Aleatorio activado' : 'En orden'}${P.repeat !== 'off' ? (P.repeat === 'one' ? ', repitiendo esta canción' : ', repitiendo') : ''}</p></div></div>
     <div class="sheet-body">
@@ -5331,15 +5754,36 @@ function collectionMenu(kind, key) {
   let name = '';
   if (kind === 'album') { const a = S.albums.get(key); if (!a) return; ids = a.ids; name = a.name; }
   if (kind === 'artist') { const a = S.artists.get(key); if (!a) return; ids = a.ids; name = a.name; }
+  if (kind === 'kind') { const g = S.genres.get(key); if (!g) return; ids = g.ids; name = g.name; }
   collectionIds = ids;
   openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(name)}</h3><p>${plural(ids.length, 'canción', 'canciones')}</p></div></div><div class="sheet-body">
     ${sheetItem('play-next', 'Reproducir a continuación', 'col-next')}
     ${sheetItem('queue', 'Añadir a la cola', 'col-queue')}
     ${sheetItem('list-plus', 'Añadir a una lista', 'col-playlist')}
+    ${kind === 'artist' ? sheetItem('wave', 'Tipo de música', 'col-kind', {}, '', kindsOf(ids)) : ''}
     ${kind === 'album' ? sheetItem('trash', 'Eliminar el álbum de la biblioteca', 'col-delete', {}, 'danger') : ''}
   </div>`);
 }
 let collectionIds = [];
+// Los tipos de unas canciones, del que más al que menos.
+const kindsOf = (ids) => [...new Set(ids.map((id) => kindOf(S.tracks.get(id))))].map((k) => genre(k).name).slice(0, 3).join(', ');
+
+// Elegir a mano el tipo de una o varias canciones.
+const KIND_WHY = { artist: 'por quién la canta', title: 'por su título', tag: 'por los datos del archivo', web: 'por lo que dicen los catálogos de música', ear: 'por cómo suena', lang: 'por el idioma', mine: 'por otras de este artista que has puesto ahí' };
+let kindIds = [];
+function kindSheet(ids) {
+  kindIds = ids;
+  const list = ids.map((id) => S.tracks.get(id)).filter(Boolean);
+  if (!list.length) return;
+  const [t] = list;
+  const now = list.every((x) => kindOf(x) === kindOf(t)) ? kindOf(t) : null;
+  const mine = list.some((x) => x.kind);
+  const why = list.length > 1 ? plural(list.length, 'canción', 'canciones') : t.kind ? 'Lo has elegido tú' : t.gen?.k ? `Onda la ha puesto en ${genre(t.gen.k).name}${KIND_WHY[t.gen.by] ? ` ${KIND_WHY[t.gen.by]}` : ''}` : 'Onda aún no sabe de qué tipo es';
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>${list.length > 1 ? 'Tipo de música' : esc(t.title)}</h3><p>${why}</p></div></div><div class="sheet-body">
+    ${mine ? sheetItem('sparkle', 'Que lo decida Onda', 'kind-set', { kind: '' }) : ''}
+    <div class="kind-pick">${[...GENRES.values()].map((g) => `<button class="kind${now === g.id ? ' on' : ''}" data-act="kind-set" data-kind="${g.id}" style="--c:${g.color}">${wave(g)}<span class="k1">${esc(g.short)}</span></button>`).join('')}</div>
+  </div>`, { kind: 'kind' });
+}
 
 function playlistMenu(id) {
   const p = S.playlists.get(id);
@@ -5367,7 +5811,7 @@ function songPicker(pid) {
     h: ROW,
     row: (i) => {
       const t = list[i];
-      return `<div class="row check${pickSel.has(t.id) ? ' on' : ''}" data-act="pick-toggle" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1"><span>${esc(t.title)}</span></div><div class="t2"><span>${esc(unknownArtist(t))}</span></div></div><span class="tick">${icon('check')}</span></div>`;
+      return `<div class="row check${pickSel.has(t.id) ? ' on' : ''}" data-act="pick-toggle" data-id="${t.id}">${artHTML(t)}<div class="meta"><div class="t1"><span>${esc(t.title)}</span></div><div class="t2"><span>${esc(artistOf(t))}</span></div></div><span class="tick">${icon('check')}</span></div>`;
     },
   }) : `<p class="note">${songs.length ? 'No hay canciones con ese nombre.' : 'Todas tus canciones ya están en esta lista.'}</p>`);
   const el = openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir a «${esc(p.name)}»</h3><p id="pick-count">Elige canciones</p></div>
@@ -5482,6 +5926,34 @@ function renderGlide(gone = []) {
   }
 }
 
+// Cambia algo de la pantalla (abrir o cerrar un apartado, enseñar más filas) y hace que lo de debajo se deslice hasta su sitio.
+// sel: los bloques que se pueden mover. gone: lo que va a desaparecer.
+function glide(change, sel, gone = null) {
+  const root = shown.el;
+  if (playerOpen || calm() || document.hidden || isBusy()) { change(); return; }
+  const top = (n) => n.getBoundingClientRect().top;
+  const before = new Map($$(sel, root).map((n) => [n, top(n)]));
+  const rows = new Set($$('.row, .kind-row, .shelf', root));
+  let ghost = null;
+  if (gone) {
+    ghost = gone.cloneNode(true);
+    const y = top(gone) - top(root);
+    Object.assign(ghost.style, { position: 'absolute', left: 0, right: 0, top: `${y}px`, height: `${gone.offsetHeight}px`, zIndex: -1, pointerEvents: 'none' });
+  }
+  change();
+  if (ghost) { root.append(ghost); ghost.style.opacity = 0; fade(ghost, 1, 0, 130).then(() => ghost.remove()); }
+  const moving = new Set();
+  for (const [n, was] of before) {
+    if (!n.isConnected) continue;
+    const now = top(n);
+    if (Math.abs(was - now) < 1 || Math.min(was, now) > window.innerHeight) continue;
+    moving.add(n);
+    if (!moving.has(n.parentElement.closest(sel))) spring(n, { y: [was - now, 0] }, SPRING.page); // si se mueve lo que lo contiene, ya va con él
+  }
+  let i = 0;
+  for (const r of $$('.row, .kind-row, .shelf', root)) if (!rows.has(r) && top(r) < window.innerHeight) fade(r, 0, 1, 200, Math.min(i++ * 14, 160));
+}
+
 async function saveInfo(id, data) {
   const t = S.tracks.get(id);
   if (!t) return;
@@ -5490,13 +5962,14 @@ async function saveInfo(id, data) {
   t.artist = data.artist.trim();
   t.album = data.album.trim();
   t.albumArtist = data.albumArtist.trim();
-  t.genre = data.genre.trim();
+  if (data.kind) t.kind = data.kind; else if (t.kind) { delete t.kind; if (t.gen) t.gen.h = 0; }
   t.year = parseInt(data.year, 10) || null;
   t.trackNo = parseInt(data.trackNo, 10) || null;
   t.edited = true; // lo que escribes aquí manda sobre las etiquetas del archivo
   delete t.was;
   await DB.put('tracks', t);
   rebuild();
+  soonKinds(400);
   toast('Información guardada');
   if (P.cur === id) { updatePlayerUI(); updateMini(); setMediaSession(t); }
   if (before !== `${t.title}|${t.artist}` && (noLyrics(t) || t.lyAI)) {
@@ -5509,8 +5982,8 @@ async function saveInfo(id, data) {
 }
 
 const pluck = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
-const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute'];
-const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought'];
+const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute', 'kind'];
+const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib'];
 
 // Todo menos el audio. names y prints (nombre y huella con los que sale cada canción) solo van cuando también sale la música.
 async function backupData({ names = null, prints = {} } = {}) {
@@ -5523,7 +5996,7 @@ async function backupData({ names = null, prints = {} } = {}) {
     ...(names ? { full: true, settings: pluck(S.settings, COPY_SETTINGS) } : {}),
     tracks: allTracks().map((t) => ({
       key: t.key,
-      ...pluck(t, [...COPY_TAGS, 'favorite', 'favAt', 'playCount', 'lastPlayedAt', 'addedAt', 'lyrics', 'lyV']),
+      ...pluck(t, [...COPY_TAGS, 'favorite', 'favAt', 'playCount', 'heard', 'lastPlayedAt', 'addedAt', 'lyrics', 'lyV']),
       ...(t.lyV ? { lyAt: t.lyAt } : {}),
       ...(names ? { as: names.get(t.id), print: prints[t.id] || undefined } : {}),
     })),
@@ -5598,6 +6071,7 @@ async function applyCopy(data, only = null) {
     t.favorite = !!x.favorite || t.favorite;
     t.favAt = x.favAt || t.favAt;
     t.playCount = Math.max(t.playCount || 0, x.playCount || 0);
+    t.heard = Math.max(heardOf(t), x.heard ?? (x.playCount || 0) * (t.duration || 0));
     t.lastPlayedAt = Math.max(t.lastPlayedAt || 0, x.lastPlayedAt || 0);
     t.addedAt = Math.min(t.addedAt || Infinity, x.addedAt || Infinity);
     if (!Number.isFinite(t.addedAt)) t.addedAt = Date.now();
@@ -5635,6 +6109,7 @@ async function applyCopy(data, only = null) {
   knowCopy(data.exportedAt);
   rebuild();
   render();
+  soonKinds(800);
   const missing = list.length - found.size;
   toast(`Copia importada: ${plural(mine.length, 'canción', 'canciones')} y ${plural(lists, 'lista', 'listas')}${missing ? `. Faltan ${nf.format(missing)}: añádelas y vuelve a importar` : ''}`, { ms: 6000 });
 }
@@ -5661,6 +6136,9 @@ async function wipeAll() {
   toast('Se ha borrado toda la música');
 }
 
+// Que la pastilla elegida se vea entera.
+const showChip = (el) => el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: calm() ? 'auto' : 'smooth' });
+
 function listFrom(el) { return el.closest('.page')?._entry?.lists?.get(el.dataset.list) || { ids: [], name: '' }; }
 
 const ACTIONS = {
@@ -5682,7 +6160,45 @@ const ACTIONS = {
   'open-artist'(el) { go({ v: 'artist', key: el.dataset.key }, el); },
   'open-playlist'(el) { go({ v: 'playlist', id: el.dataset.id }, el); },
   'open-favorites'(el) { go({ v: 'favorites' }, el); },
-  'open-genre'(el) { go({ v: 'genre', key: el.dataset.key }, el); },
+  'open-kind'(el) { go({ v: 'genre', key: el.dataset.key }); },
+  'open-kinds'() { ACTIONS['seg-jump']({ dataset: { seg: 'kinds' } }); },
+  'kind-cut'(el) {
+    const e = topEntry();
+    if ((e.cut || '') === el.dataset.key) return;
+    e.cut = el.dataset.key;
+    refresh();
+    showChip(el);
+    fade($('.list, .vl', e.el) || e.el, 0, 1, 180);
+  },
+  'kind-menu'(el) { collectionMenu('kind', el.dataset.key); },
+  // Inicio
+  'home-fold'(el) {
+    const { key } = el.dataset;
+    const { shut } = homeState();
+    const open = shut.includes(key);
+    setHome({ shut: open ? shut.filter((k) => k !== key) : [...shut, key] });
+    tick(5);
+    glide(refresh, '.sec, .home-foot', open ? null : $('.sec-body', el.closest('.sec')));
+  },
+  'home-more'(el) {
+    const e = topEntry();
+    e.more ||= new Set();
+    if (!e.more.delete(el.dataset.key)) e.more.add(el.dataset.key);
+    glide(refresh, '.sec, .sec-foot, .home-foot');
+    if (!e.more.has(el.dataset.key)) { // al recoger, que no se quede mirando a otra parte
+      const y = $(`[data-k="h-${el.dataset.key}"]`, e.el).getBoundingClientRect().top - bar.el.offsetHeight;
+      if (y < 0) window.scrollBy({ top: y - 8, behavior: calm() ? 'auto' : 'smooth' });
+    }
+  },
+  'home-edit'() { homeSheet(); },
+  'home-move'(el) { const i = Number(el.dataset.i); moveHome(i, i + Number(el.dataset.d)); },
+  'lib-half'(el) {
+    const e = topEntry();
+    if (!!e.alone === !!el.dataset.v) return;
+    e.alone = !!el.dataset.v;
+    refresh();
+    fade($('.lib-body > .vl, .lib-body > .list, .lib-body > div:last-child', e.el) || e.el, 0, 1, 180);
+  },
   'open-list'(el) { go({ v: 'list', key: el.dataset.key }); },
   'open-settings'() { go({ v: 'settings' }); },
   'add-music'() { addMusicSheet(); },
@@ -5818,11 +6334,14 @@ const ACTIONS = {
   },
   'seg'(el) {
     const e = topEntry();
-    const order = ['playlists', 'songs', 'albums', 'artists'];
-    const dir = Math.sign(order.indexOf(el.dataset.seg) - order.indexOf(e.seg || 'playlists'));
+    const order = LIB.map(([k]) => k);
+    const dir = Math.sign(order.indexOf(el.dataset.seg) - order.indexOf(libSeg(e)));
     if (!dir) return;
-    e.seg = el.dataset.seg;
+    e.seg = S.settings.lib = el.dataset.seg; // la próxima vez se abre por donde se dejó
+    e.alone = false;
+    saveSettings();
     refresh();
+    showChip(el);
     const body = $('.lib-body', e.el);
     if (calm()) fade(body, 0, 1, 140);
     else run(body, sample({ response: 0.3, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(dir * 28 * (1 - p)) })));
@@ -5836,7 +6355,7 @@ const ACTIONS = {
     switchTab('library');
   },
   'sort-songs'() { sortSheet(); },
-  async 'set-sort'(el) { S.settings.songSort = el.dataset.sort; saveSettings(); await closeSheet(); render(); fade($('.lib-body', topEntry().el) || view, 0.2, 1, 220); },
+  async 'set-sort'(el) { S.settings.songSort = el.dataset.sort; saveSettings(); await closeSheet(); render(); fade($('.lib-body, .vl', topEntry().el) || view, 0.2, 1, 220); },
   'new-playlist'() { nameSheet({ title: 'Nueva lista', button: 'Crear', form: 'new-pl', value: `Mi lista ${S.playlists.size + 1}` }); },
   'pl-new-with'() { nameSheet({ title: 'Nueva lista', button: 'Crear y añadir', form: 'new-pl-with', value: `Mi lista ${S.playlists.size + 1}` }); },
   async 'add-to-pl'(el) { await closeSheet(); await addToPlaylist(el.dataset.pl, pickerIds); },
@@ -5905,15 +6424,16 @@ const ACTIONS = {
     openSheet(sheetHead(t) + `<div class="sheet-body">
       ${sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id: t.id })}
       ${albumKey && S.albums.has(albumKey) ? sheetItem('disc', 'Ir al álbum', 'tm-album', { key: albumKey }) : ''}
-      ${t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryArtist(t.artist)) }) : ''}
+      ${t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryOf(t)) }) : ''}
       ${sheetItem('lyrics', 'Opciones de la letra', 'ly-options')}
+      ${sheetItem('wave', 'Tipo de música', 'tm-kind', { id: t.id }, '', genre(kindOf(t)).name)}
       ${sheetItem('edit', 'Editar información', 'tm-edit', { id: t.id })}
     </div>`);
   },
   async 'player-artist'() {
     const t = curTrack();
     if (!t || !t.artist) return;
-    const key = artistKeyOf(primaryArtist(t.artist));
+    const key = artistKeyOf(primaryOf(t));
     if (!S.artists.has(key)) return;
     await closePlayer();
     go({ v: 'artist', key });
@@ -6003,7 +6523,6 @@ const ACTIONS = {
     if (VZ.awake) { toast('La pantalla se queda encendida hasta terminar. Puedes seguir usando Onda', { ms: 3500 }); soonVz(100); }
     paintLyJob();
   },
-  'vz-seen'() { S.settings.vzRun = 0; saveSettings(); paintLyJob(); },
   async 'ly-fit'(el) {
     const id = el.dataset.id || P.cur;
     const t = S.tracks.get(id);
@@ -6061,6 +6580,20 @@ const ACTIONS = {
   async 'tm-album'(el) { await closeSheet(); if (playerOpen) await closePlayer(); go({ v: 'album', key: el.dataset.key }); },
   async 'tm-artist'(el) { await closeSheet(); if (playerOpen) await closePlayer(); if (S.artists.has(el.dataset.key)) go({ v: 'artist', key: el.dataset.key }); },
   'tm-lyrics'(el) { openLyricsSheet(el.dataset.id); },
+  'tm-kind'(el) { kindSheet([el.dataset.id]); },
+  'col-kind'() { kindSheet(collectionIds.slice()); },
+  async 'kind-set'(el) {
+    const { kind } = el.dataset;
+    const ids = kindIds;
+    await closeSheet();
+    const t = S.tracks.get(ids[0]);
+    await setKind(ids, kind || null);
+    if (!kind) { toast('Onda decidirá su tipo'); return; }
+    // Las demás del mismo artista que están en otro sitio: por si también son de este.
+    const who = ids.length === 1 && t ? S.artists.get(artistKeyOf(primaryOf(t))) : null;
+    const rest = who ? who.ids.filter((id) => id !== t.id && kindOf(S.tracks.get(id)) !== kind) : [];
+    toast(`${ids.length === 1 ? 'Ahora está' : 'Ahora están'} en ${genre(kind).name}`, rest.length ? { ms: 7000, action: { label: rest.length === 1 ? `La otra de ${who.name}` : `Las otras ${rest.length} de ${who.name}`, fn: () => { setKind(rest, kind); toast(`Todo lo de ${who.name} está en ${genre(kind).name}`); } } } : {});
+  },
   'tm-edit'(el) { editInfoSheet(el.dataset.id); },
   async 'tm-remove-pl'(el) {
     await closeSheet();
@@ -6328,7 +6861,7 @@ function startReorder(ev, grip) {
     rows.forEach((r) => { r.style.transform = ''; });
     row.classList.remove('lifted');
     const p = S.playlists.get(topEntry().id);
-    if (p && to !== from) {
+    if (list.matches('.home-order')) { if (to !== from) moveHome(from, to); } else if (p && to !== from) {
       const [id] = p.ids.splice(from, 1);
       p.ids.splice(to, 0, id);
       p.updatedAt = Date.now();
@@ -6346,7 +6879,7 @@ function startReorder(ev, grip) {
 
 function startIndex(ev, az) {
   const marks = JSON.parse(az.dataset.marks);
-  const list = $('.lib-body .vl', shown.el)?._list;
+  const list = (az.closest('.lib-body') || shown.el).querySelector('.vl')?._list;
   if (!list || !marks.length) return;
   const bubble = $('#letter');
   const top = az.firstElementChild.getBoundingClientRect().top;
@@ -6362,7 +6895,7 @@ function startIndex(ev, az) {
     bubble.textContent = letter;
     bubble.classList.add('show');
     list.ensure(index);
-    window.scrollTo(0, list.el.getBoundingClientRect().top + window.scrollY + index * ROW - bar.el.offsetHeight);
+    window.scrollTo(0, list.el.getBoundingClientRect().top + window.scrollY + index * list.spec.h - bar.el.offsetHeight);
   };
   const end = () => {
     bubble.classList.remove('show');
@@ -6379,13 +6912,14 @@ function startIndex(ev, az) {
 // ═════════════════════════ Arranque ═════════════════════════
 
 // Menú de lo que haya bajo el dedo (pulsación larga) o el ratón (botón derecho).
-const MENU_FOR = '.page .row.track, .page .tile, .page .row[data-act="open-playlist"], .quick button[data-key], .quick button[data-id]';
+const MENU_FOR = '.page .row.track, .page .tile, .page .row[data-act="open-playlist"], .page [data-act="open-kind"], .pill[data-id]';
 function openMenuFor(el) {
   const { act, id, key, list } = el.dataset;
   if (act === 'play') openTrackMenu(id, list);
   else if (act === 'open-album') collectionMenu('album', key);
   else if (act === 'open-artist') collectionMenu('artist', key);
   else if (act === 'open-playlist') playlistMenu(id);
+  else if (act === 'open-kind') collectionMenu('kind', key);
 }
 
 function wireEvents() {
@@ -6414,6 +6948,15 @@ function wireEvents() {
     }
     const sub = ev.target.closest('[data-subs]');
     if (sub) { setSubs({ [sub.dataset.subs]: sub.checked }); return; }
+    const part = ev.target.closest('[data-home]');
+    if (part) {
+      const { off, shut } = homeState();
+      const k = part.dataset.home;
+      setHome({ off: part.checked ? off.filter((x) => x !== k) : [...off, k], shut: part.checked ? shut.filter((x) => x !== k) : shut }); // al añadirlo, que se vea abierto
+      NAV.stacks.home[0].stale = true;
+      if (shown?.v === 'home') refresh();
+      return;
+    }
     const input = ev.target.closest('[data-setting]');
     if (!input) return;
     const key = input.dataset.setting;
@@ -6424,6 +6967,7 @@ function wireEvents() {
     if (key === 'aiModel') { aiAsked = false; render(); }
     if (key === 'folderAuto' && input.checked) checkFolder();
     if (key === 'lyAwake') watchReading(0);
+    if (key === 'kinds') { if (input.checked) soonKinds(300); render(); }
     if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); }
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
     if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
@@ -6473,7 +7017,7 @@ function wireEvents() {
 
   // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
   pressFeedback(document, {
-    selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .genre, .quick button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .ly',
+    selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .kind, .pill, .tag, .tip, .sec-head button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .ly',
     longSelector: MENU_FOR,
     onLongPress: openMenuFor,
   });
@@ -6506,7 +7050,9 @@ function wireEvents() {
     pumpLyrics();
     updateProgress();
     if (lyricsMode && playerOpen) { syncLyrics(true, true); lyricsTick(); }
+    soonKinds(2500);
     soonVz();
+    setTimeout(() => trimArtBars().catch((e) => console.warn(e)), 3000);
     autoImport();
   });
   window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); markAI(''); markVz(''); });
@@ -6549,6 +7095,7 @@ function joinTwice(queue, pos) {
   for (const t of twice) {
     const k = S.tracks.get(S.keys.get(t.key));
     if (!k || k === t) continue;
+    k.heard = heardOf(k) + heardOf(t);
     k.playCount = (k.playCount || 0) + (t.playCount || 0);
     k.lastPlayedAt = Math.max(k.lastPlayedAt || 0, t.lastPlayedAt || 0);
     k.addedAt = Math.min(k.addedAt, t.addedAt);
@@ -6702,7 +7249,9 @@ async function init() {
   setTimeout(() => whenIdle(async () => {
     sortedSongs();
     await warmArt();
+    await trimArtBars().catch((e) => console.warn(e));
   }), 900);
+  soonKinds(1100);
 }
 
 init();

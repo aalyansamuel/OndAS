@@ -225,7 +225,7 @@ export function pressFeedback(root, { selector, onLongPress, longSelector }) {
     el = target;
     x = ev.touches[0].clientX;
     y = ev.touches[0].clientY;
-    const scrolls = target.matches('.row, .tile, .cell, .sheet-item, .genre, .quick button');
+    const scrolls = target.matches('.row, .tile, .cell, .sheet-item, .kind, .pill, .tag, .sec-head button');
     showTimer = setTimeout(() => el?.classList.add('pressed'), scrolls ? 55 : 0);
     const holder = longSelector && ev.target.closest?.(longSelector);
     if (holder && !ev.target.closest('.more, .reorder')) {
