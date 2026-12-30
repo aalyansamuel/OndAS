@@ -5,6 +5,7 @@ import { flat, people, cleanArtist, readName } from './names.js';
 import { plainOf } from './lyrics.js';
 import { guessLang, cleanWord } from './phones.js';
 import { ARTISTS } from './artists.js';
+import { EAR_KEYS } from './genres.js';
 
 // ───────────────────────── Quién canta ─────────────────────────
 
@@ -122,7 +123,6 @@ function byLang(s, lang) {
 // ───────────────────────── Cómo suena ─────────────────────────
 // La red que escucha (genre-net.js) da la probabilidad de cada uno de estos estilos, pero cada una tiene su escala: que diga «reggae» con un 5 % es lo
 // normal en cualquier canción, y con un 5 % de «salsa» casi seguro que lo es. Por eso cuenta cuánto se sale de lo habitual.
-const KEYS = 'hiphop rapping afrobeat reggae africa latin ska electronic edm house techno trance dubstep dnb electronica dance rock punk grunge rocknroll prog psych eguitar metal angry independent rnb soul funk jazz swing blues country folk bluegrass classical opera orchestra ambient newage background salsa flamenco soundtrack theme game pop singing song happy tender children christmas funny asia drums synth aguitar piano exciting sad scary speech music'.split(' ');
 const USUAL = {
   hiphop: 0.047, rapping: 0.04, afrobeat: 0.017, reggae: 0.051, latin: 0.01, ska: 0.018, electronic: 0.027, edm: 0.006, house: 0.01, techno: 0.009, trance: 0.007, dubstep: 0.008, dnb: 0.004,
   dance: 0.019, rock: 0.029, punk: 0.03, grunge: 0.038, rocknroll: 0.029, prog: 0.03, psych: 0.01, metal: 0.026, angry: 0.004, rnb: 0.037, soul: 0.021, funk: 0.028, jazz: 0.017, swing: 0.005,
@@ -138,7 +138,7 @@ const EAR = [ // grupo, en qué se nota, cuánto se le quita por ser raro o fác
 // ear: lo que ha dicho la red, en diezmilésimas. Devuelve { grupo: puntos } con los que destacan; si no destaca ninguno, es pop.
 export function hear(ear, lang = '') {
   const p = {};
-  KEYS.forEach((k, i) => { p[k] = (ear[i] || 0) / 1e4; });
+  EAR_KEYS.forEach((k, i) => { p[k] = (ear[i] || 0) / 1e4; });
   const s = {};
   for (const [g, keys, less] of EAR) {
     const l = keys.map((k) => Math.log2(((p[k] || 0) + 0.015) / (USUAL[k] + 0.015))).sort((a, b) => b - a);

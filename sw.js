@@ -2,7 +2,7 @@
    Si cambias algún archivo de la app, sube el número de VERSION para que se actualice. */
 importScripts('./db-schema.js');
 
-const VERSION = 'onda-2.9';
+const VERSION = 'onda-3.0';
 const CDN_CACHE = 'onda-cdn';   // motores de IA
 const KEEP_CACHE = 'onda-fijo'; // lo que pesa y casi nunca cambia: se baja la primera vez que hace falta y vale para las versiones siguientes
 const SHELL = [
@@ -29,9 +29,12 @@ const SHELL = [
   './align-worker.js',
   './phones.js',
   './names.js',
+  './find.js',
+  './log.js',
+  './twins.js',
+  './mixes.js',
   './genres.js',
   './walls.js',
-  './feel.js',
   './genre-net.js',
   './sorter.js',
   './artists.js',

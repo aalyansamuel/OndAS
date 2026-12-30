@@ -68,3 +68,6 @@ export const LANG_LOOK = {
   ru: ['#3c4fb5', 'песня'], fr: ['#4a5f9e', 'chanson'], it: ['#3d7a26', 'canzone'], de: ['#806400', 'Lied'], ca: ['#a84d08', 'cançó'],
 };
 export const LANGS = { es: 'En español', en: 'En inglés', ja: 'En japonés', ko: 'En coreano', pt: 'En portugués', ru: 'En ruso', fr: 'En francés', it: 'En italiano', de: 'En alemán', ca: 'En catalán' };
+
+// Lo que reconoce la red que escucha las canciones (genre-net.js), en el orden en que lo dice.
+export const EAR_KEYS = 'hiphop rapping afrobeat reggae africa latin ska electronic edm house techno trance dubstep dnb electronica dance rock punk grunge rocknroll prog psych eguitar metal angry independent rnb soul funk jazz swing blues country folk bluegrass classical opera orchestra ambient newage background salsa flamenco soundtrack theme game pop singing song happy tender children christmas funny asia drums synth aguitar piano exciting sad scary speech music'.split(' ');

@@ -6,14 +6,17 @@ import {
 import { Aligner, SYNC_V, EAR_V, SYNC_MAX, queryOf, linesOf, toWords, SURE, verdict, certain } from './sync.js';
 import { Subs, STYLES, SIZES, FONTS, COLORS, BACKS, dress, faceReady, styleOf, specimen, tidy, inkOf, onWhite } from './subs.js';
 import { readName, betterName } from './names.js';
-import { GEN_V, GENRES, NONE, genre, wave, VERSIONS, VERSION_LOOK, versionsOf, LANGS, LANG_LOOK } from './genres.js';
-import { WALLS, paintWall, paintCover, measure } from './walls.js';
+import { GEN_V, GENRES, NONE, genre, wave, VERSIONS, VERSION_LOOK, versionsOf, LANGS, LANG_LOOK, EAR_KEYS } from './genres.js';
+import { finder } from './find.js';
+import { Diary, monthOf, sum, total, streak } from './log.js';
+import { repeated, nameOf } from './twins.js';
+import { makeMixes, feel } from './mixes.js';
+import { WALLS, LET, TALL, paintWall, wallPalette, wallColor, measure } from './walls.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
-  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, sideways, pressFeedback, ripple,
+  SPRING, calm, setLite, setPlain, clamp, lerp, sample, springNow, tf, run, renewMoving, stop, playhead, spring, fade, flip, offsetNow, rubber, tick, drag, sideways, pressFeedback, ripple, arrivals,
 } from './motion.js';
 
-import { dance, rest, tug, wash, stretchWave, arrivals, burst, ringOut, toss, nudge, bulge } from './feel.js';
 
 // Lo que no hace falta para arrancar se carga cuando se usa.
 const loadDropbox = () => import('./dropbox.js');
@@ -118,6 +121,7 @@ const S = {
   pics: {},               // fotos puestas a mano: de un tipo de música, de una lista o el fondo de la app
   folder: null,           // carpeta vinculada
   ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
+  lib: 0,                 // lo mismo, pero solo cuando entran, salen o cambian de nombre canciones (no al escucharlas)
   settings: {
     autoLyrics: true,
     autoAI: false,
@@ -129,13 +133,18 @@ const S = {
     lyAwake: true,                        // no apagar la pantalla mientras se lee la letra
     theme: 'auto',
     songSort: 'added',
+    finds: [],                            // lo último que se ha buscado, de lo más nuevo a lo más viejo
+    logFrom: '',                          // desde qué día se apunta lo que se escucha cada día (ver log.js)
+    twinsSeen: 0,                         // cuántas copias había la última vez que se miraron las repetidas
+    twinsKeep: [],                        // las que se ha decidido dejar repetidas
     iosTipDismissed: false,
     kinds: true,                          // ordenar las canciones por tipo de música
     home: null,                           // cómo está Inicio: qué apartados, en qué orden y cuáles abiertos
     lib: 'kinds',                         // por dónde se abre la Biblioteca
     name: null,                           // cómo te saluda Onda en Inicio (null: aún no lo ha preguntado)
     topBy: 'n',                           // las que más escuchas: por veces (n) o por tiempo (t)
-    wall: null,                           // fondo de la app: { kind: 'photo', 'colors', 'song' o uno de walls.js; look: cuánto se ve; soft: desenfocado; player: también en el reproductor }
+    wall: null,                           // fondo de la app: { kind: 'photo', 'colors' o uno de walls.js; look: cuánto se ve; soft: desenfocado; player: también en el reproductor }
+    palettes: {},                         // colores de cada fondo que se hayan cambiado: { lava: ['#…', '#…', '#…', '#…'] }
     flow: null,                           // movimiento al deslizar (null: puesto, salvo que el móvil vaya justo)
     lite: null,                           // reducir efectos (null: según el dispositivo)
     cleanup: 'off',                       // iPhone: borrar originales con un atajo (off | ask | auto)
@@ -197,6 +206,7 @@ function indexTrack(t) {
 
 function rebuild() {
   S.ver++;
+  S.lib++;
   S.albums.clear();
   S.artists.clear();
   S.genres.clear();
@@ -218,11 +228,11 @@ function albumIds(a) {
 }
 
 // Guarda un resultado mientras la biblioteca no cambie.
-const memo = (fn) => {
+const memo = (fn, of = 'ver') => {
   const m = new Map();
   let ver = -1;
   return (k = '') => {
-    if (ver !== S.ver) { m.clear(); ver = S.ver; }
+    if (ver !== S[of]) { m.clear(); ver = S[of]; }
     if (!m.has(k)) m.set(k, fn(k));
     return m.get(k);
   };
@@ -617,7 +627,6 @@ function applyColors(color) {
   player.setProperty('--p1', playerTint);
   player.setProperty('--p2', `hsl(${h} ${grey ? Math.min(s, 6) : Math.min(48, s * 0.65)}% 7%)`);
   tintApp();
-  if (wallKind() === 'song') applyWall().catch((e) => console.warn(e));
 }
 
 // La luz de un color tal y como la mide la WCAG (de 0 a 1), y hasta dónde hay que bajar (way: -1) o subir (1) la de hsl para llegar a una.
@@ -630,7 +639,7 @@ function litTo(h, s, l, way, lum) { while (l > 10 && l < 90 && (lumOf(h, s, l) -
 
 // El color de los botones, los iconos y los títulos: el del fondo y, si no hay, el de la carátula que suena.
 function tintApp() {
-  const color = (wallOn() && wallKind() !== 'song' && wallInk()) || currentColor; // en un fondo gris, el color lo pone la canción
+  const color = (wallOn() && wallInk()) || currentColor; // en un fondo gris, el color lo pone la canción
   const root = document.documentElement.style;
   const [h, s] = color ? hexToHsl(color) : [336, 0];
   if (!color || s < 14) for (const k of ['--accent', '--accent-ink', '--accent-dark']) root.removeProperty(k);
@@ -639,8 +648,8 @@ function tintApp() {
     // detrás hace falta más, y más cuanto más se ve.
     const sat = Math.max(46, Math.min(82, s));
     const yellowish = h > 38 && h < 190;
-    const [need, most] = wallOn() ? [[0.32, 0.14], [0.46, 0.1], [0.62, 0.07]][S.settings.wall.look ?? 1] : [0, 0.165];
-    root.setProperty('--accent', `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 35 : 47, -1, 0.19)}%)`);
+    const [need, most] = wallOn() ? [[0.36, 0.11], [0.5, 0.074], [0.7, 0.044]][S.settings.wall.look ?? 1] : [0.3, 0.13];
+    root.setProperty('--accent', `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 35 : 47, -1, 0.183)}%)`);
     const light = `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 56 : 68, 1, need)}%)`;
     root.setProperty('--accent-dark', light); // el de los menús que salen sobre el reproductor, siempre oscuros
     root.setProperty('--accent-ink', isDark() ? light : `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 29 : 41, -1, most)}%)`);
@@ -669,20 +678,28 @@ const lately = (at) => Date.now() - (at || 0) < SLOW_FOR;
 const isLite = () => S.settings.lite ?? ((navigator.deviceMemory > 0 && navigator.deviceMemory <= 3) || lately(S.settings.heavyAt));
 // Movimiento al deslizar: puesto, si no se dice otra cosa en Ajustes.
 const isFlow = () => !isLite() && (S.settings.flow ?? !lately(S.settings.slowAt));
-// En Ajustes son tres niveles: todas, suaves (sin las de deslizar) y mínimas.
+// En Ajustes son tres niveles. Lo que hace cada uno, dicho tal cual:
+const MOTION = {
+  all: ['Completas', 'Los menús y las pantallas crecen desde lo que tocas, con el fondo desenfocado. Las listas entran fila a fila y las portadas acompañan al deslizar.'],
+  soft: ['Suaves', 'Lo que tocas crece igual, pero nada se desenfoca, las listas entran de una vez y al deslizar no se mueve nada más. Gasta menos batería.'],
+  min: ['Mínimas', 'Nada se desplaza ni crece: las pantallas cambian con un fundido corto y las barras son lisas. Para móviles antiguos o si el movimiento te molesta.'],
+};
 const motionNow = () => (isLite() ? 'min' : isFlow() ? 'all' : 'soft');
+// Lo que Onda, o el propio móvil, ha decidido por su cuenta.
 function motionNote() {
   const st = S.settings;
   const now = motionNow();
-  if (now === 'all') return 'La app entera acompaña al dedo. Si el móvil va justo, Onda las baja sola.';
-  if (now === 'soft') return st.flow === false ? 'Sin las de deslizar. Las pantallas y los botones se siguen moviendo.' : 'Onda ha quitado las de deslizar porque este móvil iba justo. Puedes volver a ponerlas.';
-  return `${st.lite ? '' : 'Onda las ha puesto así porque este móvil va justo. '}Solo fundidos cortos y sin desenfoques. Gasta menos batería.`;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return `Este dispositivo tiene activado «Reducir movimiento», así que ahora se usan las mínimas${now === 'min' ? '' : ', elijas lo que elijas'}.`;
+  if (now === 'soft' && st.flow == null) return 'Onda ha pasado sola a Suaves porque este móvil iba justo. Puedes volver a poner las completas cuando quieras.';
+  if (now === 'min' && st.lite == null) return 'Onda ha pasado sola a Mínimas porque este móvil va justo. Puedes cambiarlo cuando quieras.';
+  return now === 'all' ? 'Si el móvil va justo, Onda baja sola a Suaves y te lo dice aquí.' : '';
 }
 function applyLite() {
   const on = isLite();
   document.documentElement.classList.toggle('lite', on);
   document.documentElement.classList.toggle('flow', isFlow());
   setLite(on);
+  setPlain(!isFlow());
   try { localStorage.setItem('onda-lite', on ? 1 : ''); } catch { /* sin localStorage */ } // para la animación del logo, que sale antes de cargar nada
 }
 
@@ -808,19 +825,23 @@ function startFit(ev, box) {
 // sale de la luz que tiene el propio fondo donde va el texto: así se lee siempre, sea el que sea. Los botones, los grises, las hojas y las
 // barras toman su tono (dressApp).
 
-const WALL_LET = { // cuánta luz puede quedar detrás del texto, de 0 a 1: poco, normal y mucho
-  photo: { dark: [0.15, 0.25, 0.35], light: [0.08, 0.15, 0.24] },
-  paint: { dark: [0.17, 0.29, 0.39], light: [0.1, 0.19, 0.29] },
-};
+const PHOTO_LET = { dark: [0.15, 0.25, 0.35], light: [0.08, 0.15, 0.24] }; // con una foto, menos luz que con los pintados (LET): tiene más detalle
 const WALL_UP = 0.2; // lo que sigue por encima de la pantalla: asoma con el rebote del iPhone
 const wall = { el: $('#wall'), move: $('#wall .w-move'), in: $('#wall .w-in'), veil: $('#wall b'), key: '', url: '', x: 0, y: -1, seen: null, back: '' };
 const wallKind = () => S.settings.wall?.kind || '';
-const wallOn = () => { const k = wallKind(); return k === 'photo' ? !!S.pics.wall : k === 'colors' || k === 'song' || WALLS.has(k); };
-const wallInk = () => ({ photo: () => S.pics.wall.light?.ink ?? artColors.get(S.pics.wall.a) ?? '', colors: () => wallColors()[0] }[wallKind()]?.() ?? WALLS.get(wallKind()).ink);
-// Los colores de los cuatro tipos de música que más tienes.
-function wallColors() {
-  const mine = sortedKinds().filter((g) => g.key).slice(0, 4).map((g) => g.color);
-  return [...mine, '#d42281', '#7622c8', '#ce4700', '#017d9f'].filter((c, i, all) => all.indexOf(c) === i).slice(0, 4);
+const wallOn = () => { const k = wallKind(); return k === 'photo' ? !!S.pics.wall : k === 'colors' || WALLS.has(k); };
+// La paleta de un fondo: la que se haya puesto a mano o la suya. La de «Tus colores» sale de los cuatro tipos de música que más tienes.
+const ownPalette = (kind) => (kind === 'colors'
+  ? [...sortedKinds().filter((g) => g.key).slice(0, 4).map((g) => g.color), ...wallPalette('colors')].filter((c, i, all) => all.indexOf(c) === i).slice(0, 4)
+  : wallPalette(kind));
+const palette = (kind) => S.settings.palettes?.[kind] || ownPalette(kind);
+const wallInk = () => (wallKind() === 'photo' ? S.pics.wall.light?.ink ?? artColors.get(S.pics.wall.a) ?? '' : wallColor(wallKind(), palette(wallKind())));
+// Los fondos que ya no están: a cuál se parecen más de los que hay.
+const WALL_NOW = { aurora: 'jade', atardecer: 'orbita', oceano: 'glaciar', neon: 'uva', bosque: 'jade', miel: 'arena', grafito: 'medianoche', song: 'colors' };
+function knownWall() {
+  const w = S.settings.wall;
+  if (w && WALL_NOW[w.kind]) w.kind = WALL_NOW[w.kind];
+  if (typeof S.settings.palettes !== 'object' || !S.settings.palettes) S.settings.palettes = {};
 }
 
 function setWall(change) {
@@ -833,7 +854,8 @@ function setWall(change) {
   if (shown?.v === 'settings') refresh(); else NAV.stacks.home[0].stale = true; // ahí se dice cuál hay puesto
 }
 
-async function applyWall() {
+// live: mientras se elige un color, que cambia sin parar. Se pinta encima, sin fundido.
+async function applyWall({ live = false } = {}) {
   if (!wallOn()) {
     Object.assign(wall, { key: '', seen: null, back: '' });
     wall.in.textContent = '';
@@ -842,13 +864,12 @@ async function applyWall() {
     dressApp();
     return;
   }
-  const { kind, soft } = S.settings.wall;
+  const { kind, soft, look } = S.settings.wall;
   const dark = isDark();
   const p = S.pics.wall;
-  const cover = kind === 'song' ? curTrack()?.artId : '';
-  const colors = kind === 'colors' || kind === 'song' ? wallColors() : null;
+  const colors = kind === 'photo' ? null : palette(kind);
   const wide = window.innerWidth > window.innerHeight;
-  const key = kind === 'photo' ? `${p.a}${soft ? '|soft' : ''}` : `${kind}|${cover || colors?.join() || ''}|${dark}|${wide}`;
+  const key = kind === 'photo' ? `${p.a}${soft ? '|soft' : ''}` : `${kind}|${colors.join()}|${look}|${dark}|${wide}`;
   if (key !== wall.key) {
     wall.key = key;
     let el = null;
@@ -866,14 +887,13 @@ async function applyWall() {
       if (wall.url) URL.revokeObjectURL(wall.url);
       wall.url = url;
     } else {
-      const img = cover ? await makeBackdrop(cover).catch(() => null) : null;
-      if (wall.key !== key) return;
-      el = img ? paintCover(img, dark, { lead: WALL_UP }) : paintWall(colors || kind, dark, { lead: WALL_UP, ...(wide && { w: 156, h: 96 }) });
+      el = paintWall(kind, dark, { colors, look, lead: WALL_UP, ...(wide && { w: 156, h: 96, tall: TALL }) });
       wall.seen = measure(el);
     }
     const old = [...wall.in.children];
     wall.in.append(el);
-    if (old.length || !$('#splash')) fade(el, 0, 1, old.length ? 420 : 240).then(() => old.forEach((o) => o.remove()));
+    if (live) old.forEach((o) => o.remove());
+    else if (old.length || !$('#splash')) fade(el, 0, 1, old.length ? 420 : 240).then(() => old.forEach((o) => o.remove()));
   }
   if (kind === 'photo') {
     const img = wall.in.lastElementChild;
@@ -900,22 +920,23 @@ function dressApp() {
   const { hi, lo, busy, tone, sat } = wall.seen;
   const look = S.settings.wall.look ?? 1;
   const [top, rest] = dark ? hi : lo;
-  const let1 = WALL_LET[wallKind() === 'photo' ? 'photo' : 'paint'][dark ? 'dark' : 'light'][look] ?? 0.2;
-  const calmer = dark ? clamp(1 - ((busy || 0) - 0.015) * 14, 0.5, 1) : 1; // con mucho detalle detrás, menos luz
+  const photo = wallKind() === 'photo';
+  const let1 = (photo ? PHOTO_LET : LET)[dark ? 'dark' : 'light'][look] ?? 0.2; // los pintados ya salen con esa luz: el velo solo cubre lo de arriba al deslizar
+  const calmer = dark && photo ? clamp(1 - ((busy || 0) - 0.015) * 14, 0.5, 1) : 1; // con mucho detalle detrás, menos luz
   const need = (v, t) => (v > t ? 1 - t / v : 0);
   const a0 = need(top, let1 + 0.2);  // en Inicio, arriba solo va el saludo, en grande: puede quedar más luz
   const a1 = need(rest, let1 * calmer);
   const d = 1 - (1 - Math.max(a0, need(top, let1 * calmer))) / (1 - a0); // lo que falta ahí cuando suben las canciones
   for (const [k, v] of [['--a0', a0], ['--a1', a1], ['--d', d]]) wall.el.style.setProperty(k, v.toFixed(3));
-  wall.el.style.setProperty('--lid', wallKind() === 'photo' ? wall.seen.lid : 'transparent');
+  wall.el.style.setProperty('--lid', photo ? wall.seen.lid : 'transparent');
   const c = (s, l, a = 1) => `hsl(${tone} ${Math.round(s * sat)}% ${l}%${a < 1 ? ` / ${a}` : ''})`;
   wall.back = dark ? c(46, 4.5) : c(60, 97.5);
   wall.move.style.transform = tf(wall.x = wallX());
-  const ink = wallKind() === 'song' ? currentColor : wallInk();
+  const ink = wallInk();
   const [ih, is] = ink ? hexToHsl(ink) : [tone, 0];
   const tints = dark
-    ? [wall.back, c(26, 27, 0.56), c(24, 12.5), c(26, 70, 0.22), c(26, 70, 0.34), c(34, 88, 0.17), c(44, 94, look > 1 ? 0.92 : 0.82), c(30, 92, 0.38), c(38, 9.5, 0.66), c(30, 9), c(22, 44, 0.74), c(46, 4.5, 0.82), `hsl(${ih} ${is < 14 ? 0 : 92}% ${is < 14 ? 78 : 80}%)`]
-    : [wall.back, c(70, 99.5, 0.58), c(48, 98), c(24, 42, 0.15), c(24, 42, 0.25), c(30, 18, 0.16), c(30, 12, look > 1 ? 0.92 : 0.82), c(26, 20, 0.36), c(60, 98, 0.7), c(50, 97.5), 'rgb(255 255 255 / 0.92)', c(60, 97.5, 0.8), `hsl(${ih} ${is < 14 ? 0 : 74}% ${is < 14 ? 36 : 34}%)`];
+    ? [wall.back, c(26, 27, 0.56), c(24, 12.5), c(26, 70, 0.22), c(26, 70, 0.34), c(34, 88, 0.2), c(44, 94, [0.78, 0.84, 0.92][look]), c(30, 92, 0.46), c(38, 9.5, 0.66), c(30, 9), c(22, 44, 0.74), c(46, 4.5, 0.82), `hsl(${ih} ${is < 14 ? 0 : 92}% ${is < 14 ? 78 : 80}%)`]
+    : [wall.back, c(34, 40, 0.12), c(48, 98), c(30, 38, 0.17), c(30, 38, 0.29), c(30, 18, 0.2), c(30, 12, [0.82, 0.86, 0.92][look]), c(26, 20, 0.52), c(60, 98, 0.7), c(50, 97.5), 'rgb(255 255 255 / 0.92)', c(60, 97.5, 0.8), `hsl(${ih} ${is < 14 ? 0 : 74}% ${is < 14 ? 36 : 34}%)`];
   TINTS.forEach((k, i) => root.style.setProperty(k, tints[i]));
   tintApp();
 }
@@ -951,25 +972,22 @@ function playerWall() {
   const box = document.createElement('div');
   box.className = 'bg-slot p-wall';
   const { kind } = S.settings.wall;
-  if (kind === 'photo') { const im = wall.in.lastElementChild?.cloneNode(); if (im) box.append(im); } else box.append(paintWall(kind === 'colors' ? wallColors() : kind, true));
+  if (kind === 'photo') { const im = wall.in.lastElementChild?.cloneNode(); if (im) box.append(im); } else box.append(paintWall(kind, true, { colors: palette(kind) }));
   return box;
 }
-const playerWalled = () => wallOn() && !!S.settings.wall.player && wallKind() !== 'song'; // «La canción» ya es lo que lleva el reproductor
+const playerWalled = () => wallOn() && !!S.settings.wall.player;
 
-const wallName = () => (wallOn() ? WALLS.get(wallKind())?.name || { photo: 'Tu foto', colors: 'Tus colores', song: 'La canción' }[wallKind()] : 'Ninguno');
+const wallName = () => (wallOn() ? WALLS.get(wallKind())?.name || { photo: 'Tu foto', colors: 'Tus colores' }[wallKind()] : 'Ninguno');
 const wallThumbs = new Map();
 function wallThumb(kind) {
-  const dark = isDark();
-  const art = kind === 'song' ? curTrack()?.artId || '' : '';
-  const key = `${kind}|${dark}|${kind === 'colors' ? wallColors().join() : art}`;
+  const [dark, colors] = [isDark(), palette(kind)];
+  const key = `${kind}|${dark}|${colors.join()}`;
   if (!wallThumbs.has(key)) {
-    const img = art && backdrops.get(art);
-    if (art && !img) { makeBackdrop(art).then((ok) => { if (ok && sheet?.kind === 'wall') wallSheet(); }).catch(() => {}); return `background:${heroColor(art)}`; }
-    wallThumbs.set(key, (img ? paintCover(img, dark) : paintWall(kind === 'colors' || kind === 'song' ? wallColors() : kind, dark, { w: 44, h: 70 })).toDataURL());
+    if (wallThumbs.size > 60) wallThumbs.clear(); // de tanto probar colores
+    wallThumbs.set(key, paintWall(kind, dark, { colors, w: 44, h: 70, tall: TALL }).toDataURL());
   }
   return `background-image:url(${wallThumbs.get(key)})`;
 }
-const heroColor = (artId) => artColors.get(artId) || 'var(--fill)';
 
 // Elegir el fondo. Detrás de la hoja se ve la app, tal y como va quedando.
 function wallSheet() {
@@ -984,16 +1002,49 @@ function wallSheet() {
     <div class="sheet-body"><div class="w-opts" data-k="w-opts">
       ${opt('', 'Sin fondo', '')}
       ${p ? opt('photo', 'Tu foto', artHTML({ artId: p.a, at: picAt(p) }, 'mid')) : opt('photo', 'Una foto', icon('photo'), 'pic-pick')}
-      ${opt('song', 'La canción', paint('song'))}
       ${opt('colors', 'Tus colores', paint('colors'))}
       ${[...WALLS.values()].map((w) => opt(w.id, w.name, paint(w.id))).join('')}
     </div>
+    ${now && now !== 'photo' ? paletteBox(now) : ''}
     ${now ? `<div class="group-title">Cuánto se ve</div><div class="pad">${segment('wall-look', [['0', 'Poco'], ['1', 'Normal'], ['2', 'Mucho']], String(st.look ?? 1))}</div>
-      ${now === 'song' ? '<p class="note">Cambia con la portada de lo que suena.</p>' : check('player', 'También en el reproductor', 'Si no, lleva los colores de la portada.')}` : ''}
+      ${check('player', 'También en el reproductor', 'Si no, lleva los colores de la portada.')}` : ''}
     ${now === 'photo' ? `${check('soft', 'Desenfocar la foto')}
       ${sheetItem('move', 'Encuadrar', 'pic-fit', { key: 'wall' })}${sheetItem('photo', 'Elegir otra foto', 'pic-pick', { key: 'wall' })}${sheetItem('trash', 'Borrar la foto', 'pic-drop', { key: 'wall' }, 'danger')}` : ''}
     </div>`, { kind: 'wall' });
   if (first) $('.w-opts .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+
+// La paleta del fondo puesto. Cada color se cambia tocándolo (se abre el selector del móvil) o escribiendo su código.
+const inkOn = (hex) => { const [h, s, l] = hexToHsl(hex); return lumOf(h, s, l) > 0.36 ? '#000' : '#fff'; };
+function paletteBox(kind) {
+  const mine = !!S.settings.palettes[kind];
+  const colors = palette(kind);
+  return `<div class="group-title with">Sus colores${mine ? `<button data-act="pal-reset">${kind === 'colors' ? 'Automáticos' : 'Originales'}</button>` : ''}</div>
+    <div class="pal" data-k="pal-${kind}">${colors.map((c, i) => `<div class="swatch" data-k="sw-${kind}-${i}" style="--c:${c};--on:${inkOn(c)}"><label><input type="color" data-pal="${i}" value="${c}" aria-label="Color ${i + 1}">${icon('drop')}</label><input class="hex" data-hex="${i}" value="${c.toUpperCase()}" maxlength="7" aria-label="Código del color ${i + 1}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"></div>`).join('')}</div>
+    <p class="note pal-note">${kind === 'colors' ? (mine ? 'Ahora son los que has puesto tú.' : 'Salen de los tipos de música que más tienes.') : ''} Toca un color para cambiarlo o escribe su código. Las letras y los botones se ajustan solos.</p>`;
+}
+// done: ya se ha elegido (si no, aún se está moviendo el dedo por el selector).
+let palFrame = 0;
+function setPaletteColor(i, hex, done) {
+  const kind = wallKind();
+  if (!wallOn() || kind === 'photo') return;
+  const colors = [...palette(kind)];
+  if (!(i in colors)) return;
+  if (colors[i] !== hex) {
+    colors[i] = hex;
+    if (colors.join() === ownPalette(kind).join()) delete S.settings.palettes[kind]; else S.settings.palettes[kind] = colors;
+    const sw = $(`.swatch[data-k="sw-${kind}-${i}"]`);
+    if (sw) {
+      sw.style.setProperty('--c', hex);
+      sw.style.setProperty('--on', inkOn(hex));
+      for (const input of $$('input', sw)) if (input !== document.activeElement || input.type === 'color') input.value = input.type === 'color' ? hex : hex.toUpperCase();
+    }
+    if (!palFrame) palFrame = requestAnimationFrame(() => { palFrame = 0; applyWall({ live: true }).catch((e) => console.warn(e)); });
+  }
+  if (!done) return;
+  saveSettings();
+  if (curTrack() && playerWalled()) { bgKey = null; setBackdrop(curTrack()); }
+  if (sheet?.kind === 'wall') wallSheet();
 }
 
 // ═════════════════════════ Importar canciones ═════════════════════════
@@ -1065,6 +1116,7 @@ function adopt({ t, lyr, art }) {
   if (lyr) tellLyrics(t.id, lyr);
   indexTrack(t);
   S.ver++;
+  S.lib++;
   return t;
 }
 
@@ -2369,6 +2421,7 @@ function countPlay() {
   if (!t || counted) return;
   counted = true;
   t.playCount = (t.playCount || 0) + 1;
+  diary.play(t.id);
   S.ver++;
   staleAll();
   saveSoon(t);
@@ -2407,6 +2460,7 @@ async function checkLengths() {
 // calcula con lo que dura.
 const heardOf = (t) => t.heard ?? (t.playCount || 0) * (t.duration || 0);
 const ears = { t: null, at: 0, pos: 0, saved: 0 };
+const diary = new Diary(DB); // y también se apunta en el diario, para «Tu resumen»
 function listenTick() {
   const t = curTrack();
   const now = performance.now();
@@ -2416,9 +2470,10 @@ function listenTick() {
   Object.assign(ears, { t, at: now, pos });
   if (!(plus > 0)) return;
   t.heard = heardOf(t) + plus;
+  diary.hear(t.id, plus);
   if (now - ears.saved > 20000) { ears.saved = now; saveSoon(t); }
 }
-audio.addEventListener('pause', () => { listenTick(); ears.t = null; if (curTrack()?.heard) saveSoon(curTrack()); });
+audio.addEventListener('pause', () => { listenTick(); ears.t = null; if (curTrack()?.heard) saveSoon(curTrack()); diary.flush(); });
 audio.addEventListener('seeking', () => { ears.t = null; });
 
 let lastQueueSave = 0;
@@ -2959,7 +3014,13 @@ async function pumpVz() {
       const odd = !VZ.asked && !vzNear() && kindEar();
       if (odd) { await tasteSong(odd); await new Promise((r) => { whenIdle(r); }); continue; }
       const t = vzNext();
-      if (!t) break;
+      if (!t) {
+        const next = mixEar();
+        if (!next) break;
+        await tasteForMix(next);
+        await new Promise((r) => { whenIdle(r); });
+        continue;
+      }
       Object.assign(VZ, { now: t.id, phase: 'decode', pct: 0 });
       paintVz();
       aligner.pair = vzPair();
@@ -3294,6 +3355,28 @@ async function tasteSong(t) {
   if (await decideKinds([t])) { rebuild(); paintKinds(); }
 }
 
+// Cómo suena cada canción, para repartirlas por ambiente en las mezclas. Es lo último que se hace, cuando ya no queda nada más, y como mucho
+// treinta cada vez que se abre la app: cada una es cosa de segundos, pero son muchas.
+let mixHeard = 0;
+const mixEar = () => (mixHeard < 30 && !KD.deaf && S.tracks.size >= 40 && !homeState().off.includes('mixes')
+  ? allTracks().filter((t) => !t.snd && !t.gen?.ear && !t.gen?.deaf && !KD.bad.has(t.id) && t.duration > 45 && t.duration < 900 && !(t.src === 'dir' && F.state === 'locked')).sort((a, b) => heardOf(b) - heardOf(a) || b.addedAt - a.addedAt)[0]
+  : null);
+async function tasteForMix(t) {
+  mixHeard++;
+  try {
+    const blob = await audioOf(t);
+    if (!blob) throw new Error('Sin audio');
+    markVz(`k|${t.id}`);
+    t.snd = await aligner.taste(blob);
+    if (S.tracks.get(t.id) === t) saveSoon(t);
+  } catch (e) {
+    if (e.cancelled) return;
+    if (e.code === 'load') { KD.deaf = true; return; }
+    console.warn('Mezclas:', t.title, e);
+    KD.bad.add(t.id);
+  } finally { markVz(''); }
+}
+
 // Repinta lo que enseña los tipos. Mientras se usa la pantalla no se mueve nada: espera a que quede quieta.
 let kindPaint = 0;
 function paintKinds(end = false) {
@@ -3427,7 +3510,7 @@ function dropPage(st, i) {
 function go(entry, el = null) {
   const from = topEntry();
   // De dónde sale: una portada vuela hasta la cabecera y una ficha de color crece hasta serlo.
-  const from0 = el && (el.matches('.art, .kind') ? el : el.querySelector('.art'));
+  const from0 = el && (el.matches('.art, .kind, .mix-open') ? el : el.querySelector('.art'));
   if (from0) entry.origin = from0;
   const st = NAV.stacks[NAV.tab];
   st.push(entry);
@@ -3474,29 +3557,19 @@ const TABS = Object.keys(NAV.stacks);
 const tabPill = $('.tab-pill');
 let pillAt = 0; // dónde está la pastilla: 0, 1, 2 o, mientras se arrastra, algo entre medias
 
-// La pastilla se estira al ir de una pestaña a otra, como una gota.
-const pillLook = (t, k = 0) => ({ transform: `translate3d(${((t - 1) * tabPill.nextElementSibling.offsetWidth).toFixed(2)}px, 0, 0) scaleX(${(1 + k).toFixed(3)})` });
 function placePill(t) {
-  const frac = Math.abs(t - Math.round(t));
   pillAt = t;
   stop(tabPill);
   tabPill.style.setProperty('--t', t.toFixed(3));
-  tabPill.style.setProperty('--wide', (1 + frac * 0.6).toFixed(3));
 }
 function slidePill(to) {
   const from = pillAt;
-  const far = Math.min(2, Math.abs(to - from));
-  const wide0 = Math.abs(from - Math.round(from)) * 0.6;
   placePill(to);
-  if (far && !calm() && !document.hidden) run(tabPill, sample({ response: 0.42, damping: 0.78 }, (p) => pillLook(lerp(from, to, p), lerp(wide0, 0, clamp(p)) + 0.34 * Math.sin(Math.PI * clamp(p)) * Math.sqrt(far))));
+  if (to === from || calm() || document.hidden) return;
+  const w = tabPill.nextElementSibling.offsetWidth;
+  run(tabPill, sample(SPRING.fly, (p) => ({ transform: tf((lerp(from, to, p) - 1) * w) })));
 }
 
-// Cada icono se mueve a su manera: la casa da un salto, la lupa busca y los libros se inclinan.
-const TAB_MOVE = {
-  home: (p) => `translateY(${((1 - p) * -7).toFixed(2)}px) scale(${lerp(0.86, 1, p).toFixed(3)}, ${lerp(1.14, 1, p).toFixed(3)})`,
-  search: (p) => `translate(${((1 - p) * 5).toFixed(2)}px, ${((1 - p) * -3).toFixed(2)}px) rotate(${((1 - p) * -46).toFixed(1)}deg)`,
-  library: (p) => `rotate(${((1 - p) * -17).toFixed(1)}deg) scale(${lerp(0.9, 1, p).toFixed(3)})`,
-};
 function updateTabs(animate = false) {
   if (animate) slidePill(TABS.indexOf(NAV.tab)); else placePill(TABS.indexOf(NAV.tab));
   for (const b of $$('#tabs button')) {
@@ -3505,7 +3578,6 @@ function updateTabs(animate = false) {
     b.classList.toggle('on', on);
     b.setAttribute('aria-current', on ? 'page' : 'false');
     if (b.dataset.tab === 'home') b.querySelector('use').setAttribute('href', on ? '#i-home-fill' : '#i-home');
-    if (on && animate && !calm()) run(b.querySelector('svg'), sample({ response: 0.42, damping: 0.42 }, (p) => ({ transform: TAB_MOVE[b.dataset.tab](p) })));
   }
 }
 
@@ -3577,7 +3649,7 @@ const WIDE = () => window.innerWidth > 776;
 
 function leave(a, y) {
   a.scroll = y;
-  a.scrollers = $$('.shelf, .pills, .chips', a.el).filter((s) => s.scrollLeft).map((s) => [s, s.scrollLeft]);
+  a.scrollers = $$('.shelf, .pills, .chips, .finds', a.el).filter((s) => s.scrollLeft).map((s) => [s, s.scrollLeft]);
 }
 // La que se va se queda quieta, en el mismo sitio, mientras entra la otra. El buscador, que va pegado arriba, se recoloca: al deslizarse la
 // pantalla en vez de la ventana, su sitio se cuenta desde otro borde.
@@ -3611,7 +3683,9 @@ function putPage(e) {
   nearTop(e, window.scrollY);
 }
 
+// Al tocar otra cosa antes de que acabe, la transición nueva empieza donde estuviera la anterior (mid): nada espera ni da saltos.
 function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
+  const mid = trans?.mid?.();
   trans?.end();
   const a = from && from !== e && from.el?.isConnected ? from : null;
   const y = window.scrollY;
@@ -3624,7 +3698,6 @@ function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
   if (a && moves) {
     freeze(a, y);
     if (bar.o && !bar.under) extra.push(capOn(a.el, y, bar.o));
-    if (kind === 'pop' && wall.seen && !WIDE()) { const back = wallCopy(y); a.el.prepend(back); extra.push(back); } // tapa lo de debajo mientras se aparta
   } else if (a) a.el.remove();
   for (const el of [...view.children]) if (el !== e.el && el !== a?.el) el.remove();
   putPage(e);
@@ -3652,7 +3725,8 @@ function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
   };
   trans = t;
   if (moves) view.classList.add('shifting');
-  hold(Promise.all(kind === 'fade' ? [fade(e.el, 0, 1, 140)] : kind === 'tab' ? tabIn(e, a, dir) : kind === 'push' ? pushIn(e, a, clean, extra) : popOut(e, a, clean))).then(() => t.end());
+  const back = mid && mid.e === a && mid.a === e; // se vuelve atrás a mitad de camino
+  hold(Promise.all(kind === 'fade' ? [fade(e.el, 0, 1, 140)] : kind === 'tab' ? tabIn(e, a) : travel(t, e, a, kind === 'push', back ? { p: 1 - mid.p, v: -mid.v } : { p: 0, v: 0 }, clean, extra))).then(() => t.end());
 }
 
 // Lo que entra en una pantalla nueva, pieza a pieza (ripple). Va por su cuenta: la transición acaba cuando acaba la pantalla, y lo que aún se
@@ -3660,63 +3734,47 @@ function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
 const BITS = '.large-title, .search-field, .pills, .chips, .kind-hero, .kind, .sec-head, .section-head, .sec-foot, .row, .shelf, .grid > .tile, .btn-row, .toolbar, .seg, .group-title, .group, .note, .tip, .banner, .lead, .steps, .folder-box, .empty, .hero > *, .home-foot';
 const bitsOf = (root) => $$(BITS, root).filter((x) => { const up = x.parentElement.closest(BITS); return !up || !root.contains(up); });
 
-// Al cambiar de pestaña, la de antes se aparta y la nueva llega como una ola, desde el lado de su pestaña.
-function tabIn(e, a, dir) {
+// Al cambiar de pestaña, la de antes se funde y la nueva se posa, de arriba abajo.
+function tabIn(e, a) {
   a.el.style.opacity = 0;
-  ripple(bitsOf(e.el), { x: dir * 44, y: 10, s: 0.97, opts: { response: 0.4, damping: 0.86 } });
-  return [run(a.el, sample({ response: 0.22, damping: 1 }, (p) => ({ transform: tf(-dir * 34 * p), opacity: clamp(1 - p * 1.5) })))];
+  ripple(bitsOf(e.el), { y: 14, wait: 20 }); // cuando la de antes ya casi no se ve: así no se leen las dos a la vez
+  return [fade(a.el, 1, 0, 110)];
 }
 
 const visible = (r) => r.width > 0 && r.bottom > 50 && r.top < window.innerHeight - 60 && r.right > 8 && r.left < window.innerWidth - 8;
 const seen = (el) => !!el && visible(el.getBoundingClientRect());
 
-// Entra desde la derecha y empuja a la anterior. Si se ha tocado una portada, vuela a su sitio; si era una ficha de color, crece.
-function pushIn(e, a, clean, extra) {
-  const cover = $('.hero .cover', e.el);
-  const hero = $('.kind-hero', e.el);
-  const o = e.origin?.isConnected && seen(e.origin) ? e.origin : null;
-  if (cover && o?.matches('.art')) return coverIn(e, a, cover, o, clean);
-  if (hero && o?.matches('.kind')) return tileIn(e, a, hero, o, clean);
-  const wide = WIDE();
-  const d = wide ? 70 : view.clientWidth;
-  const k = sample(SPRING.page, (p) => p);
-  const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
-  e.el.style.zIndex = 3;
-  a.el.style.zIndex = 1;
-  a.el.style.transform = tf(-0.28 * d);
-  if (wide && wall.seen) a.el.style.opacity = 0;
-  if (!wide && wall.seen) { const back = wallCopy(window.scrollY); e.el.prepend(back); extra.push(back); }
-  shade.hidden = wide && !!wall.seen;
-  shade.style.opacity = 0.24;
-  ripple(bitsOf(e.el).filter((x) => x !== hero), { x: 34, o: 1, opts: { response: 0.5, damping: 0.9 }, span: 110 }); // cuanto más abajo, más tarda en llegar
-  return [
-    play(e.el, (p) => ({ transform: tf(d * (1 - p)), opacity: wide ? clamp(p) : 1 })),
-    play(a.el, (p) => ({ transform: tf(-0.28 * d * p), opacity: wide && wall.seen ? clamp(1 - p * 1.4) : 1 })),
-    play(shade, (p) => ({ opacity: clamp(p) * 0.24 })),
-  ];
+// Abrir una pantalla y volver de ella es el mismo camino, de ida o de vuelta. Cada pieza sabe cómo se ve en cualquier punto (p: 0, la de antes; 1,
+// la que se abre), y por eso se puede dar la vuelta a mitad: sigue desde donde estaba y con la velocidad que llevaba (at).
+function travel(t, e, a, opening, at, clean, extra) {
+  const [top, under] = opening ? [e, a] : [a, e];
+  const o = top.origin?.isConnected && seen(top.origin) ? top.origin : null;
+  const cover = o?.matches('.art') && $('.hero .cover', top.el);
+  const hero = o?.matches('.kind, .mix-open') && $('.kind-hero', top.el);
+  top.el.style.zIndex = 3;
+  under.el.style.zIndex = 1;
+  const way = cover && seen(cover) ? coverWay(top, under, cover, o, clean) : hero && seen(hero) ? tileWay(top, under, hero, o, clean) : pushWay(top, under, extra);
+  const left = 1 - at.p;
+  const k = sample({ ...way.opts, velocity: left > 0.02 ? at.v / left : 0 }, (p) => { const q = lerp(at.p, 1, p); return opening ? q : 1 - q; });
+  t.mid = () => { const n = springNow(k.x, playhead(way.parts[0][0]) ?? k.duration); return { e, a, p: lerp(at.p, 1, n.p), v: left * n.v }; };
+  if (opening && at.p < 0.3) ripple(bitsOf(e.el).filter((x) => x !== hero && x !== cover), way.bits);
+  return way.parts.map(([el, look]) => {
+    Object.assign(el.style, look(opening ? 1 : 0));
+    return run(el, { frames: k.frames.map(look), duration: k.duration });
+  });
 }
 
-function popOut(e, a, clean) {
-  const cover = $('.hero .cover', a.el);
-  const hero = $('.kind-hero', a.el);
-  const o = a.origin?.isConnected && seen(a.origin) ? a.origin : null;
-  if (cover && o?.matches('.art') && seen(cover)) return coverOut(e, a, cover, o, clean);
-  if (hero && o?.matches('.kind') && seen(hero)) return tileOut(e, a, hero, o, clean);
+// Entra desde la derecha y empuja a la anterior.
+function pushWay(top, under, extra) {
   const wide = WIDE();
   const d = wide ? 70 : view.clientWidth;
-  const k = sample(SPRING.page, (p) => p);
-  const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
-  a.el.style.zIndex = 3;
-  a.el.style.transform = tf(d);
-  if (wide) a.el.style.opacity = 0;
-  e.el.style.zIndex = 1;
+  if (!wide && wall.seen) { const back = wallCopy(top === shown ? window.scrollY : top.scroll); top.el.prepend(back); extra.push(back); } // tapa lo de debajo
   shade.hidden = wide && !!wall.seen;
-  shade.style.opacity = 0;
-  return [
-    play(a.el, (p) => ({ transform: tf(d * p), opacity: wide ? clamp(1 - p) : 1 })),
-    play(e.el, (p) => ({ transform: tf(-0.28 * d * (1 - p)), opacity: wide && wall.seen ? clamp(p) : 1 })),
-    play(shade, (p) => ({ opacity: (1 - clamp(p)) * 0.24 })),
-  ];
+  return { opts: SPRING.page, bits: { x: 18, o: 1, span: 110 }, parts: [
+    [top.el, (p) => ({ transform: tf(d * (1 - p)), opacity: wide ? clamp(p) : 1 })],
+    [under.el, (p) => ({ transform: tf(-0.28 * d * p), opacity: wide && wall.seen ? clamp(1 - p * 1.4) : 1 })],
+    [shade, (p) => ({ opacity: clamp(p) * 0.24 })],
+  ] };
 }
 
 // Copia flotante de una portada para llevarla de una pantalla a otra.
@@ -3730,80 +3788,48 @@ function flyer(cover, r, clean, hide) {
   return el;
 }
 
-function coverIn(e, a, cover, o, clean) {
-  const r0 = o.getBoundingClientRect();
-  const fl = flyer(cover, cover.getBoundingClientRect(), clean, [cover, o]);
-  e.el.style.zIndex = 3;
-  a.el.style.zIndex = 1;
-  if (wall.seen) a.el.style.opacity = 0; // con un fondo, las pantallas se transparentan: una se va mientras llega la otra
-  ripple(bitsOf(e.el).filter((x) => x !== cover), { y: 30, o: 1, opts: { response: 0.46, damping: 0.84 }, span: 120 });
-  return [
-    flip(fl, r0, SPRING.fly),
-    fade(e.el, 0, 1, 200),
-    wall.seen ? fade(a.el, 1, 0, 160) : null,
-  ];
-}
-
-function coverOut(e, a, cover, o, clean) {
-  const r1 = cover.getBoundingClientRect();
-  const r0 = o.getBoundingClientRect();
+// La portada que se ha tocado crece hasta la cabecera, y la pantalla se funde a su alrededor.
+function coverWay(top, under, cover, o, clean) {
+  const [r0, r1] = [o.getBoundingClientRect(), cover.getBoundingClientRect()];
   const fl = flyer(cover, r1, clean, [cover, o]);
-  a.el.style.zIndex = 3;
-  a.el.style.opacity = 0;
-  e.el.style.zIndex = 1;
-  const k = r0.width / r1.width;
   fl.style.transformOrigin = '0 0';
-  fl.style.transform = tf(r0.left - r1.left, r0.top - r1.top, k);
-  return [
-    spring(fl, { x: [0, r0.left - r1.left], y: [0, r0.top - r1.top], s: [1, k] }, { response: 0.36, damping: 1 }),
-    fade(a.el, 1, 0, 160),
-    wall.seen ? fade(e.el, 0, 1, 220) : null,
-  ];
+  return { opts: SPRING.fly, bits: { y: 18, o: 1, span: 120 }, parts: [
+    [fl, (p) => ({ transform: tf((r0.left - r1.left) * (1 - p), (r0.top - r1.top) * (1 - p), lerp(r0.width / r1.width, 1, p)) })],
+    [top.el, (p) => ({ opacity: wall.seen ? clamp((p - 0.42) / 0.45) : clamp((p - 0.15) / 0.55) })],
+    [under.el, (p) => ({ opacity: wall.seen ? clamp(1 - p / 0.5) : 1 })], // con un fondo, las pantallas se transparentan: una se va mientras llega la otra
+  ] };
 }
 
-// Una ficha de color que crece hasta ser la cabecera de su pantalla. El color va en una caja que se estira y lo escrito, aparte, para que
-// no se deforme.
-function tileBox(o, hero, clean) {
+// Una ficha de color crece hasta ser la cabecera de su pantalla. El color va en una caja que se estira y lo escrito, aparte, para que no se
+// deforme.
+function tileWay(top, under, hero, o, clean) {
   const r = o.getBoundingClientRect();
   const h = hero.getBoundingClientRect();
   const box = document.createElement('div');
   box.className = 'flyer grow';
   Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, background: o.style.getPropertyValue('--c') });
+  const image = o.style.backgroundImage; // el cartel de una mezcla
+  if (image) Object.assign(box.style, { background: `center / 100% 100% ${image}`, borderRadius: '16px' });
   document.body.append(box);
   const text = flyer(o, r, clean, [o]);
   text.classList.add('bare');
-  clean.push(() => { stop(box); box.remove(); });
+  text.style.background = 'none';
+  const plate = document.createElement('i'); // el color de la cabecera, que no se pone hasta que la caja ha llegado
+  plate.className = 'plate';
+  if (image) plate.style.background = `center / 100% 100% ${image}`;
+  const words = [...hero.children].map((x) => [x, Number(getComputedStyle(x).opacity)]); // y lo escrito en ella, cuando ya tiene el color debajo
+  hero.prepend(plate);
+  hero.classList.add('bare');
+  clean.push(() => { stop(box); box.remove(); stop(plate); plate.remove(); hero.classList.remove('bare'); words.forEach(([x]) => { stop(x); x.style.opacity = ''; }); });
   const [sx, sy] = [h.width / r.width, h.bottom / r.height]; // la cabecera llega hasta arriba del todo, aunque esté deslizada
-  const at = (p) => ({ transform: `translate3d(${lerp(0, h.left - r.left, p).toFixed(2)}px, ${lerp(0, -r.top, p).toFixed(2)}px, 0) scale(${lerp(1, sx, p).toFixed(4)}, ${lerp(1, sy, p).toFixed(4)})` });
-  return { box, text, at };
-}
-function tileIn(e, a, hero, o, clean) {
-  const { box, text, at } = tileBox(o, hero, clean);
-  e.el.style.zIndex = 3; // por encima de la ficha que crece
-  a.el.style.zIndex = 1;
-  a.el.style.opacity = 0;
-  Object.assign(box.style, at(1));
-  text.style.opacity = 0;
-  ripple([...hero.querySelectorAll('h1, p'), ...bitsOf(e.el).filter((x) => x !== hero)], { y: 36, o: 1, opts: { response: 0.5, damping: 0.82 }, span: 130, wait: 90 });
-  return [
-    run(box, sample({ response: 0.4, damping: 0.9 }, at)),
-    fade(text, 1, 0, 110),
-    fade(a.el, 1, 0, 150),
-    fade(e.el, 0, 1, 160, 130),
-  ];
-}
-function tileOut(e, a, hero, o, clean) {
-  const { box, text, at } = tileBox(o, hero, clean);
-  a.el.style.zIndex = 3;
-  a.el.style.opacity = 0;
-  e.el.style.zIndex = 1;
-  const k = sample({ response: 0.38, damping: 0.92 }, (p) => at(1 - p));
-  return [
-    run(box, k),
-    fade(text, 0, 1, 150, k.duration * 0.4),
-    fade(a.el, 1, 0, 110),
-    fade(e.el, 0, 1, 180, 70),
-  ];
+  return { opts: SPRING.fly, bits: { y: 18, o: 1, span: 120 }, parts: [
+    [box, (p) => ({ transform: `translate3d(${lerp(0, h.left - r.left, p).toFixed(2)}px, ${lerp(0, -r.top, p).toFixed(2)}px, 0) scale(${lerp(1, sx, p).toFixed(4)}, ${lerp(1, sy, p).toFixed(4)})` })],
+    [text, (p) => ({ opacity: clamp(1 - p / 0.35) })],
+    [under.el, (p) => ({ opacity: clamp(1 - p / 0.5) })],
+    [top.el, (p) => ({ opacity: clamp((p - 0.45) / 0.42) })], // cuando la de debajo ya se ha ido: nunca se leen las dos a la vez
+    [plate, (p) => ({ opacity: clamp((p - 0.86) / 0.13) })],
+    ...words.map(([x, o]) => [x, (p) => ({ opacity: o * clamp((p - 0.66) / 0.3) })]),
+  ] };
 }
 
 // ─── Moverse con el dedo ───
@@ -3815,7 +3841,7 @@ const hand = { on: false, mode: '', way: 0, x: 0, w: 0, a: null, e: null, el: nu
 
 function startSwipes() {
   sideways(view, {
-    can: (ev) => !!shown && !sheet && !playerOpen && !playerMoving && ev.clientX > 24 && !ev.target.closest('.shelf, .pills, .chips, .az, .grip, input, select, textarea'),
+    can: (ev) => !!shown && !sheet && !playerOpen && !playerMoving && ev.clientX > 24 && !ev.target.closest('.shelf, .pills, .chips, .finds, .az, .grip, input, select, textarea'),
     start(dx) {
       if (sheet || playerOpen || playerMoving) return false; // la pulsación larga ya ha abierto un menú
       trans?.end(); // si aún estaba llegando la anterior, ya ha llegado
@@ -4011,11 +4037,11 @@ function updateBar(e, kind = 'none') {
   const moving = kind === 'push' || kind === 'pop';
   if (bar.back.hidden === deep) {
     bar.back.hidden = !deep;
-    if (deep && moving) spring(bar.back, { x: [16, 0], o: [0, 1] }, SPRING.page);
+    if (deep && moving) spring(bar.back, { x: [10, 0], o: [0, 1] }, SPRING.page);
   }
   if (bar.title.textContent !== e.title) {
     bar.title.textContent = e.title;
-    if (moving) spring(bar.title, { x: [kind === 'push' ? 26 : -26, 0], o: [0, 1] }, SPRING.page);
+    if (moving) spring(bar.title, { x: [kind === 'push' ? 14 : -14, 0], o: [0, 1] }, SPRING.page);
   }
   const html = (e.actions || []).map((a) => {
     const [name, arg] = Array.isArray(a) ? a : [a, ''];
@@ -4055,18 +4081,13 @@ function updateTopbar() {
 
 function nearTop(e, y) { e.near = y < 420; e.el.classList.toggle('near-top', e.near); }
 
-// Al tirar de la pantalla hacia abajo (el rebote del iPhone), el título o la portada crecen un poco con el dedo y, encima del título, la onda
-// del logo. Si se tira del todo, al soltar baja una ola por la pantalla.
-const pull = { y: 0, el: null, full: false };
+// Al tirar de la pantalla hacia abajo (el rebote del iPhone), el título o la portada crecen un poco con el dedo.
+const pull = { y: 0, el: null };
 function stretch(y) {
   if (y === pull.y || (calm() && y)) return;
   if (!pull.y) pull.el = $('.kind-hero > .k-pic, .kind-hero > .wave, .hero > .cover, .large-title', shown.el);
-  const back = y > pull.y;
   pull.y = y;
-  if (pull.el?.matches('.large-title')) stretchWave(shown.el, -y);
-  if (pull.el) pull.el.style.scale = y ? (1 - y / (pull.el.matches('.large-title') ? 1300 : 460)).toFixed(4) : '';
-  if (y < -92) pull.full = true;
-  else if (pull.full && back && y > -60) { pull.full = false; wash(bitsOf(shown.el)); }
+  if (pull.el) pull.el.style.scale = y ? (1 - y / (pull.el.matches('.large-title') ? 1300 : 560)).toFixed(4) : '';
 }
 
 // ─── Ritmo ───
@@ -4092,9 +4113,9 @@ function feelPace() {
 window.addEventListener('scroll', updateTopbar, { passive: true });
 window.addEventListener('scroll', feelPace, { passive: true });
 
-// ─── Vida al deslizar ───
-// Lo que acompaña al dedo y no puede llevar el CSS: las ondas bailan y, si una lista lanzada se para de golpe, las filas dan un tirón.
-const slide = { y: 0, at: 0, v: 0, timer: 0 };
+// ─── Al deslizar ───
+// Lo que asoma por abajo se posa con suavidad. En casi todos los navegadores lo hace el CSS; en los que aún no saben, esto (arrivals).
+const slide = { y: 0, at: 0, v: 0 };
 function onSlide() {
   const now = performance.now();
   const y = window.scrollY;
@@ -4102,18 +4123,7 @@ function onSlide() {
   slide.v = dt < 120 && dt > 0 ? lerp(slide.v, ((y - slide.y) / dt) * 1000, 0.6) : 0; // en píxeles por segundo. Tras un salto de pantalla, cero
   slide.y = y;
   slide.at = now;
-  if (!isFlow() || !shown?.el) return;
-  if (Math.abs(slide.v) > 40) dance(shown.el);
-  clearTimeout(slide.timer);
-  slide.timer = setTimeout(stopSlide, 70);
 }
-function stopSlide() {
-  if (Math.abs(slide.v) > 900 && !trans && !hand.on && !$('.az.held') && Date.now() - lastTouch < 4000) tug($$('.row, .kind-row, .grid > .tile', shown.el), slide.v, touchY);
-  slide.v = 0;
-  slide.timer = setTimeout(rest, 90);
-}
-let touchY = window.innerHeight / 2;
-document.addEventListener('pointerdown', (ev) => { touchY = ev.clientY; }, { passive: true, capture: true });
 window.addEventListener('scroll', onSlide, { passive: true });
 const comeIn = FLOWS ? null : arrivals(() => isFlow() && !trans && slide.v > 30 && performance.now() - slide.at < 160);
 
@@ -4160,9 +4170,6 @@ function trackList(tracks, key, name, ref, opts = {}) {
   return longList({ count: tracks.length, h: ROW, row: (i) => trackRow(tracks[i], i, key, o(tracks[i], i)) });
 }
 
-function trackTile(t, i, list) {
-  return `<button class="tile" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}">${artHTML(t, 'mid')}<span class="t1">${esc(t.title)}</span><span class="t2">${esc(artistOf(t))}</span></button>`;
-}
 function albumTile(a) {
   return `<button class="tile" data-act="open-album" data-key="${esc(a.key)}">${artHTML(a, 'mid', a.name)}<span class="t1">${esc(a.name)}</span><span class="t2">${esc(a.artist || 'Varios artistas')}</span></button>`;
 }
@@ -4239,7 +4246,7 @@ function board(tiles, even = false) {
   const rows = [];
   const twos = even ? n : n === 1 ? 0 : [0, 2, 1][n % 3];
   for (let i = 0; i < n;) { const w = n === 1 ? 1 : rows.length < twos ? 2 : 3; rows.push(tiles.slice(i, i + w)); i += w; }
-  const tile = (t) => `<button class="kind${t.cls || ''}" ${t.act} style="--c:${t.color};flex-grow:${even ? 1 : Math.round(t.n ** 0.62 * 10)}" aria-label="${esc(t.name)}, ${plural(t.n, 'canción', 'canciones')}">${t.art}<span class="k1">${esc(t.name)}</span><span class="k2">${nf.format(t.n)}</span></button>`;
+  const tile = (t) => `<button class="kind${t.cls || ''}" ${t.act} style="--c:${t.color};flex-grow:${even ? 1 : Math.round(t.n ** 0.62 * 10)}" aria-label="${esc(t.name)}, ${t.note || plural(t.n, 'canción', 'canciones')}">${t.art}<span class="k1">${esc(t.name)}</span><span class="k2">${t.note || nf.format(t.n)}</span></button>`;
   return `<div class="kinds">${rows.map((r) => `<div class="kind-row">${r.map(tile).join('')}</div>`).join('')}</div>`;
 }
 // Mientras se ordenan, cuántas quedan.
@@ -4248,10 +4255,12 @@ const kindLeft = () => (KD.all && KD.left > 2 ? `Quedan ${nf.format(KD.left)} po
 // ─── Inicio ───
 // Apartados que se pliegan, se cambian de orden y se quitan. En los ajustes (home) se guarda cómo los ha dejado cada uno.
 
-const HOME = { kinds: 'Tipos de música', recent: 'Escuchadas hace poco', top: 'Las que más escuchas', added: 'Añadidas hace poco', lists: 'Tus listas', artists: 'Tus artistas', albums: 'Álbumes' };
+const HOME = { kinds: 'Tipos de música', mixes: 'Mezclas para ti', recent: 'Escuchadas hace poco', top: 'Las que más escuchas', added: 'Añadidas hace poco', lists: 'Tus listas', artists: 'Tus artistas', albums: 'Álbumes' };
 function homeState() {
   const { order = [], off = ['lists', 'artists', 'albums'], shut = playedLast().length > 3 ? ['added'] : [] } = S.settings.home || {}; // al principio, las recién añadidas son lo único que hay
-  return { order: [...order.filter((k) => HOME[k]), ...Object.keys(HOME).filter((k) => !order.includes(k))], off, shut };
+  const list = order.filter((k) => HOME[k]);
+  Object.keys(HOME).forEach((k, i, all) => { if (!list.includes(k)) list.splice(list.indexOf(all[i - 1]) + 1, 0, k); }); // un apartado nuevo va detrás del que tiene delante de fábrica
+  return { order: list, off, shut };
 }
 function setHome(change) { S.settings.home = { ...homeState(), ...change }; saveSettings(); }
 
@@ -4281,12 +4290,16 @@ function homeSongs(key, e) {
   const show = songs.slice(0, long ? 12 : 4);
   registerList(key, songs.map((t) => t.id), HOME[key], null);
   const rows = show.map((t, i) => trackRow(t, i, key, key === 'top' ? topRow(t, i, songs) : { sub: key === 'added' ? null : subLong(t), extra: def.right(t) })).join('');
-  const foot = songs.length > 4 ? `<button data-act="home-more" data-key="${key}">${long ? 'Ver menos' : 'Ver más'}</button>${long && songs.length > 12 ? `<button data-act="open-list" data-key="${key}">Ver todas</button>` : ''}` : '';
+  const foot = songs.length > 4 ? `<button data-act="home-more" data-key="${key}">${long ? 'Ver menos' : 'Ver más'}</button>${long && songs.length > 12 ? `<button data-act="open-list" data-key="${key}">Ver todas</button>` : key === 'top' ? '<button data-act="open-recap">Tu resumen</button>' : ''}` : '';
   return { body: `${key === 'top' ? topSegment() : ''}<div class="list slim">${rows}</div>`, foot, arts: songs };
 }
 
 const HOME_PART = {
   kinds: () => (S.settings.kinds || sortedKinds().some((g) => g.key) ? { body: kindBoard(8), note: kindLeft() } : null),
+  mixes() {
+    const list = mixesNow();
+    return list.length ? { body: `<div class="shelf mixes" data-k="mixes">${list.map(mixCard).join('')}</div>`, foot: '<button data-act="mix-renew">Hacer otras</button>', arts: list.map((m) => S.tracks.get(m.ids[0])).filter(Boolean) } : null;
+  },
   recent: (e) => homeSongs('recent', e),
   top: (e) => homeSongs('top', e),
   added: (e) => homeSongs('added', e),
@@ -4405,49 +4418,86 @@ const topArtists = (n) => [...S.artists.values()].map((a) => [a.ids.reduce((sum,
 // Sin escribir nada: otras formas de recorrer la biblioteca. Los tipos de música están en Inicio y en Biblioteca.
 function explore() {
   const tile = (key, name, ids) => ({ n: ids.length, act: `data-act="open-list" data-key="${key}"`, name, ...listLook(key, ids) });
+  const recap = { n: playedLast().length, act: 'data-act="open-recap"', name: 'Tu resumen', note: monthName(monthOf(new Date())), color: recapColor(), art: wave({ wave: [30, 58, 40, 84, 52, 100, 68] }) };
   const group = (id, title, tiles, even) => { const l = tiles.filter((t) => t.n); return l.length ? `<section class="x-${id}" data-k="x-${id}"><div class="section-head"><h2>${title}</h2></div>${board(l, even)}</section>` : ''; };
   const ids = (key) => SMART[key].get().map((t) => t.id);
   const artists = topArtists(12);
   const lower = (name) => name.replace(/^En (.)/, (_, c) => c.toUpperCase());
+  const { finds } = S.settings;
   return `<div data-k="explore" class="explore">
+    ${finds.length ? `<section data-k="x-finds"><div class="section-head"><h2>Búsquedas recientes</h2><button data-act="finds-clear">Borrar</button></div>
+      <div class="finds">${finds.map((q) => `<span class="find" data-k="q-${esc(q)}"><button data-act="find-again" data-q="${esc(q)}">${esc(q)}</button><button class="x" data-act="find-drop" data-q="${esc(q)}" aria-label="Quitar «${esc(q)}»">${icon('close')}</button></span>`).join('')}</div></section>` : ''}
     ${artists.length > 3 ? `<div class="shelf faces" data-k="x-faces">${artists.map((a) => `<button class="tile center" data-act="open-artist" data-key="${esc(a.key)}">${artHTML(a, 'mid round', a.name)}<span class="t1">${esc(a.name)}</span></button>`).join('')}</div>` : ''}
-    ${group('mine', 'Tu música', [['new', 'Sin escuchar'], ['top', 'Más escuchadas'], ['added', 'Añadidas hace poco'], ['old', 'Hace tiempo que no suenan'], ['nolyrics', 'Sin letra']].map(([k, name]) => tile(k, name, ids(k))), true)}
+    ${group('mine', 'Tu música', [['new', 'Sin escuchar'], ['top', 'Más escuchadas'], ['added', 'Añadidas hace poco'], ['old', 'Hace tiempo que no suenan'], ['nolyrics', 'Sin letra']].map(([k, name]) => tile(k, name, ids(k))).concat(recap), true)}
     ${group('vers', 'Versiones', VERSIONS.map(([id, name, , short]) => tile(`v:${id}`, short || name, versionLists().get(id))))}
     ${group('lang', 'Idioma', Object.entries(LANGS).map(([id, name]) => tile(`l:${id}`, lower(name), langLists().get(id))).sort((a, b) => b.n - a.n))}
   </div>`;
 }
 
-// e.q: lo escrito. e.inLyrics: coincidencias dentro de las letras (llegan un instante después).
-function searchResults(e) {
-  const qRaw = e.q || '';
-  const q = fold(qRaw).trim();
-  if (!S.tracks.size) return emptyLibrary();
-  if (!q) return explore();
+// Todo lo que lleva justo eso escrito.
+function literal(q) {
   const words = q.split(/\s+/).filter(Boolean);
   const has = (s) => words.every((w) => s.includes(w));
+  const starts = (s) => s.startsWith(q) || s.includes(` ${q}`);
   const hits = [];
   for (const t of S.tracks.values()) {
     if (!has(trackSearchText(t))) continue;
     const ti = fold(t.title);
-    hits.push([ti.startsWith(q) ? 0 : ti.includes(q) ? 1 : fold(t.artist).includes(q) ? 2 : 3, t]);
+    hits.push([ti.startsWith(q) ? 0 : starts(ti) ? 1 : starts(fold(t.artist)) ? 2 : ti.includes(q) ? 3 : 4, t]);
   }
   hits.sort((a, b) => a[0] - b[0] || (b[1].playCount || 0) - (a[1].playCount || 0) || collator.compare(a[1].title, b[1].title));
-  const songs = hits.slice(0, 60).map((x) => x[1]);
-  const artists = [...S.artists.values()].filter((a) => fold(a.name).includes(q)).slice(0, 10);
-  const albums = [...S.albums.values()].filter((a) => has(fold(`${a.name} ${a.artist}`))).slice(0, 10);
-  const lists = [...S.playlists.values()].filter((p) => fold(p.name).includes(q));
-  const kinds = q.length > 1 ? sortedKinds().filter((g) => g.key && fold(g.name).split(' ').some((w) => w.startsWith(q))) : [];
+  return {
+    songs: hits.slice(0, 60).map((x) => x[1]),
+    artists: [...S.artists.values()].filter((a) => fold(a.name).includes(q)).sort((a, b) => starts(fold(b.name)) - starts(fold(a.name)) || b.ids.length - a.ids.length).slice(0, 10),
+    albums: [...S.albums.values()].filter((a) => has(fold(`${a.name} ${a.artist}`))).slice(0, 10),
+    lists: [...S.playlists.values()].filter((p) => fold(p.name).includes(q)),
+    kinds: q.length > 1 ? sortedKinds().filter((g) => g.key && fold(g.name).split(' ').some((w) => w.startsWith(q))) : [],
+  };
+}
+const some = ({ songs, artists, albums, lists, kinds, lyr = [] }) => [songs, artists, albums, lists, kinds, lyr].some((l) => l.length);
+
+// Si no hay nada escrito así, lo que más se le parece («vad buny» → «bad bunny»). El índice se hace la primera vez que hace falta.
+const alike = memo(() => finder([...S.tracks.values()].map((t) => [t.id, [t.title, ...whoOf(t), t.album]])), 'lib');
+function closest(q) {
+  const near = alike()(q);
+  if (!near) return null;
+  const said = literal(near.said);
+  const songs = near.hits.map(([id]) => S.tracks.get(id)).sort((a, b) => (b.playCount || 0) - (a.playCount || 0)).slice(0, 60);
+  // Escrito como en la biblioteca, si es el nombre de alguien o de una canción.
+  const name = [...S.artists.values()].find((a) => flatC(a.name) === near.said)?.name || songs.find((t) => flatC(t.title) === near.said)?.title || near.said;
+  return { said: near.said, name, ...said, songs: said.songs.length ? said.songs : songs };
+}
+
+// e.q: lo escrito. e.inLyrics: coincidencias dentro de las letras (llegan un instante después). e.said: lo que se ha buscado de verdad.
+function searchResults(e) {
+  const qRaw = e.q || '';
+  let q = fold(qRaw).trim();
+  if (!S.tracks.size) return emptyLibrary();
+  if (!q) return explore();
+  let r = literal(q);
   const lyr = (e.inLyrics?.q === qRaw ? e.inLyrics.found : e.inLyrics?.found || []).map(([id, s]) => [S.tracks.get(id), s]).filter(([t]) => t);
   const waiting = flat(qRaw).length >= 3 && e.inLyrics?.q !== qRaw;
-  if (!songs.length && !artists.length && !albums.length && !lists.length && !kinds.length && !lyr.length) {
+  e.said = qRaw.trim();
+  let html = '';
+  if (!some(r)) {
+    // Con tres palabras o más puede ser una frase de la letra: antes de corregir nada, se espera a saberlo.
+    const near = lyr.length || (waiting && flat(qRaw).split(' ').length > 2) ? null : closest(q);
+    if (near) {
+      r = near;
+      q = near.said;
+      e.said = near.name;
+      html = `<p class="near" data-k="s-near">No hay nada con «${esc(qRaw.trim())}». Lo más parecido: <b>${esc(near.name)}</b></p>`;
+    }
+  }
+  const { songs, artists, albums, lists, kinds } = r;
+  if (!some({ songs, artists, albums, lists, kinds, lyr })) {
     if (waiting) return '';
     return `<div class="empty">${wave({ wave: [10, 10, 10, 10, 10, 10, 10] })}<h2>Sin resultados para «${esc(qRaw.trim())}»</h2><p>Prueba con otra palabra o escribe una frase de la letra.</p></div>`;
   }
-  let html = '';
   if (kinds.length) html += `<div class="list" data-k="s-kinds">${kinds.map(kindRow).join('')}</div>`;
   if (artists.length) html += shelf('Artistas', artists.map(artistTile));
   if (albums.length) html += shelf('Álbumes', albums.map(albumTile));
-  if (songs.length) html += `<section data-k="s-songs"><div class="section-head"><h2>Canciones</h2></div>${trackList(songs, 'sr', `Búsqueda «${qRaw.trim()}»`, null, { find: q })}</section>`;
+  if (songs.length) html += `<section data-k="s-songs"><div class="section-head"><h2>Canciones</h2></div>${trackList(songs, 'sr', `Búsqueda «${e.said}»`, null, { find: q })}</section>`;
   if (lists.length) html += `<section data-k="s-lists"><div class="section-head"><h2>Listas</h2></div><div class="list">${lists.map(playlistRow).join('')}</div></section>`;
   if (lyr.length) {
     registerList('srl', lyr.map(([t]) => t.id), `En la letra: «${qRaw.trim()}»`, null);
@@ -4455,6 +4505,17 @@ function searchResults(e) {
     html += `<section data-k="s-lyrics"><div class="section-head"><h2>En la letra</h2></div><div class="list">${lyr.map(([t, x], i) => trackRow(t, i, 'srl').replace(/<div class="t2">.*?<\/div>/, () => `<div class="snippet">${text(x)}</div>`)).join('')}</div></section>`;
   }
   return html;
+}
+
+// Una búsqueda se recuerda cuando ha servido: al abrir uno de los resultados o al darle a buscar.
+function keepFind(e) {
+  const q = (e?.said || '').trim().slice(0, 60);
+  if (e?.v !== 'search' || !e.q || q.length < 2) return;
+  setFinds([q, ...S.settings.finds.filter((x) => fold(x) !== fold(q))].slice(0, 8));
+}
+function setFinds(list) {
+  S.settings.finds = list;
+  saveSettings();
 }
 
 // Mientras escribes: las canciones salen al momento y las letras, un instante después.
@@ -4528,7 +4589,8 @@ VIEWS.library = (e) => {
   } else if (seg === 'songs') {
     const songs = sortedSongs();
     const names = betterNames().length;
-    const tip = names > 4 ? `<button class="tip" data-act="open-names">${icon('edit')}<span class="grow">Arreglar títulos y artistas<small>Onda ha reconocido ${plural(names, 'canción', 'canciones')} con el nombre del vídeo o del canal.</small></span>${icon('back', 'chev')}</button>` : '';
+    const tip = names > 4 ? `<button class="tip" data-act="open-names">${icon('edit')}<span class="grow">Arreglar títulos y artistas<small>Onda ha reconocido ${plural(names, 'canción', 'canciones')} con el nombre del vídeo o del canal.</small></span>${icon('back', 'chev')}</button>`
+      : twinCount() > S.settings.twinsSeen ? `<button class="tip" data-act="open-twins">${icon('disc')}<span class="grow">${twinCount() === 1 ? 'Tienes una canción repetida' : `Tienes ${nf.format(twinCount())} canciones repetidas`}<small>Quita las copias sin perder lo que has escuchado ni tus listas.</small></span>${icon('back', 'chev')}</button>` : '';
     body = `${songIndex(songs)}${playButtons('lib')}${tip}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>`
       + trackList(songs, 'lib', 'Canciones', { type: 'songs' }, S.settings.songSort === 'plays' ? (t) => ({ extra: TOP.n.right(t) }) : S.settings.songSort === 'heard' ? (t) => ({ extra: TOP.t.right(t) }) : {});
   } else if (seg === 'albums') {
@@ -4627,7 +4689,7 @@ function landChip(box, from) {
   moveChip(box, to);
   for (const c of $$('.chip', box)) c.classList.toggle('hot', c.matches('.on'));
   const { el } = chipFly;
-  run(el, sample({ response: 0.36, damping: 0.8 }, (p) => chipLook([lerp(from[0], to[0], p), Math.max(30, lerp(from[1], to[1], p))]))).then((ok) => { if (!ok) return; el.remove(); box.classList.remove('flying'); });
+  run(el, sample(SPRING.fly, (p) => chipLook([lerp(from[0], to[0], p), Math.max(30, lerp(from[1], to[1], p))]))).then((ok) => { if (!ok) return; el.remove(); box.classList.remove('flying'); });
 }
 
 function setLib(e, seg) {
@@ -4793,6 +4855,272 @@ VIEWS.list = (e) => {
     ${e.key === 'top' && tracks.length ? topSegment() : ''}${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t, i) => (e.key === 'top' ? topRow(t, i, tracks) : SONGS[e.key] ? { sub: e.key === 'added' ? null : subLong(t), extra: SONGS[e.key].right(t) } : { sub: e.key === 'check' ? vzWhy(t) : null }))}`,
   };
 };
+
+// ─── Mezclas para ti ───
+// Se hacen una vez al día (mixes.js) y se guardan: la de hoy es la misma todo el día, aunque se escuche o se cierre la app. Cada una lleva su
+// cartel, un degradado pintado como los fondos.
+
+const MIX_V = 1;
+const MX = { v: 0, day: '', salt: 0, n: 0, list: [] }; // n: cuántas canciones había
+const MIXES = { // cómo se llama cada una, qué lleva y su cartel
+  hoy: ['Para hoy', 'Un poco de todo lo que te gusta y alguna que apenas has puesto.', 'orbita'],
+  arriba: ['Arriba', 'Lo más movido de tu música.', 'lava'],
+  calma: ['Con calma', 'Lo más tranquilo de tu música.', 'glaciar'],
+  nuevas: ['Por descubrir', 'Canciones tuyas que aún no has escuchado, empezando por lo que más te va.', 'jade'],
+  artista: ['', 'Sus canciones y las que más se le parecen.', 'flamenco'],
+  noche: ['De madrugada', 'Lo que suena más oscuro.', 'uva', ['#a678ff', '#4a1fc4', '#ff3f86']],
+  triste: ['Melancolía', 'Las que suenan más tristes.', 'medianoche'],
+  vuelven: ['Cuánto tiempo', 'Las escuchabas mucho y llevan más de un mes sin sonar.', 'arena'],
+};
+const mixKey = (m) => `${m.id}${m.who ? `|${m.who}` : ''}`;
+const mixName = (m) => (m.who ? `${m.who} y más` : MIXES[m.id][0]);
+const mixIds = (m) => m.ids.filter((id) => S.tracks.has(id));
+const mixDay = () => { const d = new Date(Date.now() - 4 * 36e5); return `${monthOf(d)}-${d.getDate()}`; }; // el día cambia a las cuatro de la mañana
+const mixesFresh = () => MX.v === MIX_V && MX.day === mixDay() && S.tracks.size < MX.n * 1.25 + 8; // si entra mucha música nueva, se hacen otra vez
+function mixesNow() {
+  if (!mixesFresh()) soonMixes();
+  return MX.list.filter((m) => MIXES[m.id] && mixIds(m).length > 7);
+}
+
+let mixTimer = 0;
+function soonMixes(ms = 300) {
+  if (mixesFresh() && MX.list.length) return;
+  clearTimeout(mixTimer);
+  mixTimer = setTimeout(async () => {
+    const can = () => !document.hidden && !importing && !mixesFresh() && S.tracks.size >= 40 && !homeState().off.includes('mixes');
+    if (can()) await warmNames();
+    if (!can()) return;
+    const had = MX.list.length;
+    brewMixes();
+    NAV.stacks.home[0].stale = true;
+    // La primera vez, el apartado empuja hacia abajo lo que hay detrás: si ya se está más abajo, espera a la próxima vez que se abra Inicio.
+    if (shown?.v !== 'home' || playerOpen || (!had && window.scrollY > 60)) return;
+    if (sheet || Date.now() - lastTouch < 900) { homeSoon(); return; }
+    render();
+    const box = !had && !isBusy() && $('[data-k="h-mixes"]', shown.el);
+    if (box) { if (calm()) fade(box, 0, 1, 140); else ripple($$('.sec-head, .mix, .sec-foot', box), { y: 14 }); }
+  }, ms);
+}
+// Saber cómo se llama de verdad cada canción es lo que más tarda de las mezclas y de las repetidas: se hace por tandas, cuando no hay nada que mover.
+async function warmNames() {
+  const list = [...S.tracks.values()];
+  while (list.length) { await new Promise((r) => { whenIdle(r); }); list.splice(0, 40).forEach(nameOf); }
+}
+function brewMixes() {
+  const songs = allTracks().filter((t) => t.duration > 45 && t.duration < 900).map((t) => ({
+    id: t.id, who: whoOf(t), name: nameOf(t), kind: kindOf(t), vers: versionsOf(t), snd: t.gen?.ear || t.snd, heard: heardOf(t), plays: t.playCount || 0, last: t.lastPlayedAt || 0, fav: !!t.favorite,
+  }));
+  Object.assign(MX, { v: MIX_V, day: mixDay(), n: S.tracks.size, list: makeMixes(feel(songs, EAR_KEYS), `${mixDay()}|${MX.salt}`) });
+  MX.list.filter((m) => m.who).forEach((m, i) => { m.alt = i; }); // dos artistas, dos carteles distintos
+  for (const m of MX.list) m.img = poster(m); // se guarda pintado: al abrir la app solo hay que enseñarlo
+  DB.put('kv', { ...MX }, 'mixes').catch(() => {});
+}
+
+// El cartel. Los de un artista llevan los colores de sus portadas.
+const designFor = (m) => (m.alt ? ['caramelo'] : MIXES[m.id].slice(2));
+const posters = new Map();
+function poster(m) {
+  const [design, own] = designFor(m);
+  let colors = own;
+  if (m.who) {
+    const mine = [...new Set(m.ids.map((id) => S.tracks.get(id)).filter((t) => t?.artId && whoOf(t).includes(m.who)).map((t) => artColors.get(t.artId)).filter((c) => c && hexToHsl(c)[1] > 22))].slice(0, 3);
+    if (mine.length === 3) colors = m.alt ? [...mine, mine[0]] : ['#ffe9d6', ...mine];
+  }
+  const key = `${design}|${(colors || []).join()}`;
+  if (!posters.has(key)) posters.set(key, paintWall(design, true, { colors, w: 42, h: 52, tall: 1.9, max: 0.46 }).toDataURL());
+  return posters.get(key);
+}
+const mixLook = (m) => `background-image:url(${m.img || poster(m)})`;
+const mixInk = (m) => { const [design, own] = designFor(m); return wallColor(design, own || wallPalette(design)); };
+const listNames = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} y ${l[l.length - 1]}` : l[0] || '');
+const mixCard = (m) => `<div class="mix" data-k="mx-${esc(mixKey(m))}"><button class="mix-open" data-act="open-mix" data-key="${esc(mixKey(m))}" style="${mixLook(m)}"><span class="m1">${esc(mixName(m))}</span><span class="m2">${esc(listNames(m.by.filter((w) => w !== m.who)))}</span></button><button class="mix-play" data-act="play-mix" data-key="${esc(mixKey(m))}" aria-label="Reproducir «${esc(mixName(m))}»">${icon('play')}</button></div>`;
+const mixOf = (key) => MX.list.find((m) => mixKey(m) === key);
+
+VIEWS.mix = (e) => {
+  const m = mixOf(e.key) || e.mix; // si mientras tanto han cambiado, se sigue viendo la que se abrió
+  if (!m) return { title: 'Mezcla', html: '<div class="empty"><h2>Esta mezcla ya no está</h2><p>Las mezclas cambian cada día. En Inicio tienes las de hoy.</p></div>' };
+  e.mix = m;
+  const tracks = mixIds(m).map((id) => S.tracks.get(id));
+  return {
+    title: mixName(m),
+    html: `<div class="kind-hero mix-hero" style="--c:${mixInk(m)};${mixLook(m)}"><h1>${esc(mixName(m))}</h1><p>${MIXES[m.id][1]}</p></div>
+    ${playButtons('v')}
+    <div class="toolbar"><span>${plural(tracks.length, 'canción', 'canciones')} · ${fmtTotal(totalDuration(mixIds(m)))}</span><button data-act="mix-save">Guardar como lista</button></div>
+    ${trackList(tracks, 'v', mixName(m), null)}<p class="list-foot">Onda hace mezclas nuevas cada día.</p>`,
+  };
+};
+
+// ─── Tu resumen ───
+// Lo que se ha escuchado en un mes o en un año, con el diario (log.js). La cabecera es el periodo entero hecho onda: una barra por día o por mes.
+
+const RC = { all: null, at: 0, busy: false };
+const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const monthName = (key) => MONTHS[Number(key.slice(5)) - 1];
+function startDiary() {
+  const day = `${monthOf(new Date())}-${new Date().getDate()}`;
+  if (S.settings.logFrom) { diary.now(); return; }
+  diary.begin(allTracks(), heardOf).then(() => { S.settings.logFrom = day; saveSettings(); }).catch((e) => console.warn('Diario:', e));
+}
+async function loadRecap() {
+  if (RC.busy) return;
+  RC.busy = true;
+  try { listenTick(); RC.all = await diary.all(); } catch (e) { console.warn('Diario:', e); RC.all ||= {}; } finally { RC.busy = false; RC.at = Date.now(); }
+  if (shown?.v === 'recap' && !isBusy()) refresh(); else staleAll();
+}
+
+// Lo escuchado, por canciones, artistas y tipos: de más a menos.
+function recapOf(keys) {
+  const rec = sum(keys.map((k) => RC.all[k]).filter(Boolean));
+  const songs = Object.entries(rec.s).map(([id, [secs, n]]) => ({ t: S.tracks.get(id), secs, n })).filter((x) => x.secs >= 1 || x.n);
+  const add = (m, k, x) => { const o = m.get(k) || { secs: 0, n: 0 }; o.secs += x.secs; o.n += x.n; m.set(k, o); };
+  const [who, kinds] = [new Map(), new Map()];
+  for (const x of songs) if (x.t) { for (const w of whoOf(x.t)) add(who, artistKeyOf(w), x); add(kinds, kindOf(x.t), x); }
+  const most = (m) => [...m].map(([k, o]) => ({ k, ...o })).sort((a, b) => b.secs - a.secs);
+  return { rec, secs: total(rec), n: songs.length, songs: songs.filter((x) => x.t).sort((a, b) => b.secs - a.secs || b.n - a.n), artists: most(who).filter((x) => S.artists.has(x.k)), kinds: most(kinds) };
+}
+// Su color: el del tipo de música que más ha sonado este mes.
+const recapColor = memo(() => {
+  const k = RC.all && recapOf([Object.keys(RC.all)[0]]).kinds[0]?.k;
+  if (k) return genre(k).color;
+  const all = new Map();
+  for (const t of S.tracks.values()) all.set(kindOf(t), (all.get(kindOf(t)) || 0) + heardOf(t));
+  all.delete('');
+  return genre([...all].sort((x, y) => y[1] - x[1])[0]?.[0]).color;
+});
+const hourText = (h) => (h < 6 ? `de madrugada, sobre las ${h || 12}` : h < 13 ? `por la mañana, sobre las ${h}` : h < 21 ? `por la tarde, sobre las ${h}` : `por la noche, sobre las ${h}`);
+
+VIEWS.recap = (e) => {
+  if (!RC.all) return { title: 'Tu resumen', html: '<h1 class="large-title">Tu resumen</h1><p class="lead">Contando lo que has escuchado…</p>' };
+  const all = Object.keys(RC.all).filter((k) => total(RC.all[k]) > 30);
+  if (!all.length) return { title: 'Tu resumen', html: `<h1 class="large-title">Tu resumen</h1><div class="empty">${wave({ wave: [20, 34, 26, 44, 26, 34, 20] })}<h2>Aún no hay nada que contar</h2><p>Escucha algo de música y aquí verás tus minutos, tus canciones y tus artistas de cada mes.</p></div>` };
+  const year = e.per === 'y';
+  const list = year ? [...new Set(all.map((k) => k.slice(0, 4)))] : all; // del más nuevo al más viejo
+  const at = Math.max(0, list.indexOf(e.at));
+  const now = list[at];
+  const months = year ? all.filter((k) => k.startsWith(now)) : [now];
+  const r = recapOf(months);
+  const [y, m] = now.split('-').map(Number);
+  const name = year ? now : monthName(now);
+  const g = genre(r.kinds[0]?.k);
+  // La onda: lo de cada día (o cada mes), comparado con el que más.
+  const bars = year ? MONTHS.map((_, i) => total(RC.all[`${now}-${String(i + 1).padStart(2, '0')}`] || { d: {}, u: 0 })) : Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => r.rec.d[i + 1] || 0);
+  const max = Math.max(...bars, 1);
+  const label = (i) => (year ? MONTHS[i] : new Date(y, m - 1, i + 1).toLocaleDateString('es', { weekday: 'long', day: 'numeric' }));
+  const pick = e.day != null && bars[e.day] ? e.day : -1;
+  const best = bars.indexOf(Math.max(...bars));
+  const caption = pick >= 0 ? `${label(pick)}: ${fmtHeard(bars[pick])}` : Math.max(...bars) ? `Tu mejor ${year ? 'mes' : 'día'}: ${label(best)}, con ${fmtHeard(bars[best])}` : '';
+  const from = (S.settings.logFrom || '').split('-').map(Number);
+  const late = !year && r.rec.u > 0 && from[0] === y && from[1] === m; // el mes en que llegó el diario: de lo de antes no se sabe el día
+  const before = !year && !late && RC.all[all[all.indexOf(now) + 1]];
+  const diff = before ? r.secs - total(before) : 0;
+  const hour = Math.max(...r.rec.h) > 1200 ? r.rec.h.indexOf(Math.max(...r.rec.h)) : -1;
+  const run = year ? 0 : streak(Object.entries(r.rec.d).filter(([, v]) => v > 60).map(([d]) => d));
+  const fact = (what, val) => `<div class="cell"><span class="grow">${what}</span><span class="val strong">${val}</span></div>`;
+  const topSongs = r.songs.slice(0, e.more ? 20 : 5);
+  registerList('rc', r.songs.slice(0, 50).map((x) => x.t.id), `Lo mejor de ${name}`, null);
+  const known = r.kinds.reduce((n, x) => n + x.secs, 0) || 1;
+  const kinds = r.kinds.filter((x) => x.secs / known > 0.03).slice(0, 5);
+  const rest = 1 - kinds.reduce((n, x) => n + x.secs, 0) / known;
+  const parts = [...kinds.map((x) => [genre(x.k).name, genre(x.k).color, x.secs / known]), ...(rest > 0.005 ? [['Lo demás', NONE.color, rest]] : [])];
+  const pct = (v) => `${Math.max(1, Math.round(v * 100))} %`;
+  return {
+    title: 'Tu resumen',
+    html: `<div class="kind-hero recap" style="--c:${g.color}">
+      <div class="rc-top"><h1>Tu ${name}</h1>${list.length > 1 ? `<span class="rc-nav"><button class="icon-btn" data-act="recap-go" data-v="${list[at + 1] || ''}" aria-label="Anterior"${list[at + 1] ? '' : ' disabled'}>${icon('back')}</button><button class="icon-btn next" data-act="recap-go" data-v="${list[at - 1] || ''}" aria-label="Siguiente"${at ? '' : ' disabled'}>${icon('back')}</button></span>` : ''}</div>
+      <p class="rc-sum">${fmtHeard(r.secs)} de música</p>
+      <div class="rc-wave" data-k="rw-${now}" style="--n:${bars.length}">${bars.map((v, i) => `<button data-act="recap-day" data-i="${i}"${v ? '' : ' disabled'} class="${i === (pick >= 0 ? pick : best) && v ? 'on' : ''}" aria-label="${label(i)}: ${v ? fmtHeard(v) : 'nada'}"><i style="height:${(v ? Math.max(9, Math.sqrt(v / max) * 100) : 5).toFixed(1)}%"></i></button>`).join('')}</div>
+      <p class="rc-cap">${caption}</p>
+    </div>
+    <div class="rc-seg">${segment('recap-per', [['m', 'Por meses'], ['y', 'Por años']], year ? 'y' : 'm')}</div>
+    ${late ? `<p class="note rc-late">Onda apunta lo de cada día desde el ${from[2]} de ${name}. De antes solo sabe cuándo sonó cada canción por última vez, así que esos días se quedan cortos; los totales, no.</p>` : ''}
+    <div class="group rc-facts">
+      ${fact('Canciones distintas', nf.format(r.n))}${fact('Artistas', nf.format(r.artists.length))}
+      ${hour >= 0 ? fact('Cuándo escuchas más', `${hourText(hour).split(', ')[0].replace(/^./, (c) => c.toUpperCase())}<small>${hourText(hour).split(', ')[1]} h</small>`) : ''}
+      ${run > 1 ? fact('Días seguidos con música', nf.format(run)) : ''}
+      ${Math.abs(diff) > 300 ? fact(`Comparado con ${monthName(all[all.indexOf(now) + 1])}`, `${fmtHeard(Math.abs(diff))} ${diff > 0 ? 'más' : 'menos'}`) : ''}
+    </div>
+    <section data-k="rc-songs"><div class="section-head"><h2>Tus canciones</h2><button data-act="recap-play">Escuchar</button></div>
+      <div class="list slim">${topSongs.map((x, i) => trackRow(x.t, i, 'rc', { sub: artistOf(x.t), lead: `<span class="rank">${i + 1}</span>${artHTML(x.t)}`, extra: stat(fmtHeard(x.secs), times(x.n), true), share: x.secs / (r.songs[0].secs || 1) })).join('')}</div>
+      <div class="sec-foot">${r.songs.length > 5 ? `<button data-act="recap-more">${e.more ? 'Ver menos' : 'Ver más'}</button>` : '<span></span>'}<button data-act="recap-save">Guardar como lista</button></div></section>
+    ${r.artists.length ? `<section data-k="rc-who"><div class="section-head"><h2>Tus artistas</h2></div><div class="list slim">${r.artists.slice(0, 5).map((x, i) => { const w = S.artists.get(x.k); return `<div class="row artist" data-act="open-artist" data-key="${esc(x.k)}"><span class="rank">${i + 1}</span>${artHTML(w, 'round', w.name)}<div class="meta"><div class="t1"><span>${esc(w.name)}</span></div></div>${stat(fmtHeard(x.secs), times(x.n), true)}</div>`; }).join('')}</div></section>` : ''}
+    <section data-k="rc-kinds"><div class="section-head"><h2>Tus tipos de música</h2></div>
+      <div class="rc-mix" aria-hidden="true">${parts.map(([, c, v]) => `<i style="--c:${c};flex-grow:${v.toFixed(3)}"></i>`).join('')}</div>
+      <div class="rc-key">${parts.map(([what, c, v]) => `<div><i style="--c:${c}"></i><span class="grow">${esc(what)}</span><b>${pct(v)}</b></div>`).join('')}</div></section>
+    <p class="list-foot">Se cuenta lo que suena de verdad: saltar trozos no suma. Nada de esto sale de tu móvil.</p>`,
+  };
+};
+
+// ─── Canciones repetidas ───
+// La misma canción guardada más de una vez (twins.js). Se propone quedarse con la mejor; lo escuchado, las favoritas y las listas de las otras
+// pasan a ella.
+
+const kbps = (t) => (t.size && t.duration ? Math.round((t.size * 8) / t.duration / 1000) : 0);
+const fileKind = (t) => (/\.([a-z0-9]{3,4})$/i.exec(t.fileName || '')?.[1] || '').toUpperCase();
+function betterCopy(a, b) {
+  const sound = (t) => Math.min(320, kbps(t) * (/^(M4A|AAC|OPUS|OGG|WEBM|MP4)$/.test(fileKind(t)) ? 1.3 : 1)); // con los mismos bits, suenan mejor que un MP3
+  const d = sound(b) - sound(a);
+  return Math.abs(d) > 24 ? d : (b.lyrics === 'found') - (a.lyrics === 'found') || heardOf(b) - heardOf(a) || a.addedAt - b.addedAt;
+}
+const twins = memo(() => repeated([...S.tracks.values()], betterCopy), 'lib');
+const twinSign = (g) => String(hash([...g.ids].sort().join()));
+const twinCount = () => twins().reduce((n, g) => n + (S.settings.twinsKeep.includes(twinSign(g)) ? 0 : g.copies.size), 0);
+
+VIEWS.twins = (e) => {
+  const list = twins();
+  // De cada una, lo que se ha elegido; si no se ha tocado, lo que propone Onda. Las que se decidió dejar repetidas se quedan.
+  e.picks ||= new Map();
+  e.drop = new Set(list.flatMap((g) => [...(e.picks.get(twinSign(g)) || (S.settings.twinsKeep.includes(twinSign(g)) ? [] : g.copies))]));
+  if (S.settings.twinsSeen !== twinCount()) { S.settings.twinsSeen = twinCount(); saveSettings(); }
+  const row = (t) => {
+    const out = e.drop.has(t.id);
+    const facts = [fmtTime(t.duration), [fileKind(t), kbps(t) ? `${kbps(t)} kb/s` : ''].filter(Boolean).join(' '), t.playCount ? times(t.playCount) : '', t.lyrics === 'found' ? 'con letra' : ''].filter(Boolean).join(' · ');
+    return `<div class="row twin${out ? ' out' : ''}" data-act="twin-flip" data-id="${t.id}" data-k="tw-${t.id}"><button class="twin-art" data-act="twin-play" data-id="${t.id}" aria-label="Escuchar ${esc(t.title)}">${artHTML(t)}<i>${icon(P.cur === t.id && !audio.paused ? 'pause' : 'play')}</i></button><div class="meta"><div class="t1"><span>${esc(t.title)}</span></div><div class="t2"><span>${facts}</span></div></div><span class="fate">${out ? 'Se quita' : 'Se queda'}</span></div>`;
+  };
+  const card = (g) => { const ts = g.ids.map((id) => S.tracks.get(id)).filter(Boolean); return ts.length > 1 ? `<div class="twin-box" data-k="tb-${[...g.ids].sort()[0]}">${ts.map(row).join('')}</div>` : ''; };
+  const [sure, maybe] = [list.filter((g) => g.copies.size), list.filter((g) => !g.copies.size)];
+  const gone = [...e.drop].map((id) => S.tracks.get(id)).filter(Boolean);
+  const bytes = gone.reduce((n, t) => n + (t.src === 'dir' ? 0 : t.size || 0), 0);
+  const html = `<h1 class="large-title">Canciones repetidas</h1>
+    ${list.length ? `<p class="lead" style="margin-bottom:14px">${sure.length ? `${plural(sure.length, 'canción está guardada', 'canciones están guardadas')} más de una vez. Onda te propone quedarte con la que mejor suena; toca una fila para cambiarlo.` : 'Ninguna es una copia segura, pero estas se llaman igual.'} Lo que has escuchado, tus favoritas y tus listas pasan a la que se queda.</p>
+      <div class="btn-row one"><button class="btn primary" data-act="twins-drop"${gone.length ? '' : ' disabled'}>${gone.length ? `Quitar ${plural(gone.length, 'canción', 'canciones')}${bytes > 1e5 ? ` (${fmtBytes(bytes)})` : ''}` : 'Nada que quitar'}</button></div>
+      ${sure.map(card).join('')}
+      ${maybe.length ? `<div class="section-head"><h2>Pueden ser otra versión</h2></div><p class="note" style="margin:-4px 16px 12px">Se llaman igual, pero no duran lo mismo. Escúchalas antes de quitar ninguna: toca su portada.</p>${maybe.map(card).join('')}` : ''}`
+    : `<div class="empty">${wave({ wave: [36, 66, 100, 74, 100, 66, 36] })}<h2>No hay ninguna repetida</h2><p>Onda compara el título, el artista, la versión y lo que dura cada canción.</p></div>`}`;
+  return { title: 'Canciones repetidas', html };
+};
+
+// Quita estas canciones y pasa lo suyo a la que se queda de cada grupo: la que más se le parece en duración.
+async function dropTwins(ids) {
+  const to = new Map();
+  for (const g of twins()) {
+    const stay = g.ids.filter((id) => !ids.has(id)).map((id) => S.tracks.get(id)).filter(Boolean);
+    if (!stay.length) continue; // de cada canción se queda al menos una
+    for (const id of g.ids) {
+      const t = ids.has(id) && S.tracks.get(id);
+      if (t) to.set(id, stay.reduce((a, b) => (Math.abs(b.duration - t.duration) < Math.abs(a.duration - t.duration) ? b : a)).id);
+    }
+  }
+  if (!to.size) return 0;
+  listenTick();
+  const [keeps, lists] = [new Set(), new Set()];
+  let bytes = 0;
+  for (const [id, k] of to) {
+    const [t, keep] = [S.tracks.get(id), S.tracks.get(k)];
+    keep.heard = heardOf(keep) + heardOf(t);
+    keep.playCount = (keep.playCount || 0) + (t.playCount || 0);
+    if (t.lastPlayedAt) keep.lastPlayedAt = Math.max(keep.lastPlayedAt || 0, t.lastPlayedAt);
+    if (t.favorite && !keep.favorite) Object.assign(keep, { favorite: true, favAt: t.favAt });
+    if (t.kind && !keep.kind) keep.kind = t.kind;
+    if (noLyrics(keep) && t.lyrics === 'found') { const rec = await getLyricsRec(id); if (rec) await setLyricsRec(k, { ...rec }); }
+    for (const p of S.playlists.values()) { const i = p.ids.indexOf(id); if (i >= 0 && !p.ids.includes(k)) { p.ids[i] = k; lists.add(p); } }
+    if (t.src !== 'dir') bytes += t.size || 0;
+    keeps.add(keep);
+  }
+  await DB.batch(['tracks', 'playlists'], (s) => { keeps.forEach((t) => s('tracks').put(t)); lists.forEach((p) => s('playlists').put(p)); });
+  await diary.move(new Set(to.keys()), (id) => to.get(id)).catch((e) => console.warn('Diario:', e));
+  await deleteTracks([...to.keys()]);
+  return bytes;
+}
 
 // ─── Carpeta vinculada: lo que hay dentro ───
 
@@ -5126,6 +5454,7 @@ VIEWS.settings = () => {
            <button class="cell action" data-act="cleanup-help"><span class="grow">Crear el atajo para borrar</span></button>`}
       ${sw('kinds', 'Ordenar por tipo de música', 'Por quién canta, el título y el idioma. Las dudosas se consultan en Deezer e iTunes por su título y artista y, si no están, Onda las escucha.')}
       ${names || fixed ? `<button class="cell action" data-act="open-names">${icon('edit')}<span class="grow">${names ? 'Arreglar títulos y artistas<small>Los de los vídeos y canales, por los de verdad.</small>' : 'Títulos y artistas arreglados'}</span><span class="val">${nf.format(names || fixed)}</span>${icon('back', 'chev')}</button>` : ''}
+      ${tracks.length > 1 ? `<button class="cell action" data-act="open-twins">${icon('disc')}<span class="grow">Canciones repetidas<small>Las que tienes guardadas más de una vez.</small></span><span class="val">${twinCount() ? nf.format(twinCount()) : 'Ninguna'}</span>${icon('back', 'chev')}</button>` : ''}
     </div>
     <p class="note" style="margin:6px 32px 0">${IS_IOS ? 'En iPhone, las canciones y carpetas se eligen desde la app Archivos.' : IS_ANDROID ? 'Con la app instalada, también puedes compartir canciones con Onda desde otras apps. Android no deja vincular la carpeta Descargas entera: usa una subcarpeta o Música.' : CAN_LINK_FOLDER ? 'Puedes arrastrar a esta ventana archivos de audio, o una carpeta para vincularla.' : 'Puedes arrastrar a esta ventana archivos de audio o una carpeta entera.'}</p>
 
@@ -5168,10 +5497,12 @@ VIEWS.settings = () => {
       <button class="cell action" data-act="wall-open"><span class="grow">Fondo de la app</span><span class="val">${wallName()}</span>${icon('back', 'chev')}</button>
       <div class="cell">${segment('theme', [['auto', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']], st.theme, 'grow')}</div>
     </div>
+
+    <div class="group-title">Animaciones</div>
     <div class="group">
-      <div class="cell"><span class="grow">Animaciones<small>${motionNote()}</small></span></div>
-      <div class="cell bare">${segment('motion', [['all', 'Todas'], ['soft', 'Suaves'], ['min', 'Mínimas']], motionNow(), 'grow')}</div>
+      ${Object.entries(MOTION).map(([k, [name, what]]) => `<button class="cell pick${motionNow() === k ? ' on' : ''}" data-act="motion" data-v="${k}" aria-pressed="${motionNow() === k}"><span class="grow">${name}<small>${what}</small></span>${icon('check')}</button>`).join('')}
     </div>
+    ${motionNote() ? `<p class="note" style="margin:6px 32px 0">${motionNote()}</p>` : ''}
 
     <div class="group-title">Almacenamiento</div>
     <div class="group">
@@ -5192,9 +5523,22 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.9. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 3.0. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
   return { title: 'Ajustes', html };
 };
+
+// De un mes a otro, o a los años: lo nuevo entra desde el lado por el que se va. Las barras de la onda crecen desde el centro.
+function recapTurn(way) {
+  refresh();
+  window.scrollTo(0, 0);
+  if (calm()) { fade(shown.el, 0.3, 1, 140); return; }
+  ripple($$('.rc-top h1, .rc-sum, .rc-cap, .rc-facts, .row, .rc-mix, .rc-key', shown.el), { x: way * 22, y: way ? 0 : 12 });
+  growWave(shown.el);
+}
+function growWave(root) {
+  if (calm()) return;
+  $$('.rc-wave i', root).forEach((b, i, all) => spring(b, { o: [0.2, 1], s: [0.4, 1] }, SPRING.fly, { delay: (i / all.length) * 160 }));
+}
 
 // Una sola vez, al crear la pantalla.
 const MOUNT = {
@@ -5204,10 +5548,16 @@ const MOUNT = {
       e.q = input.value;
       $('.search-field .clear', e.el).hidden = !input.value;
       paintSearch(e);
+      if (window.scrollY > bar.at + 1) window.scrollTo(0, bar.at + 1); // los resultados nuevos, desde el principio y con el buscador donde está
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => searchLyricsText(e), 90);
     });
-    input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') input.blur(); });
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      input.blur();
+      if ($('#results .row, #results .tile', e.el)) keepFind(e);
+    });
+    $('#results', e.el).addEventListener('click', (ev) => { if (e.q && ev.target.closest('.row, .tile') && !ev.target.closest('.more')) keepFind(e); }, true);
   },
 };
 
@@ -5229,6 +5579,10 @@ async function aiFiles() {
 
 // Cada vez que se pinta.
 const AFTER = {
+  recap(e) {
+    if (!e.grown && RC.all) { e.grown = true; growWave(e.el); }
+    if (!RC.all || Date.now() - RC.at > 20000) loadRecap().catch((err) => console.warn('Resumen:', err));
+  },
   // Si desde que se preparó la tanda han cambiado las canciones o las listas, se prepara otra vez.
   move() {
     const { step } = MV;
@@ -5274,7 +5628,7 @@ const miniFill = $('.mini-progress span');
 function setText(el, text, dir = 0) {
   if (el.textContent === text) return;
   el.textContent = text;
-  if (dir) spring(el, { x: [dir * 22, 0], o: [0, 1] }, SPRING.page);
+  if (dir) spring(el, { x: [dir * 14, 0], o: [0, 1] }, SPRING.page);
 }
 
 function updateMini(dir = 0) {
@@ -5294,8 +5648,8 @@ function updateMini(dir = 0) {
   }
   $('.mini-title').textContent = t.title;
   $('.mini-artist').textContent = artistOf(t);
-  if (live) spring(miniIn, { x: [dir * 46, 0], o: [0, 1] }, SPRING.page);
-  else if (!was && !document.hidden && dir) spring(mini, { y: [90, 0], o: [0, 1] }, SPRING.sheet);
+  if (live) spring(miniIn, { x: [dir * 22, 0], o: [0, 1] }, SPRING.page);
+  else if (!was && !document.hidden && dir) { if (calm()) fade(mini, 0, 1, 140); else spring(mini, { y: [70, 0], o: [0, 1] }, SPRING.sheet); }
 }
 
 function updateControls() {
@@ -5314,9 +5668,7 @@ function updateFav(pop = false) {
     b.classList.toggle('on', !!t?.favorite);
     b.querySelector('use').setAttribute('href', t?.favorite ? '#i-heart-fill' : '#i-heart');
     b.setAttribute('aria-label', t?.favorite ? 'Quitar de Favoritas' : 'Añadir a Favoritas');
-    if (!pop || calm() || !playerOpen) continue;
-    spring(b.querySelector('svg'), { s: [t.favorite ? 0.4 : 0.8, 1] }, { response: 0.42, damping: 0.42 });
-    if (t.favorite && b.offsetWidth) burst(b);
+    if (pop && playerOpen && !calm()) spring(b.querySelector('svg'), { s: [0.8, 1] }, SPRING.press);
   }
 }
 
@@ -5337,7 +5689,7 @@ function updatePlayerUI(dir = 0) {
     small.dataset.art = t.artId || t.id;
     small.innerHTML = artHTML(t);
     hydrateNow(small);
-    if (live && lyricsMode) spring(small, { s: [0.8, 1], o: [0.3, 1] }, SPRING.snap);
+    if (live && lyricsMode) spring(small, { s: [0.94, 1], o: [0.3, 1] }, SPRING.snap);
   }
   if (playerOpen) setBackdrop(t); else whenIdle(() => { if (P.cur === t.id) setBackdrop(t); });
   updateFav();
@@ -5353,7 +5705,7 @@ function setTitle(text, dir) {
     box.dataset.t = text;
     box.classList.remove('long');
     box.innerHTML = `<span class="mq"><span>${esc(text)}</span></span>`;
-    if (dir) spring(box, { x: [dir * 22, 0], o: [0, 1] }, SPRING.page);
+    if (dir) spring(box, { x: [dir * 14, 0], o: [0, 1] }, SPRING.page);
   }
   if (playerOpen) whenFree(marquee);
 }
@@ -5416,7 +5768,7 @@ function setCover(t, dir) {
   if (cur && cur.dataset.id === t.id && cur.dataset.art === (t.artId || '')) return;
   if (cur && t.artId && cur.dataset.art === t.artId) {
     cur.dataset.id = t.id; // mismo álbum: la portada se queda y solo da un toque
-    if (dir && !lyricsMode) spring(cur, { x: [dir * 26, 0] }, SPRING.snap);
+    if (dir && !lyricsMode) spring(cur, { x: [dir * 16, 0] }, SPRING.snap);
     return;
   }
   for (const c of [...box.children]) if (c !== cur || !dir || lyricsMode) { stop(c); c.remove(); }
@@ -5436,7 +5788,7 @@ function setPausedArt(paused) {
   if (artPaused === paused) return;
   artPaused = paused;
   pl.classList.toggle('paused', paused);
-  if (playerOpen && !calm()) spring($('.p-art-in'), { s: paused ? [1, 0.86] : [0.86, 1] }, paused ? SPRING.player : { response: 0.4, damping: 0.66 });
+  if (playerOpen && !calm()) spring($('.p-art-in'), { s: paused ? [1, 0.86] : [0.86, 1] }, SPRING.player);
 }
 
 // ─── Fondo: la carátula muy desenfocada, moviéndose despacio ───
@@ -5531,9 +5883,7 @@ async function setBackdrop(t) {
 // ─── Progreso ───
 
 let seeking = false;
-const [skFill, skRest, skCut, skHold, skKnob] = ['.sk-fill', '.sk-rest', '.sk-cut', '.sk-hold', '.sk-knob'].map((s) => $(s));
-const skBox = $('.sk');
-$('.sk-run path').setAttribute('d', `M0 9${'q6.5-8 13 0q6.5 8 13 0'.repeat(26)}`); // la onda: 26 vueltas de 26 px, más de lo que mide la barra más ancha
+const [skBox, skFill, skKnob] = ['.sk', '.sk-fill', '.sk-knob'].map((s) => $(s));
 const seekInput = $('#seek');
 const tCur = $('#t-cur');
 const tLeft = $('#t-left');
@@ -5547,11 +5897,8 @@ function updateProgress() {
   if (!seeking && (playerOpen || playerMoving)) paintSeek(p, d);
 }
 function paintSeek(p, d) {
-  // Se mueve la ventana (sk-cut), y la onda de dentro, lo mismo al revés: así se descubre sin que se desplace.
-  const x = (p * 100).toFixed(3);
-  skFill.style.transform = skCut.style.transform = `translate3d(${(x - 100).toFixed(3)}%, 0, 0)`;
-  skHold.style.transform = `translate3d(${(100 - x).toFixed(3)}%, 0, 0)`;
-  skRest.style.transform = skKnob.style.transform = `translate3d(${x}%, 0, 0)`;
+  skFill.style.transform = `translate3d(${(p * 100 - 100).toFixed(3)}%, 0, 0)`;
+  skKnob.style.transform = `translate3d(${(p * 100).toFixed(3)}%, 0, 0)`;
   const c = p * d;
   const key = `${Math.floor(c)}|${Math.floor(d - c)}`;
   if (key === paintedSecond) return;
@@ -5583,7 +5930,6 @@ function paintSeek(p, d) {
     moved = ev.pointerType === 'mouse';
     p0 = p = moved ? clamp((x0 - left) / w) : clamp(curTime() / curDuration());
     seeking = true;
-    skBox.classList.add('on');
     show();
   });
   skBox.addEventListener('pointermove', (ev) => {
@@ -5597,7 +5943,6 @@ function paintSeek(p, d) {
   const end = (ev, ok) => {
     if (ev.pointerId !== id) return;
     id = null;
-    skBox.classList.remove('on');
     if (ok && !moved) p = clamp((x0 - left) / w);
     seeking = false;
     if (ok) {
@@ -5613,48 +5958,53 @@ function paintSeek(p, d) {
 })();
 
 // ─── Abrir, cerrar y arrastrar ───
-// Todo depende de un solo número, p: 0 es el mini reproductor y 1 la pantalla completa.
-// Con el dedo se mueve p directamente; al soltar, un muelle la lleva al final con la velocidad que llevaba.
+// El mini reproductor crece hasta llenar la pantalla y vuelve a encogerse hasta su sitio. Todo depende de un solo número, p: 0 es la barra de
+// abajo y 1, la pantalla completa. Con el dedo se mueve p directamente; al soltar, un muelle la lleva al final con la velocidad que llevaba.
+// La portada sale de su hueco en la barra y aterriza en él, y lo demás se funde por el camino.
 
 const PM = { p: 0, geo: null, run: null };
 const pShade = $('#p-shade');
+const pWin = $('.p-win');
+const pPane = $('.p-pane');
 
 const LOOK = {
-  player: (p, g) => ({ transform: tf(0, g.top * Math.max(0, 1 - p)), opacity: clamp(p * 9) }),
-  art: (p, g) => ({ transform: tf((g.mx - g.ax) * (1 - p), (g.my - g.top - g.ay) * (1 - p), lerp(g.k, 1, p)) }),
-  ui: (p) => ({ opacity: clamp((p - 0.22) / 0.6) }),
-  bg: (p) => ({ opacity: clamp(p * 3.5) }),
-  mini: (p) => ({ opacity: clamp(1 - p * 9) }),
-  shade: (p) => ({ opacity: clamp(p) * 0.5 }),
+  player: (p, g) => { const q = 1 - clamp(p); return { transform: tf(g.x * q, g.y * q, lerp(1, g.s, q)), opacity: clamp(p * 7) }; },
+  win: (p, g) => ({ transform: tf(0, -g.cut * (1 - clamp(p))) }),
+  pane: (p, g) => ({ transform: tf(0, g.cut * (1 - clamp(p))) }),
+  art: (p, g) => ({ transform: tf(g.ax * (1 - p), g.ay * (1 - p), lerp(g.k, 1, p)) }),
+  ui: (p) => ({ opacity: clamp((p - 0.4) / 0.5) }),
+  bg: (p) => ({ opacity: clamp(p * 3) }),
+  shade: (p) => ({ opacity: clamp(p) }),
 };
 
+// x, y, s y cut: cómo hay que mover, encoger y recortar la pantalla para que sea la barra. ax, ay y k: lo mismo con la portada, contado ya
+// dentro de la pantalla encogida.
 function measurePlayer() {
   const art = lyricsMode ? $('.p-compact-art') : $('.p-art');
+  const [w, h] = [pl.offsetWidth, pl.offsetHeight];
+  if (mini.hidden) return { art, x: 0, y: h, s: 1, cut: 0, ax: 0, ay: 0, k: 1 };
   const a = art.getBoundingClientRect();
-  const h = window.innerHeight;
-  if (mini.hidden) return { top: h, art, ax: a.left, ay: a.top, mx: a.left, my: h, k: 0.3 };
   const m = mini.getBoundingClientRect();
   const ma = $('.mini-art').getBoundingClientRect();
+  const x = m.left + (m.width - w) / 2;
+  const s = m.width / w;
   const inner = artPaused && !lyricsMode ? 0.86 : 1; // en pausa, la carátula se ve más pequeña que su hueco
-  const k = ma.width / ((a.width || 1) * inner);
+  const k = ma.width / s / ((a.width || 1) * inner);
   const off = (a.width * k * (1 - inner)) / 2;
-  return { top: m.top, art, ax: a.left, ay: a.top, mx: ma.left - off, my: ma.top - off, k };
+  return { art, x, y: m.top, s, cut: h - m.height / s, ax: w / 2 + (ma.left - x - w / 2) / s - off - a.left, ay: (ma.top - m.top) / s - off - a.top, k };
 }
 
 function playerParts() {
   const ui = lyricsMode
-    ? ['.p-head', '.p-compact-text', '.p-compact .p-fav', '.p-lyrics', '.p-seek', '.p-controls', '.p-foot']
-    : ['.p-head', '.p-info', '.p-seek', '.p-controls', '.p-foot'];
-  return [[pl, 'player'], [PM.geo.art, 'art'], [$('.p-bg'), 'bg'], [mini, 'mini'], [pShade, 'shade'], ...ui.map((s) => [$(s, pl), 'ui'])];
+    ? ['.p-grab', '.p-head', '.p-compact-text', '.p-compact .p-fav', '.p-lyrics', '.p-seek', '.p-controls', '.p-foot']
+    : ['.p-grab', '.p-head', '.p-info', '.p-seek', '.p-controls', '.p-foot'];
+  return [[pl, 'player'], [pWin, 'win'], [pPane, 'pane'], [PM.geo.art, 'art'], [$('.p-bg'), 'bg'], [pShade, 'shade'], ...ui.map((s) => [$(s, pl), 'ui'])];
 }
 const paintPlayer = (p) => { PM.p = p; for (const [el, k] of playerParts()) Object.assign(el.style, LOOK[k](p, PM.geo)); };
 const clearPaint = (parts) => { for (const [el] of parts) { el.style.transform = ''; el.style.opacity = ''; } };
 
-function playerNow() {
-  if (!PM.run) return PM.p;
-  const t = (performance.now() - PM.run.t0) / 1000;
-  return lerp(PM.run.from, PM.run.to, 1 - PM.run.x(t));
-}
+const playerRun = () => { const n = springNow(PM.run.x, playhead(pl) ?? PM.run.ms); const far = PM.run.to - PM.run.from; return { p: PM.run.from + far * n.p, v: far * n.v }; };
+const playerNow = () => (PM.run ? playerRun().p : PM.p);
 
 // Con el reproductor delante, lo de detrás no se dibuja: así no gasta.
 function setFull(on) {
@@ -5677,14 +6027,15 @@ function grabPlayer() {
   return p;
 }
 
-// velocity: del dedo, en píxeles por segundo (positiva hacia abajo).
-async function movePlayer(to, velocity = 0) {
+// velocity: del dedo, en píxeles por segundo (positiva hacia abajo). Sin ella, sigue con la que llevara.
+async function movePlayer(to, velocity = null) {
+  const going = PM.run ? playerRun().v : 0;
   const from = grabPlayer();
   const g = PM.geo;
   const dist = to - from;
   const parts = playerParts();
-  const s = sample({ ...SPRING.player, velocity: dist ? -velocity / g.top / dist : 0 }, (x) => lerp(from, to, x));
-  const job = { from, to, x: s.x, t0: performance.now() };
+  const s = sample({ ...SPRING.player, velocity: dist ? (velocity == null ? going : -velocity / g.y) / dist : 0 }, (x) => lerp(from, to, x));
+  const job = { from, to, x: s.x, ms: s.duration };
   PM.run = job;
   PM.p = to;
   const all = parts.map(([el, k]) => {
@@ -5711,7 +6062,7 @@ function playerRest(to) {
   else if (viewDirty) whenFree(render);
 }
 
-function openPlayer({ velocity = 0 } = {}) {
+function openPlayer({ velocity = null } = {}) {
   if (!P.cur || playerOpen) return;
   playerOpen = true;
   pl.inert = false;
@@ -5729,7 +6080,7 @@ function openPlayer({ velocity = 0 } = {}) {
   else movePlayer(1, velocity);
 }
 
-function dismissPlayer({ velocity = 0, native = false } = {}) {
+function dismissPlayer({ velocity = null, native = false } = {}) {
   if (!playerOpen) return;
   playerOpen = false;
   pl.classList.remove('open');
@@ -5778,7 +6129,7 @@ function closePlayer(opts) {
       return true;
     },
     move({ dx, dy }) {
-      if (mode === 'close') paintPlayer(clamp(base - dy / PM.geo.top)); else swipe.move(dx);
+      if (mode === 'close') paintPlayer(clamp(base - dy / PM.geo.y)); else swipe.move(dx);
     },
     end({ dx, dy, vx, vy, cancelled }) {
       if (mode === 'swipe') { swipe.end(dx, vx, cancelled); return; }
@@ -5861,7 +6212,7 @@ const swipe = {
       return Math.abs(dx) > 0;
     },
     move({ dx, dy }) {
-      if (mode === 'open') { paintPlayer(clamp(-dy / PM.geo.top)); return; }
+      if (mode === 'open') { paintPlayer(clamp(-dy / PM.geo.y)); return; }
       const has = dx < 0 ? peekSkip() : peekPrev();
       const x = has ? dx : rubber(dx, 60);
       miniIn.style.transform = tf(x);
@@ -5869,7 +6220,7 @@ const swipe = {
     },
     end({ dx, dy, vx, vy, cancelled }) {
       if (mode === 'open') {
-        if (!cancelled && (vy < -420 || (-dy > PM.geo.top * 0.3 && vy < 250))) openPlayer({ velocity: vy });
+        if (!cancelled && (vy < -420 || (-dy > PM.geo.y * 0.3 && vy < 250))) openPlayer({ velocity: vy });
         else movePlayer(0, vy);
         return;
       }
@@ -5962,11 +6313,11 @@ function setLyricsMode(on, animate = false) {
     pl.append(fly);
     spring(fly, { x: [0, to.left - from.left], y: [0, to.top - from.top], s: [1, k] }, SPRING.page).then(() => fly.remove());
     fade(small, 0, 1, 130, 300);
-    spring($('.p-compact-text'), { x: [-18, 0], o: [0, 1] }, SPRING.page, { delay: 60 });
-    spring(lyBox, { y: [70, 0], o: [0, 1] }, SPRING.page, { delay: 40 });
+    spring($('.p-compact-text'), { x: [-10, 0], o: [0, 1] }, SPRING.page, { delay: 60 });
+    spring(lyBox, { y: [28, 0], o: [0, 1] }, SPRING.page, { delay: 40 });
   } else {
     flip(big, from, SPRING.fly);
-    spring($('.p-info'), { y: [22, 0], o: [0, 1] }, SPRING.page, { delay: 60 });
+    spring($('.p-info'), { y: [12, 0], o: [0, 1] }, SPRING.page, { delay: 60 });
   }
 }
 
@@ -6134,43 +6485,89 @@ lyBox.addEventListener('wheel', lyricsTouched, { passive: true });
 let sheet = null;
 let lyricSheetId = null;
 
-// kind: si ya está abierta una hoja del mismo tipo, solo se cambia lo que haya cambiado.
-function openSheet(html, { onClose, kind = '' } = {}) {
+// Dónde se ha tocado por última vez: de ahí salen los menús.
+const tapped = { el: null, x: 0, y: 0, at: 0 };
+document.addEventListener('pointerdown', (ev) => { Object.assign(tapped, { el: ev.target.closest('button, .row, .kind, .tile, .cell, label, a'), x: ev.clientX, y: ev.clientY, at: performance.now() }); }, { passive: true, capture: true });
+// Lo que ocupa: un botón pequeño, entero; una fila o una ficha, solo donde está el dedo.
+function tapSpot() {
+  const r = tapped.el?.isConnected && performance.now() - tapped.at < 1600 && tapped.el.getBoundingClientRect();
+  if (!r || !r.width) return null;
+  return r.width < (tapped.el.tagName === 'BUTTON' ? 260 : 160) && r.height < 60 ? r : { left: tapped.x - 8, right: tapped.x + 8, top: tapped.y - 8, bottom: tapped.y + 8 };
+}
+
+// Un menú se abre pegado a lo que se ha tocado y crece desde ahí. at: ese sitio (null: en el centro, como un aviso).
+function placePop(box, at) {
+  const [w, h, W, H] = [box.offsetWidth, box.offsetHeight, window.innerWidth, window.innerHeight];
+  const top = bar.el.offsetHeight - 44 + 8;
+  const end = H - parseFloat(getComputedStyle($('#tabs')).paddingBottom) - 10;
+  const cx = at ? (at.left + at.right) / 2 : W / 2;
+  const cy = at ? (at.top + at.bottom) / 2 : H / 2;
+  const x = clamp(!at ? cx - w / 2 : cx > W / 2 ? at.right - w : at.left, 12, W - w - 12);
+  const y = !at ? (H - h) / 2 : at.bottom + 6 + h <= end ? at.bottom + 6 : at.top - 6 - h >= top ? at.top - 6 - h : clamp(cy - h / 2, top, Math.max(top, end - h));
+  Object.assign(box.style, { left: `${x.toFixed(1)}px`, top: `${y.toFixed(1)}px`, transformOrigin: `${clamp(cx - x, 0, w).toFixed(1)}px ${clamp(cy - y, 0, h).toFixed(1)}px` });
+}
+
+// Añade a la hoja abierta (s) una caja con este contenido y la hace entrar. pop: 'menu' (sale de lo que se ha tocado), 'alert' (en el centro) o
+// '' (sube desde abajo). Va delante de la caja que hubiera, que se estará yendo.
+function sheetBox(s, html, pop) {
+  const box = document.createElement('div');
+  box.className = `sheet${pop ? ` pop ${pop}` : ''}`;
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.innerHTML = `${pop ? '' : '<div class="grabber"></div>'}<div class="sheet-content">${html}</div>`;
+  s.back.after(box);
+  Object.assign(s, { box, pop, content: $('.sheet-content', box) });
+  s.el.classList.toggle('popped', !!pop);
+  hydrateNow(box);
+  mountLists(box, hydrateNow, $('.sheet-body', box));
+  if (pop) placePop(box, pop === 'menu' ? s.spot : null); else dragSheet(s);
+  if (calm()) return;
+  if (pop) spring(box, { s: [pop === 'menu' ? 0.5 : 0.9, 1], o: [-0.1, 2.3] }, SPRING.menu); // opaco enseguida: con lo de detrás transparentándose no se lee
+  else {
+    spring(box, { y: [box.offsetHeight + 12, 0] }, SPRING.sheet);
+    ripple($$('.sheet-item, .cell, .w-opts, .kind, .confirm-text, .actions, .group-title, .row', s.content), { y: 14, o: 0.2, span: 160 });
+  }
+}
+
+// kind: si ya está abierta una hoja del mismo tipo, solo se cambia lo que haya cambiado. pop: ver sheetBox.
+function openSheet(html, { onClose, kind = '', pop = '' } = {}) {
   lyricSheetId = null;
+  const spot = pop === 'menu' ? tapSpot() : null;
+  if (pop === 'menu' && !spot) pop = ''; // no se sabe de dónde sale
   if (sheet) {
     const s = sheet;
-    const h0 = s.box.offsetHeight;
     const same = kind && s.kind === kind;
-    if (same) morph(s.content, html); else s.content.innerHTML = html;
     s.kind = kind;
     s.onClose = onClose || s.onClose;
+    if (s.pop || pop) { // de un menú a otra cosa: el menú se encoge y lo nuevo entra a su manera
+      const old = s.box;
+      s.spot = spot;
+      old.inert = true;
+      sheetBox(s, html, pop);
+      if (calm()) old.remove(); else spring(old, { s: [offsetNow(old).s, 0.92], o: [1, -0.4] }, { response: 0.26, damping: 1 }).then(() => old.remove());
+      return s.el;
+    }
+    const h0 = s.box.offsetHeight;
+    if (same) morph(s.content, html); else s.content.innerHTML = html;
     hydrateNow(s.el);
     mountLists(s.el, hydrateNow, $('.sheet-body', s.el));
     const h1 = s.box.offsetHeight;
     if (!calm()) {
       // La hoja crece o encoge hasta su nueva altura, y el contenido nuevo entra por la derecha.
       if (Math.abs(h1 - h0) > 1) spring(s.box, { y: [h1 - h0, 0] }, SPRING.sheet);
-      if (!same) spring(s.content, { x: [26, 0], o: [0, 1] }, SPRING.page);
+      if (!same) spring(s.content, { x: [16, 0], o: [0, 1] }, SPRING.page);
     }
     return s.el;
   }
   const el = document.createElement('div');
   el.className = `sheet-wrap${playerOpen ? ' dark' : ''}`;
-  el.innerHTML = `<div class="sheet-backdrop" data-act="sheet-cancel"></div>
-    <div class="sheet" role="dialog" aria-modal="true"><div class="grabber"></div><div class="sheet-content">${html}</div></div>`;
+  el.innerHTML = '<div class="sheet-backdrop" data-act="sheet-cancel"></div>';
   $('#sheet-root').append(el);
-  const s = { el, box: $('.sheet', el), back: $('.sheet-backdrop', el), content: $('.sheet-content', el), onClose, kind };
+  const s = { el, back: $('.sheet-backdrop', el), onClose, kind, spot };
   sheet = s;
   document.body.classList.add('lock', 'sheet-open');
-  hydrateNow(el);
-  mountLists(el, hydrateNow, $('.sheet-body', el));
-  if (calm()) fade(el, 0, 1, 140);
-  else {
-    spring(s.box, { y: [s.box.offsetHeight + 12, 0] }, SPRING.sheet);
-    fade(s.back, 0, 1, 200);
-    ripple($$('.sheet-item, .cell, .w-opt, .kind, .confirm-text, .actions, .group-title, .row', s.content), { y: 34, o: 0.2, opts: { response: 0.46, damping: 0.8 }, span: 240 });
-  }
-  dragSheet(s);
+  if (calm()) fade(el, 0, 1, 140); else fade(s.back, 0, 1, 260);
+  sheetBox(s, html, pop);
   syncHistory();
   return el;
 }
@@ -6189,14 +6586,15 @@ function dismissSheet({ native = false, velocity = 0 } = {}) {
     s.el.style.opacity = 0;
     fade(s.el, 1, 0, 130).then(() => s.el.remove());
   } else {
-    const y = offsetNow(s.box).y;
-    const h = s.box.offsetHeight + 12;
+    const now = offsetNow(s.box);
     const o = Number(getComputedStyle(s.back).opacity);
-    s.box.style.transform = tf(0, h);
+    const h = s.box.offsetHeight + 12;
     s.back.style.opacity = 0;
+    if (s.pop) s.box.style.opacity = 0; else s.box.style.transform = tf(0, h);
     Promise.all([
-      spring(s.box, { y: [y, h] }, { response: 0.3, damping: 1, velocity: h - y ? velocity / (h - y) : 0 }),
-      fade(s.back, o, 0, 200),
+      s.pop ? spring(s.box, { s: [now.s, s.pop === 'menu' ? 0.6 : 0.92], o: [1, -0.3] }, { response: 0.3, damping: 1 })
+        : spring(s.box, { y: [now.y, h] }, { response: 0.38, damping: 1, velocity: h - now.y ? velocity / (h - now.y) : 0 }),
+      fade(s.back, o, 0, 260),
     ]).then(() => s.el.remove());
   }
   try { s.onClose?.(); } catch { /* nada */ }
@@ -6209,33 +6607,34 @@ function closeSheet(opts) {
 
 // La hoja se cierra arrastrándola hacia abajo desde cualquier parte (si su lista está arriba del todo).
 function dragSheet(s) {
+  const { box } = s;
   let y0 = 0;
   let y = 0;
   const scroller = (ev) => { const b = ev.target.closest('.sheet-body'); return b && b.scrollHeight > b.clientHeight + 1 ? b : null; };
-  drag(s.box, {
+  drag(box, {
     axis: 'y',
-    can: (ev) => sheet === s && !calm() && !ev.target.closest('input, textarea, select, .grip, .switch, .fit'),
+    can: (ev) => sheet === s && s.box === box && !calm() && !ev.target.closest('input, textarea, select, .grip, .switch, .fit'),
     early: ({ dy, ev }) => { const b = scroller(ev); return !!b && dy > 0 && b.scrollTop <= 0; },
     start({ dy, ev }) {
       const b = scroller(ev);
       if (b && (dy < 0 || b.scrollTop > 0)) return false;
-      y0 = offsetNow(s.box).y;
-      stop(s.box);
+      y0 = offsetNow(box).y;
+      stop(box);
       stop(s.back);
       return true;
     },
     move({ dy }) {
       y = y0 + dy;
       if (y < 0) y = rubber(y, 90);
-      s.box.style.transform = tf(0, y);
-      s.back.style.opacity = clamp(1 - y / s.box.offsetHeight);
+      box.style.transform = tf(0, y);
+      s.back.style.opacity = clamp(1 - y / box.offsetHeight);
     },
     end({ vy, cancelled }) {
       if (sheet !== s) return;
-      if (!cancelled && vy > -200 && (y > s.box.offsetHeight * 0.33 || vy > 560)) { closeSheet({ velocity: vy }); return; }
-      s.box.style.transform = '';
+      if (!cancelled && vy > -200 && (y > box.offsetHeight * 0.33 || vy > 560)) { closeSheet({ velocity: vy }); return; }
+      box.style.transform = '';
       s.back.style.opacity = '';
-      spring(s.box, { y: [y, 0] }, { ...SPRING.snap, velocity: y ? -vy / y : 0 });
+      spring(box, { y: [y, 0] }, { ...SPRING.snap, velocity: y ? -vy / y : 0 });
     },
   });
 }
@@ -6243,9 +6642,9 @@ function dragSheet(s) {
 function sheetHead(t) {
   return `<div class="sheet-head">${artHTML(t)}<div class="grow"><h3>${esc(t.title)}</h3><p>${esc(artistOf(t))}</p></div></div>`;
 }
-function sheetItem(ic, label, act, data = {}, cls = '', sub = '') {
+function sheetItem(ic, label, act, data = {}, cls = '', sub = '', on = null) {
   const attrs = Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('');
-  return `<button class="sheet-item ${cls}${sub ? ' two' : ''}" data-act="${act}"${attrs}>${icon(ic)}<span class="si">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
+  return `<button class="sheet-item ${cls}${sub ? ' two' : ''}" data-act="${act}"${attrs}${on == null ? '' : ` aria-pressed="${on}"`}>${ic ? icon(ic) : '<svg aria-hidden="true"></svg>'}<span class="si">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
 }
 
 function addMusicSheet() {
@@ -6264,7 +6663,7 @@ function addMusicSheet() {
     ? sheetItem('cloud', 'Buscar en Dropbox ahora', 'dbx-sync', {}, '', `También se mira sola al abrir la app. Última vez: ${fmtAgo(dbx.lastSync)}`)
     : sheetItem('cloud', 'Importación automática con Dropbox', 'dbx-open', {}, '', 'Lo que guardes en Dropbox › Onda entra solo, también desde el iPhone'));
   const note = IS_ANDROID ? '<p class="note" style="margin:8px 18px 6px">Con Onda instalada, también puedes compartir canciones con Onda desde cualquier app.</p>' : '';
-  openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir música</h3><p>Las canciones repetidas no se duplican</p></div></div><div class="sheet-body">${items.join('')}${note}</div>`);
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir música</h3><p>Las canciones repetidas no se duplican</p></div></div><div class="sheet-body">${items.join('')}${note}</div>`, { pop: 'menu' });
 }
 
 async function openDropboxSetup() {
@@ -6349,7 +6748,7 @@ function confirmSheet({ title, text, yes, danger = true }) {
     confirmResolve = resolve;
     openSheet(`<div class="confirm-text"><p><strong>${esc(title)}</strong></p>${text ? `<p class="muted">${esc(text)}</p>` : ''}</div>
       <div class="actions"><button class="btn" data-act="sheet-cancel">Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" data-act="confirm-yes">${esc(yes)}</button></div>`,
-    { onClose: () => { if (confirmResolve) { confirmResolve(false); confirmResolve = null; } } });
+    { onClose: () => { if (confirmResolve) { confirmResolve(false); confirmResolve = null; } }, pop: 'alert' });
   });
 }
 
@@ -6372,7 +6771,7 @@ function openTrackMenu(id, listKey) {
     inPlaylist ? sheetItem('close', 'Quitar de esta lista', 'tm-remove-pl', { i: (e.lists?.get('v')?.ids || []).indexOf(id) }) : '',
     sheetItem('trash', 'Eliminar de la biblioteca', 'tm-delete', { id }, 'danger'),
   ];
-  openSheet(sheetHead(t) + `<div class="sheet-body">${items.join('')}</div>`);
+  openSheet(sheetHead(t) + `<div class="sheet-body">${items.join('')}</div>`, { pop: 'menu' });
 }
 
 function openPlaylistPicker(ids) {
@@ -6700,8 +7099,8 @@ function queueSheet() {
 
 function sortSheet() {
   openSheet(`<div class="sheet-head"><div class="grow"><h3>Ordenar canciones</h3></div></div><div class="sheet-body">
-    ${Object.entries(SORTS).map(([k, l]) => sheetItem(S.settings.songSort === k ? 'check' : 'text', l, 'set-sort', { sort: k })).join('')}
-  </div>`);
+    ${Object.entries(SORTS).map(([k, l]) => sheetItem(S.settings.songSort === k ? 'check' : '', l, 'set-sort', { sort: k }, '', '', S.settings.songSort === k)).join('')}
+  </div>`, { pop: 'menu' });
 }
 
 function collectionMenu(kind, key) {
@@ -6718,7 +7117,7 @@ function collectionMenu(kind, key) {
     ${kind === 'artist' ? sheetItem('wave', 'Tipo de música', 'col-kind', {}, '', kindsOf(ids)) : ''}
     ${kind === 'kind' && key ? photoItems(`kind:${key}`) : ''}
     ${kind === 'album' ? sheetItem('trash', 'Eliminar el álbum de la biblioteca', 'col-delete', {}, 'danger') : ''}
-  </div>`);
+  </div>`, { pop: 'menu' });
 }
 let collectionIds = [];
 // Lo que se puede hacer con la foto de un tipo de música o de una lista.
@@ -6755,7 +7154,7 @@ function playlistMenu(id) {
     ${photoItems(`list:${id}`)}
     ${sheetItem('edit', 'Cambiar el nombre', 'pl-rename', { id })}
     ${sheetItem('trash', 'Eliminar la lista', 'pl-delete', { id }, 'danger')}
-  </div>`);
+  </div>`, { pop: 'menu' });
 }
 
 let pickSel = new Set();
@@ -6964,7 +7363,7 @@ async function saveInfo(id, data) {
 
 const pluck = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
 const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute', 'kind'];
-const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib', 'name', 'topBy', 'wall', 'flow'];
+const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib', 'name', 'topBy', 'wall', 'palettes', 'flow'];
 
 // Todo menos el audio. names y prints (nombre y huella con los que sale cada canción) solo van cuando también sale la música.
 async function backupData({ names = null, prints = {} } = {}) {
@@ -6983,7 +7382,8 @@ async function backupData({ names = null, prints = {} } = {}) {
     })),
     lyrics: Object.fromEntries(lyr.filter(([id]) => keyOf(id)).map(([id, rec]) => [keyOf(id), rec])),
     playlists: [...S.playlists.values()].map((p) => ({ name: p.name, keys: p.ids.map(keyOf).filter(Boolean), createdAt: p.createdAt })),
-    you: { name: S.settings.name || '', wall: S.settings.wall },
+    you: { name: S.settings.name || '', wall: S.settings.wall, palettes: S.settings.palettes },
+    log: Object.fromEntries(Object.entries(await diary.all().catch(() => ({}))).map(([m, r]) => [m, { ...r, s: Object.fromEntries(Object.entries(r.s).filter(([id]) => keyOf(id)).map(([id, v]) => [keyOf(id), v])) }])),
     pics: await picsForCopy(),
   };
 }
@@ -7008,6 +7408,8 @@ async function picsFromCopy(data) {
   const { you } = data;
   if (you?.name && !S.settings.name) setName(you.name);
   if (you?.wall && !S.settings.wall) S.settings.wall = you.wall;
+  S.settings.palettes = { ...you?.palettes, ...S.settings.palettes };
+  knownWall();
   saveSettings();
   await applyWall();
 }
@@ -7108,6 +7510,7 @@ async function applyCopy(data, only = null) {
   }
   if (data.full && data.settings && S.settings.icon && !S.settings.copies?.length) {
     Object.assign(S.settings, pluck(data.settings, COPY_SETTINGS));
+    knownWall();
     if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small'; // la clave no viaja en la copia
     if (S.settings.name) setName(S.settings.name);
     applyTheme();
@@ -7115,12 +7518,23 @@ async function applyCopy(data, only = null) {
     if (!S.settings.autoLyrics && LY.run) stopLySearch();
   }
   if (!only) await picsFromCopy(data).catch((e) => console.warn('Fotos:', e));
+  await logFromCopy(data, byKey, mine.map(([, t]) => t)).catch((e) => console.warn('Diario:', e));
   knowCopy(data.exportedAt);
   rebuild();
   render();
   soonKinds(800);
   const missing = list.length - found.size;
   toast(`Copia importada: ${plural(mine.length, 'canción', 'canciones')} y ${plural(lists, 'lista', 'listas')}${missing ? `. Faltan ${nf.format(missing)}: añádelas y vuelve a importar` : ''}`, { ms: 6000 });
+}
+
+// El diario de la copia, con los números que tienen aquí las canciones. De una anterior a la 3.0 solo se sabe cuánto se escuchó cada una.
+async function logFromCopy(data, byKey, mine) {
+  const months = {};
+  if (data.log) {
+    for (const [m, r] of Object.entries(data.log)) if (/^\d{4}-\d\d$/.test(m)) months[m] = { ...r, s: Object.fromEntries(Object.entries(r.s || {}).map(([k, v]) => [byKey.get(k)?.id, v]).filter(([id]) => id)) };
+  } else if (Object.values(await diary.all()).every((r) => total(r) < 60)) { await diary.begin(mine, heardOf); }
+  if (Object.keys(months).length) await diary.bring(months);
+  RC.all = null;
 }
 
 async function wipeAll() {
@@ -7134,7 +7548,12 @@ async function wipeAll() {
   const keep = await DB.getMany('art', mine).catch(() => []);
   for (const s of ['tracks', 'files', 'art', 'lyrics', 'playlists']) await DB.clear(s);
   await DB.batch(['art', 'kv'], (s) => { mine.forEach((k, i) => { if (keep[i]) s('art').put(keep[i], k); }); s('kv').put(S.pics, 'pics'); }).catch(() => {});
-  for (const k of ['queue', 'pos', 'recent', 'artColors', IDBKeyRange.bound('ear:', 'ear:\uffff')]) await DB.del('kv', k).catch(() => {});
+  for (const k of ['queue', 'pos', 'recent', 'artColors', 'mixes', IDBKeyRange.bound('ear:', 'ear:\uffff'), IDBKeyRange.bound('log:', 'log:\uffff')]) await DB.del('kv', k).catch(() => {});
+  diary.key = '';
+  Object.assign(MX, { day: '', list: [] });
+  Object.assign(S.settings, { finds: [], twinsKeep: [], twinsSeen: 0 });
+  saveSettings();
+  RC.all = null;
   S.tracks.clear(); S.keys.clear(); S.playlists.clear(); S.recent = [];
   for (const x of artCache.values()) x.free();
   if (S.folder) await unlinkFolder(); // si no, al abrir la app volvería a entrar todo
@@ -7164,13 +7583,11 @@ const ACTIONS = {
       return;
     }
     unlockAudio();
-    const art = !mini.hidden && !calm() && $('.art', el);
     playContext(L.ids, i, L.name, L.ref);
-    if (art && P.cur === L.ids[i]) toss(art, $('.mini-art'));
   },
   'play-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: false }); },
-  'shuffle-all'(el) { nudge(el, 'shuffle'); unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: true }); },
-  'shuffle-everything'(el) { nudge(el, 'shuffle'); unlockAudio(); playContext(sortedSongs('added').map((t) => t.id), 0, 'Toda tu música', { type: 'songs' }, { shuffle: true }); },
+  'shuffle-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: true }); },
+  'shuffle-everything'() { unlockAudio(); playContext(sortedSongs('added').map((t) => t.id), 0, 'Toda tu música', { type: 'songs' }, { shuffle: true }); },
   'track-menu'(el) { openTrackMenu(el.dataset.id, el.dataset.list); },
   'open-album'(el) { go({ v: 'album', key: el.dataset.key }, el); },
   'open-artist'(el) { go({ v: 'artist', key: el.dataset.key }, el); },
@@ -7185,7 +7602,7 @@ const ACTIONS = {
     refresh();
     showChip(el);
     const list = $('.vl, .toolbar ~ .list', e.el);
-    if (list) (calm() ? fade(list, 0, 1, 140) : ripple($$('.row', list), { x: 36, y: 6, opts: { response: 0.4, damping: 0.86 } }));
+    if (list) (calm() ? fade(list, 0, 1, 140) : ripple($$('.row', list), { y: 12 }));
   },
   'kind-menu'(el) { collectionMenu('kind', el.dataset.key); },
   // Inicio
@@ -7233,6 +7650,11 @@ const ACTIONS = {
   'wall-open'() { wallSheet(); },
   'wall-set'(el) { tick(5); setWall(el.dataset.v ? { kind: el.dataset.v } : null); },
   'wall-look'(el) { setWall({ look: Number(el.dataset.v) }); },
+  'pal-reset'() {
+    tick(5);
+    delete S.settings.palettes[wallKind()];
+    setWall({});
+  },
   'home-move'(el) { const i = Number(el.dataset.i); moveHome(i, i + Number(el.dataset.d)); },
   'lib-half'(el) {
     const e = topEntry();
@@ -7240,9 +7662,76 @@ const ACTIONS = {
     e.alone = !!el.dataset.v;
     refresh();
     const body = $('.lib-body > .vl, .lib-body > .list, .lib-body > div:last-child', e.el) || e.el;
-    if (calm()) fade(body, 0, 1, 140); else ripple($$('.row, .tile', body), { x: el.dataset.v ? 40 : -40, y: 6, opts: { response: 0.4, damping: 0.86 } });
+    if (calm()) fade(body, 0, 1, 140); else ripple($$('.row, .tile', body), { x: el.dataset.v ? 16 : -16 });
   },
   'open-list'(el) { go({ v: 'list', key: el.dataset.key }, el); },
+  // Mezclas
+  'open-mix'(el) { go({ v: 'mix', key: el.dataset.key, mix: mixOf(el.dataset.key) }, el); },
+  'play-mix'(el) {
+    const m = mixOf(el.dataset.key);
+    if (!m) return;
+    unlockAudio();
+    playContext(mixIds(m), 0, mixName(m), null, { shuffle: false });
+  },
+  'mix-renew'() {
+    tick(6);
+    MX.salt++;
+    brewMixes();
+    refresh();
+    const box = $('.shelf.mixes', shown.el);
+    if (box) { box.scrollLeft = 0; if (calm()) fade(box, 0, 1, 140); else ripple($$('.mix', box), { x: 20, o: 0.3, span: 60 }); }
+  },
+  async 'mix-save'() {
+    const m = topEntry().mix;
+    if (!m) return;
+    const d = new Date();
+    const p = await createPlaylist(`${mixName(m)}, ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`, mixIds(m));
+    toast(`Guardada en Listas como «${p.name}»`);
+  },
+  // Tu resumen
+  async 'open-recap'(el) { if (!RC.all) await loadRecap(); go({ v: 'recap' }, el.matches('.kind') ? el : null); },
+  'recap-per'(el) { const e = topEntry(); if ((e.per || 'm') === el.dataset.v) return; Object.assign(e, { per: el.dataset.v, at: '', day: null }); recapTurn(0); },
+  'recap-go'(el) { const e = topEntry(); const way = el.classList.contains('next') ? 1 : -1; Object.assign(e, { at: el.dataset.v, day: null }); recapTurn(way); },
+  'recap-day'(el) { const e = topEntry(); const i = Number(el.dataset.i); e.day = e.day === i ? null : i; tick(4); refresh(); },
+  'recap-more'() { const e = topEntry(); e.more = !e.more; refresh(); if (e.more && !calm()) ripple($$('.row', $('[data-k="rc-songs"]', e.el)).slice(5), { y: 14 }); },
+  'recap-play'() { unlockAudio(); const L = topEntry().lists.get('rc'); playContext(L.ids, 0, L.name, null, { shuffle: false }); },
+  async 'recap-save'() { const L = topEntry().lists.get('rc'); const p = await createPlaylist(L.name, L.ids.slice(0, 30)); toast(`Guardada en Listas como «${p.name}»`); },
+  // Canciones repetidas
+  'open-twins'() { go({ v: 'twins' }); },
+  'twin-flip'(el) {
+    const e = topEntry();
+    const { id } = el.dataset;
+    const g = twins().find((x) => x.ids.includes(id));
+    if (!g) return;
+    tick(5);
+    const drop = new Set(g.ids.filter((x) => e.drop.has(x)));
+    if (!drop.delete(id)) {
+      drop.add(id);
+      if (drop.size === g.ids.length) drop.delete(g.ids.find((x) => x !== id)); // siempre se queda una
+    }
+    const sign = twinSign(g);
+    e.picks.set(sign, drop);
+    const others = S.settings.twinsKeep.filter((x) => x !== sign);
+    S.settings.twinsKeep = !drop.size && g.copies.size ? [...others, sign].slice(-300) : others;
+    saveSettings();
+    refresh();
+  },
+  'twin-play'(el) {
+    const { id } = el.dataset;
+    if (P.cur === id) { togglePlay(); return; }
+    unlockAudio();
+    playContext([id], 0, 'Canciones repetidas', null, { shuffle: false });
+  },
+  async 'twins-drop'() {
+    const e = topEntry();
+    const n = e.drop.size;
+    if (!n) return;
+    const away = [...e.drop].some((id) => S.tracks.get(id)?.src === 'dir') || S.folder;
+    const ok = await confirmSheet({ title: n === 1 ? '¿Quitar esta copia?' : `¿Quitar ${nf.format(n)} canciones?`, text: `Se borran de Onda y no se pueden recuperar.${away ? ' Los archivos de tu carpeta no se tocan.' : ''}`, yes: 'Quitar' });
+    if (!ok) return;
+    const bytes = await dropTwins(e.drop);
+    toast(`${plural(n, 'copia quitada', 'copias quitadas')}${bytes > 1e5 ? `. Has ganado ${fmtBytes(bytes)}` : ''}`, { ms: 3500 });
+  },
   'open-settings'() { go({ v: 'settings' }); },
   'add-music'() { addMusicSheet(); },
   // El selector de archivos tiene que abrirse dentro del mismo toque, antes de cerrar el menú.
@@ -7323,7 +7812,7 @@ const ACTIONS = {
     openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(S.folder.name)}</h3><p>Carpeta vinculada</p></div></div><div class="sheet-body">
       ${sheetItem('folder', 'Cambiar de carpeta', 'link-folder')}
       ${sheetItem('trash', 'Desvincular la carpeta', 'unlink-folder', {}, 'danger')}
-    </div>`);
+    </div>`, { pop: 'menu' });
   },
   // Añade un archivo concreto de la carpeta: uno que quitaste, un vídeo o uno que no se pudo leer.
   async 'folder-add'(el) {
@@ -7384,7 +7873,7 @@ const ACTIONS = {
     showChip(el);
     const body = $('.lib-body', e.el);
     if (calm()) fade(body, 0, 1, 140);
-    else ripple(bitsOf(body), { x: dir * 44, y: 8, s: 0.97, opts: { response: 0.4, damping: 0.86 } });
+    else ripple(bitsOf(body), { x: dir * 18 });
   },
   'seg-jump'(el) {
     const st = NAV.stacks.library;
@@ -7451,11 +7940,11 @@ const ACTIONS = {
   // Reproductor
   'open-player'() { openPlayer(); },
   'close-player'() { closePlayer(); },
-  'toggle'(el) { if (audio.paused && el.matches('.p-play') && !calm()) ringOut(el); togglePlay(); },
-  'next'(el) { nudge(el, 'next'); unlockAudio(); next(); },
-  'prev'(el) { nudge(el, 'prev'); unlockAudio(); prev(); },
-  'shuffle'(el) { nudge(el, 'shuffle'); toggleShuffle(); },
-  'repeat'(el) { nudge(el, 'repeat'); cycleRepeat(); },
+  'toggle'() { togglePlay(); },
+  'next'() { unlockAudio(); next(); },
+  'prev'() { unlockAudio(); prev(); },
+  'shuffle'() { toggleShuffle(); },
+  'repeat'() { cycleRepeat(); },
   'queue'() { queueSheet(); },
   'lyrics-toggle'() { setLyricsMode(!lyricsMode, true); },
   'player-menu'() {
@@ -7469,7 +7958,7 @@ const ACTIONS = {
       ${sheetItem('lyrics', 'Opciones de la letra', 'ly-options')}
       ${sheetItem('wave', 'Tipo de música', 'tm-kind', { id: t.id }, '', genre(kindOf(t)).name)}
       ${sheetItem('edit', 'Editar información', 'tm-edit', { id: t.id })}
-    </div>`);
+    </div>`, { pop: 'menu' });
   },
   async 'player-artist'() {
     const t = curTrack();
@@ -7697,7 +8186,7 @@ const ACTIONS = {
     applyLite();
     if (curTrack()) { bgKey = null; setBackdrop(curTrack()); }
     refresh();
-    if (v === 'all') wash(bitsOf(shown.el), 20); // una muestra
+    if (!calm()) ripple(bitsOf(shown.el), { y: 14, o: 0.3 }); else fade(shown.el, 0.3, 1, 140); // una muestra de cómo entran las cosas con lo elegido
   },
   'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); render(); },
   async 'persist'() {
@@ -7731,6 +8220,20 @@ const ACTIONS = {
   },
   'dismiss-ios-tip'() { S.settings.iosTipDismissed = true; saveSettings(); render(); },
   'clear-search'() { const i = $('#q'); i.value = ''; i.dispatchEvent(new Event('input')); i.focus(); },
+  'find-again'(el) {
+    const { q } = el.dataset;
+    setFinds([q, ...S.settings.finds.filter((x) => x !== q)]);
+    const i = $('#q');
+    i.value = q;
+    i.dispatchEvent(new Event('input'));
+    if (!calm()) ripple(bitsOf($('#results', shown.el)), { y: 14 });
+  },
+  'find-drop'(el) {
+    const box = el.closest('.find');
+    const gone = () => { setFinds(S.settings.finds.filter((x) => x !== el.dataset.q)); if (shown?.v === 'search') paintSearch(shown); };
+    if (calm()) gone(); else fade(box, 1, 0, 140).then(gone);
+  },
+  'finds-clear'() { setFinds([]); if (shown?.v === 'search') paintSearch(shown); },
   // Hojas
   'sheet-cancel'() { closeSheet(); },
   async 'confirm-yes'() { const r = confirmResolve; confirmResolve = null; await closeSheet(); r?.(true); },
@@ -7856,7 +8359,7 @@ function toast(msg, { ms = 2600, action = null, progress = null } = {}) {
     b.addEventListener('click', () => { toastEl.classList.remove('show'); action.fn(); });
     toastEl.append(b);
   }
-  if (!toastEl.classList.contains('show') && !calm()) run(toastEl, sample({ response: 0.42, damping: 0.6 }, (p) => ({ transform: `translate3d(-50%, ${((1 - p) * 34).toFixed(1)}px, 0) scale(${lerp(0.82, 1, p).toFixed(3)})`, opacity: clamp(p * 1.6) })));
+  if (!toastEl.classList.contains('show') && !calm()) run(toastEl, sample(SPRING.list, (p) => ({ transform: `translate3d(-50%, ${((1 - p) * 16).toFixed(1)}px, 0) scale(${lerp(0.96, 1, p).toFixed(3)})`, opacity: clamp(p * 1.4) })));
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
@@ -7950,7 +8453,6 @@ function startIndex(ev, az) {
   az.setPointerCapture(ev.pointerId);
   az.classList.add('held');
   const go = (e) => {
-    if (!calm()) bulge(az, clamp(e.clientY, top, top + height));
     const k = clamp(Math.floor(((e.clientY - top) / height) * marks.length), 0, marks.length - 1);
     const [letter, index] = marks[k];
     if (letter === last) return;
@@ -7964,7 +8466,6 @@ function startIndex(ev, az) {
   const end = () => {
     bubble.classList.remove('show');
     az.classList.remove('held');
-    bulge(az, null);
     az.removeEventListener('pointermove', go);
     az.removeEventListener('pointerup', end);
     az.removeEventListener('pointercancel', end);
@@ -7994,6 +8495,8 @@ function wireEvents() {
     if (tab) { switchTab(tab.dataset.tab); return; }
     const el = ev.target.closest('[data-act]');
     if (!el || el.disabled) return;
+    const page = el.closest('.page');
+    if (page && shown && page !== shown.el) return; // se ha tocado justo cuando esa pantalla se iba
     const fn = ACTIONS[el.dataset.act];
     if (!fn) return;
     ev.preventDefault();
@@ -8006,10 +8509,20 @@ function wireEvents() {
     const fn = FORMS[form.dataset.form];
     if (fn) Promise.resolve(fn(form)).catch((e) => { console.error(e); toast('Algo ha fallado. Inténtalo otra vez'); });
   });
+  document.addEventListener('input', (ev) => { const { pal } = ev.target.dataset; if (pal) setPaletteColor(Number(pal), ev.target.value.toLowerCase(), false); });
   document.addEventListener('change', (ev) => {
     const dbxInput = ev.target.closest('[data-dbx]');
     if (dbxInput) {
       loadDropbox().then((D) => D.setOptions({ [dbxInput.dataset.dbx]: dbxInput.checked })).then((cfg) => { if (cfg) dbx = cfg; });
+      return;
+    }
+    const { pal, hex } = ev.target.dataset;
+    if (pal) { setPaletteColor(Number(pal), ev.target.value.toLowerCase(), true); return; }
+    if (hex) { // un código a medias se deja como estaba
+      const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(ev.target.value.trim());
+      const c = m && (m[1].length === 3 ? [...m[1]].map((x) => x + x).join('') : m[1]).toLowerCase();
+      if (c) setPaletteColor(Number(hex), `#${c}`, true);
+      ev.target.value = palette(wallKind())[hex].toUpperCase();
       return;
     }
     const back = ev.target.closest('[data-wall]');
@@ -8090,8 +8603,7 @@ function wireEvents() {
   startSwipes();
   // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
   pressFeedback(document, {
-    selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .kind, .pill, .tip, .sec-head button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .w-opt, .ly',
-    tilts: '.kind, .tile, .w-opt, .subs-tile',
+    selector: '.row, .tile, .mix, .mix-play, .cell.action, .cell.danger, .cell.pick, .sheet-item, .kind, .pill, .tip, .quiet, .sec-head button, .sec-foot button, .toolbar button, .section-head button, .btn, .icon-btn, .chip, .find, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .w-opt, .swatch, .ly',
     longSelector: MENU_FOR,
     onLongPress: openMenuFor,
   });
@@ -8119,7 +8631,7 @@ function wireEvents() {
     clearTimeout(trimTimer);
     if (aiMark) markAI(document.hidden ? `${aiMark}|` : aiMark);
     if (vzMark) markVz(vzMark);
-    if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); reloadIfNew(); trimTimer = setTimeout(trimMemory, 4000); return; }
+    if (document.visibilityState === 'hidden') { saveQueue(); flushSaves(); diary.flush(); reloadIfNew(); trimTimer = setTimeout(trimMemory, 4000); return; }
     if (awakeFor.size) holdScreen();
     handOn();
     LY.wake?.();
@@ -8133,7 +8645,7 @@ function wireEvents() {
     setTimeout(() => trimArtBars().catch((e) => console.warn(e)), 3000);
     autoImport();
   });
-  window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); markAI(''); markVz(''); });
+  window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); diary.flush(); markAI(''); markVz(''); });
   darkMQ.addEventListener?.('change', () => { applyColors(currentColor); if (wallOn()) applyWall().catch((e) => console.warn(e)); });
   let resizeTimer = 0;
   let width = window.innerWidth;
@@ -8215,12 +8727,13 @@ function joinTwice(queue, pos) {
 
 // Lo mínimo para enseñar la primera pantalla: ni carátulas ni letras.
 async function loadAll() {
-  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox, groq, pics] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
+  const [tracks, playlists, settings, recent, folder, videoKeys, colors, queue, pos, dropbox, groq, pics, mixes] = await DB.read(['tracks', 'playlists', 'kv'], (s) => {
     const kv = s('kv');
-    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq', 'pics'].map((k) => kv.get(k))];
+    return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq', 'pics', 'mixes'].map((k) => kv.get(k))];
   });
   if (settings) Object.assign(S.settings, settings);
   else if (!tracks.length && IS_IOS && IS_STANDALONE) { S.settings.icon = 'onda-app'; saveSettings(); } // icono añadido con la 2.3.1 o posterior
+  knownWall();
   groqKey = groq || '';
   S.settings.aiModel = aiModel(S.settings.aiModel);
   if (S.settings.aiModel === 'cloud' && !groqKey) S.settings.aiModel = 'small';
@@ -8238,6 +8751,7 @@ async function loadAll() {
   if (colors) for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
   dbx = dropbox || null;
   S.pics = pics || {};
+  if (mixes?.list) Object.assign(MX, mixes);
   joinTwice(queue, pos);
   rebuild();
   return { needColors: !colors && tracks.some((t) => t.artId), queue, pos };
@@ -8303,13 +8817,14 @@ async function init() {
   show(topEntry());
   // Las barras del logo se abren y detrás llega Inicio, pieza a pieza.
   const logo = $('#splash')?.getAnimations()[0];
-  if (logo && !calm()) ripple(bitsOf(shown.el), { y: 54, s: 0.94, opts: { response: 0.5, damping: 0.74 }, span: 200, wait: Math.max(0, 490 - (logo.currentTime || 0)) });
+  if (logo && !calm()) ripple(bitsOf(shown.el), { y: 18, span: 160, wait: Math.max(0, 490 - (logo.currentTime || 0)) });
   // Al recargar en una pantalla interior quedan pasos de más en el historial: se vuelve al principio.
   if (history.state?.onda) { hDepth = history.state.onda; syncHistory(); }
   await painted();
 
   // A partir de aquí la app ya se puede usar; el resto llega sin prisa.
   if (IS_IOS && !IS_STANDALONE && new URLSearchParams(location.search).has('icono')) go({ v: 'install' });
+  startDiary();
   if (last) loadAndPlay(last.id, { autoplay: false, at: last.at, dir: 0 }).catch((e) => console.warn(e));
   if (new URLSearchParams(location.search).has('compartido')) history.replaceState(history.state, '', location.pathname);
   if (start.needColors) readColors();
@@ -8338,6 +8853,8 @@ async function init() {
     await trimArtBars().catch((e) => console.warn(e));
   }), 900);
   soonKinds(1100);
+  soonMixes(2600);
+  setTimeout(() => warmNames().then(() => twins()), 6000); // la cuenta de repetidas, ya hecha para cuando se abran los Ajustes
 }
 
 init();

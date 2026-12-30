@@ -184,7 +184,6 @@ async function listAudio(cfg, isAudioName) {
 }
 
 let running = null;
-export const isSyncing = () => !!running;
 
 // Descarga e importa las canciones nuevas, una a una, para no llenar la memoria del móvil.
 export function sync(opts) {

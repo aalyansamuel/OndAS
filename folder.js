@@ -2,7 +2,6 @@
 // Mira qué hay dentro, recuerda lo que ya ha visto y dice qué ha cambiado. No toca la biblioteca: de eso se encarga app.js.
 import * as DB from './db.js';
 
-export const SUPPORTED = 'showDirectoryPicker' in self;
 const DEEP = 8;            // niveles de subcarpetas que se miran
 const SETTLE = 3000;       // un archivo tocado hace menos de esto puede estar aún copiándose
 

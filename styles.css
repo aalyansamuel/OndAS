@@ -1,23 +1,23 @@
 /* Onda — estilos. Minimalista tipo Apple; el color lo pone la carátula que suena.
    Regla de la casa: solo se animan transform y opacity, que los mueve la GPU sin recalcular la pantalla. */
 
-@property --accent { syntax: '<color>'; inherits: true; initial-value: #e8457a; }
-@property --accent-ink { syntax: '<color>'; inherits: true; initial-value: #c8305f; }
+@property --accent { syntax: '<color>'; inherits: true; initial-value: #d6336c; }
+@property --accent-ink { syntax: '<color>'; inherits: true; initial-value: #bd2456; }
 
 :root {
-  --accent: #e8457a;
-  --accent-ink: #c8305f;
+  --accent: #d6336c;
+  --accent-ink: #bd2456;
   --bg: #ffffff;
-  --bg-2: #f2f2f7;
+  --bg-2: #ebebf2;
   --bg-elev: #ffffff;
-  --fill: rgba(120, 120, 128, 0.12);
-  --fill-2: rgba(120, 120, 128, 0.2);
-  --sep: rgba(60, 60, 67, 0.2);
+  --fill: rgba(96, 96, 116, 0.16);
+  --fill-2: rgba(96, 96, 116, 0.28);
+  --sep: rgba(48, 48, 62, 0.2);
   --text: #000000;
-  --text-2: rgba(60, 60, 67, 0.76);
-  --text-3: rgba(60, 60, 67, 0.32);
-  --material: rgba(250, 250, 252, 0.82);
-  --solid: #f9f9fb;
+  --text-2: rgba(38, 38, 48, 0.8);
+  --text-3: rgba(48, 48, 60, 0.54);
+  --material: rgba(246, 246, 250, 0.84);
+  --solid: #f4f4f9;
   --danger: #e5383b;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -35,10 +35,10 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #000000; --bg-2: #1c1c1e; --bg-elev: #1c1c1e;
-  --fill: rgba(118, 118, 128, 0.24); --fill-2: rgba(118, 118, 128, 0.36);
-  --sep: rgba(84, 84, 88, 0.6);
-  --text: #ffffff; --text-2: rgba(235, 235, 245, 0.62); --text-3: rgba(235, 235, 245, 0.3);
+  --bg: #000000; --bg-2: #212124; --bg-elev: #1e1e20;
+  --fill: rgba(124, 124, 138, 0.3); --fill-2: rgba(124, 124, 138, 0.44);
+  --sep: rgba(110, 110, 118, 0.5);
+  --text: #ffffff; --text-2: rgba(235, 235, 245, 0.72); --text-3: rgba(235, 235, 245, 0.42);
   --material: rgba(24, 24, 26, 0.82); --solid: #18181a;
   --accent-ink: #ff7aa0;
   --edge: rgba(255, 255, 255, 0.16); --on-seg: #636366;
@@ -47,10 +47,10 @@
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] {
-    --bg: #000000; --bg-2: #1c1c1e; --bg-elev: #1c1c1e;
-    --fill: rgba(118, 118, 128, 0.24); --fill-2: rgba(118, 118, 128, 0.36);
-    --sep: rgba(84, 84, 88, 0.6);
-    --text: #ffffff; --text-2: rgba(235, 235, 245, 0.62); --text-3: rgba(235, 235, 245, 0.3);
+    --bg: #000000; --bg-2: #212124; --bg-elev: #1e1e20;
+    --fill: rgba(124, 124, 138, 0.3); --fill-2: rgba(124, 124, 138, 0.44);
+    --sep: rgba(110, 110, 118, 0.5);
+    --text: #ffffff; --text-2: rgba(235, 235, 245, 0.72); --text-3: rgba(235, 235, 245, 0.42);
     --material: rgba(24, 24, 26, 0.82); --solid: #18181a;
     --accent-ink: #ff7aa0;
     --edge: rgba(255, 255, 255, 0.16); --on-seg: #636366;
@@ -77,7 +77,7 @@ html, body { overscroll-behavior: none contain; }
 html.deep, html.deep body { overscroll-behavior-x: auto; }
 /* En iPhone, el rebote natural al llegar al final */
 @supports (-webkit-touch-callout: none) { html, body { overscroll-behavior-y: auto; } }
-input, textarea, code, .ly-plain, .help, .selectable { -webkit-user-select: text; user-select: text; }
+input, textarea, code, .ly-plain, .help { -webkit-user-select: text; user-select: text; }
 body.lock { overflow: hidden; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 input, select, textarea { font: inherit; color: inherit; }
@@ -124,13 +124,12 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 .page.frozen { position: fixed; inset: 0 var(--safe-right) 0 var(--safe-left); margin: 0 auto; max-width: 760px; min-height: 0; overflow: hidden; pointer-events: none; }
 #shade, #p-shade { position: fixed; inset: 0; background: #000; pointer-events: none; }
 #shade { z-index: 2; }
-#p-shade { z-index: 45; }
+#p-shade { z-index: 45; background: rgba(0, 0, 0, 0.42); }
 .flyer { position: fixed !important; z-index: 26; margin: 0 !important; pointer-events: none; max-width: none !important; }
 .row.flyer { background: var(--bg); }
-/* Una ficha que crece hasta ser una cabecera (tileIn): la caja de color y, aparte, lo que lleva escrito */
+/* Una ficha que crece hasta ser una cabecera (tileWay): la caja de color y, aparte, lo que lleva escrito */
 .flyer.grow { z-index: 2; border-radius: 12px; transform-origin: 0 0; }
 .flyer.bare { z-index: 2; background: none; }
-.flyer.toss { z-index: 31; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3); }
 
 /* ───────── Fondo de la app ─────────
    Una capa quieta detrás de todas las pantallas. Encima lleva dos velos del color del tema: uno fijo, que cubre menos por arriba, y otro
@@ -174,10 +173,6 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 .boot-rows i { height: 44px; width: 44px; border-radius: 6px; }
 .boot.new > :not(h1) { display: none; }
 
-/* La onda que crece encima del título al tirar de la pantalla hacia abajo (stretchWave) */
-.pull { position: absolute; left: 0; right: 0; top: calc(var(--safe-top) + 2px); height: 40px; display: flex; justify-content: center; align-items: center; gap: 5px; pointer-events: none; }
-.pull i { width: 5px; height: 38px; border-radius: 3px; background: var(--accent-ink); }
-
 /* ───────── Barra superior y títulos ───────── */
 #topbar { position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: var(--bar-h); padding: var(--safe-top) var(--safe-right) 0 var(--safe-left); pointer-events: none; }
 /* Su opacidad la lleva el deslizamiento (updateTopbar). El mismo fondo se queda pegado a la pantalla que sale (.cap) */
@@ -213,29 +208,35 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 .muted { color: var(--text-2); }
 .note { font-size: 13px; color: var(--text-2); margin: 8px 16px 0; line-height: 1.4; }
 
+/* ───────── Al pulsar ─────────
+   Todo lo que se toca se encoge un poco al momento y, al soltarlo, un muelle lo devuelve a su tamaño (pressFeedback, en motion.js, pone y quita
+   .pressed). Las filas no se encogen: se iluminan. */
+.btn, .icon-btn, .pill, .chip, .find, .kind, .tile, .mix, .mix-play, .tip, .quiet, .w-opt, .swatch, .subs-tile, .p-play, .mini-open, #tabs button { transition: transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1), opacity 0.2s, background-color 0.2s, color 0.2s; }
+.btn.pressed, .pill.pressed, .chip.pressed, .find.pressed, .kind.pressed, .tile.pressed, .mix.pressed, .mix-play.pressed, .tip.pressed, .quiet.pressed, .w-opt.pressed, .swatch.pressed, .subs-tile.pressed, .p-play.pressed, .mini-open.pressed, #tabs button.pressed { transform: scale(0.96); }
+.icon-btn.pressed { transform: scale(0.92); }
+.sec-head button, .sec-foot button, .toolbar button, .section-head button { transition: opacity 0.3s; }
+.sec-head button.pressed, .sec-foot button.pressed, .toolbar button.pressed, .section-head button.pressed { opacity: 0.5; transition-duration: 0.05s; }
+
 /* ───────── Botones ───────── */
-/* .pressed lo pone motion.js: entra al instante y se va con suavidad */
 .icon-btn {
   position: relative; width: 44px; height: 44px; display: inline-grid; place-items: center;
   border-radius: 22px; flex: none;
 }
-.icon-btn::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--fill); opacity: 0; transform: scale(0.8); transition: opacity 0.3s, transform 0.3s var(--out); }
-.icon-btn > svg, .icon-btn > .pp { position: relative; transition: transform 0.35s var(--out); }
-.icon-btn.pressed::before { opacity: 1; transform: none; transition-duration: 0.06s; }
-.icon-btn.pressed > svg, .icon-btn.pressed > .pp { transform: scale(0.82); transition-duration: 0.08s; }
+.icon-btn::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--fill); opacity: 0; transition: opacity 0.3s; }
+.icon-btn > svg, .icon-btn > .pp { position: relative; }
+.icon-btn.pressed::before { opacity: 1; transition-duration: 0.06s; }
 .icon-btn[disabled] { opacity: 0.3; pointer-events: none; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none;
   height: 48px; padding: 0 20px; border-radius: 12px;
   background: var(--fill); color: var(--accent-ink);
-  font-size: 17px; font-weight: 600; transition: transform 0.35s var(--out), opacity 0.35s;
+  font-size: 17px; font-weight: 600;
 }
 .btn svg { width: 20px; height: 20px; }
 .btn.primary { background: var(--accent); color: #fff; }
 .btn.small { height: 36px; padding: 0 14px; font-size: 15px; border-radius: 18px; }
 .btn.danger { color: var(--danger); }
 .btn[disabled] { opacity: 0.45; pointer-events: none; }
-.btn.pressed { transform: scale(0.965); opacity: 0.72; transition-duration: 0.08s; }
 .btn-row.one { grid-template-columns: 1fr !important; }
 .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 16px 10px; }
 
@@ -292,9 +293,7 @@ img.art.big { background-size: cover; background-position: center; }
 .row .more { color: var(--text-2); }
 /* Los tres puntos son un fondo y no un dibujo: con cientos de filas se nota al deslizar */
 .dots::after { content: ''; width: 18px; height: 4px; background: radial-gradient(circle closest-side, currentColor 86%, transparent) 0 0 / 6px 4px; }
-.dots.pressed::after { transform: scale(0.82); }
 .dots:not(.pressed):not(.let-go)::before { transition: none; }
-.dots.let-go::after { transition: transform 0.35s var(--out); }
 .fav-art { display: grid; place-items: center; color: #fff; background: linear-gradient(140deg, var(--accent), #6a3df0); }
 .row .chev { color: var(--text-3); width: 18px; height: 18px; margin-right: 10px; transform: rotate(180deg); }
 .row .art.round { width: 52px; height: 52px; }
@@ -321,7 +320,7 @@ img.art.big { background-size: cover; background-position: center; }
 .eq i { width: 3px; height: 100%; border-radius: 1px; background: currentColor; animation: eq 0.9s ease-in-out infinite alternate; transform-origin: bottom; }
 .eq i:nth-child(2) { animation-delay: -0.45s; }
 .eq i:nth-child(3) { animation-delay: -0.2s; }
-body.paused .eq i { animation-play-state: paused; }
+body.paused .eq i, body.sheet-open .eq i { animation-play-state: paused; } /* con un menú delante, lo de detrás está quieto */
 @keyframes eq { from { transform: scaleY(0.25); } to { transform: scaleY(1); } }
 
 /* ───────── Estanterías horizontales ───────── */
@@ -334,8 +333,6 @@ body.paused .eq i { animation-play-state: paused; }
 @media (min-width: 560px) { .shelf { grid-auto-columns: 26%; } }
 .tile { scroll-snap-align: start; min-width: 0; cursor: pointer; text-align: left; }
 .tile .art { width: 100%; height: auto; aspect-ratio: 1; border-radius: 8px; }
-.tile .art { transition: transform 0.4s var(--out), opacity 0.18s; }
-.tile.pressed .art { transform: perspective(520px) rotateX(calc(var(--ty, 0) * -10deg)) rotateY(calc(var(--tx, 0) * 12deg)) scale(0.94); transition-duration: 0.1s; }
 .tile .art.round { border-radius: 50%; }
 .tile .t1 { font-size: 15px; font-weight: 500; margin-top: 8px; }
 .tile .t1, .tile .t2 { display: block; }
@@ -352,7 +349,7 @@ body.paused .eq i { animation-play-state: paused; }
 .pills::-webkit-scrollbar { display: none; }
 .pill {
   flex: none; display: flex; align-items: center; gap: 8px; height: 40px; max-width: 200px; padding: 0 14px 0 12px; border-radius: 20px;
-  background: var(--bg-2); font-size: 15px; font-weight: 600; white-space: nowrap; transition: transform 0.35s var(--out);
+  background: var(--bg-2); font-size: 15px; font-weight: 600; white-space: nowrap;
 }
 .pill > span:not(.art) { overflow: hidden; text-overflow: ellipsis; }
 .pill svg { width: 18px; height: 18px; color: var(--accent-ink); }
@@ -360,21 +357,18 @@ body.paused .eq i { animation-play-state: paused; }
 .pill .art svg { color: inherit; width: 15px; height: 15px; }
 .pill.go { background: var(--accent); color: #fff; }
 .pill.go svg { color: inherit; }
-.pill.pressed { transform: scale(0.95); transition-duration: 0.08s; }
 
 /* Los tipos de música: cada uno ocupa según las canciones que tiene, con su color y su onda */
 .kinds { display: grid; gap: 6px; padding: 0 16px; }
 .kind-row { display: flex; gap: 6px; }
 .kind {
   position: relative; flex: 1 0 0; min-width: 27.5%; height: 68px; padding: 9px 11px 8px; border-radius: 12px; overflow: hidden;
-  display: flex; flex-direction: column; justify-content: space-between; text-align: left; color: #fff; background: var(--c); transition: transform 0.35s var(--out);
+  display: flex; flex-direction: column; justify-content: space-between; text-align: left; color: #fff; background: var(--c);
 }
 .kind-row:first-child .kind { height: 84px; }
 .kind .k1 { position: relative; font-size: 15px; line-height: 1.12; font-weight: 700; letter-spacing: -0.01em; }
 .kind-row:first-child .k1 { font-size: 18px; }
 .kind .k2 { position: relative; font-size: 13px; font-weight: 600; opacity: 0.94; white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* Se hunde por donde se toca (--tx, --ty: ver pressFeedback) */
-.kind.pressed { transform: perspective(620px) rotateX(calc(var(--ty, 0) * -11deg)) rotateY(calc(var(--tx, 0) * 11deg)) scale(0.96); transition-duration: 0.1s; }
 .kind.wait { flex-grow: 1; }
 .wave { display: block; position: relative; aspect-ratio: 58 / 40; fill: none; stroke: currentColor; stroke-width: 4.4; stroke-linecap: round; }
 .wave > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
@@ -382,10 +376,10 @@ body.paused .eq i { animation-play-state: paused; }
 .kind-row:first-child .wave { width: 58px; height: 40px; }
 /* El tipo de lo que está sonando se mueve */
 .kind.on .wave { opacity: 1; }
-.kind.on .wave > svg { animation: beat 0.46s ease-in-out infinite alternate; }
-.kind.on .wave > svg + svg { animation-delay: -0.46s; }
+.kind.on .wave > svg { animation: beat 0.8s ease-in-out infinite alternate; }
+.kind.on .wave > svg + svg { animation-delay: -0.8s; }
 body.paused .kind.on .wave > svg { animation-play-state: paused; }
-@keyframes beat { from { transform: scaleY(0.56); } to { transform: scaleY(1.12); } }
+@keyframes beat { from { transform: scaleY(0.72); } to { transform: scaleY(1.06); } }
 /* Con una foto: su color la cubre por la izquierda, donde va el nombre, y la onda sigue encima */
 .k-pic { position: absolute; inset: 0; transform-origin: 50% 100%; }
 .k-pic .art { width: 100%; height: 100%; border-radius: 0; outline: 0; }
@@ -416,8 +410,7 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .sec { padding-top: 22px; }
 .sec-body.rolling { overflow: hidden; }
 .sec-head { margin: 0; font-size: 20px; letter-spacing: -0.012em; }
-.sec-head button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px 0 16px; text-align: left; font-weight: 700; transition: opacity 0.3s; }
-.sec-head button.pressed { opacity: 0.55; transition-duration: 0.05s; }
+.sec-head button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px 0 16px; text-align: left; font-weight: 700; }
 .sec-name, .sec-note { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sec-note { flex: 0 1000 auto; font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--text-2); } /* si no caben los dos, se acorta la nota */
 .sec-chev { width: 18px; height: 18px; color: var(--text-2); transition: transform 0.35s var(--out); }
@@ -483,19 +476,17 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .chips { display: flex; gap: 8px; padding: 0 16px 12px; overflow-x: auto; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip {
-  transition: transform 0.3s var(--out), background-color 0.2s, color 0.2s;
   height: 34px; padding: 0 15px; border-radius: 17px; flex: none;
   background: var(--fill); font-size: 15px; font-weight: 500;
 }
-.chip small { margin-left: 5px; font-size: 12.5px; opacity: 0.66; font-variant-numeric: tabular-nums; }
+.chip small { margin-left: 5px; font-size: 12.5px; opacity: 0.78; font-variant-numeric: tabular-nums; }
 .chip.on { background: var(--text); color: var(--bg); }
 .chip-fly { position: absolute; z-index: -1; left: 0; top: 0; width: 80px; height: 34px; border-radius: 17px; background: var(--text); transform-origin: 0 0; }
 .flying .chip.on { background: none; }
-.flying .chip { transition: transform 0.3s var(--out), color 0.12s; }
+.flying .chip { transition: transform 0.16s, color 0.12s; }
 .flying .chip.on { color: var(--text); }
 .flying .chip.hot { color: var(--bg); }
 .lib-peek { position: absolute; left: 0; right: 0; pointer-events: none; }
-.chip.pressed { transform: scale(0.93); transition-duration: 0.08s; }
 
 /* Con varias canciones / con una */
 .halves { margin: 2px 16px 12px; }
@@ -503,7 +494,6 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .halves small { margin-left: 6px; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .halves .on small { color: inherit; font-weight: 500; }
 .half-note { margin: 0 16px 10px; }
-.tip.pressed { opacity: 0.6; }
 .tip { display: flex; align-items: center; gap: 12px; width: calc(100% - 32px); margin: 4px 16px 14px; padding: 11px 12px 11px 14px; border-radius: 14px; background: var(--bg-2); font-size: 15px; font-weight: 600; text-align: left; }
 .tip svg { width: 20px; height: 20px; color: var(--accent-ink); }
 .tip .grow { flex: 1; min-width: 0; }
@@ -514,6 +504,10 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .kind-hero { position: relative; margin-top: calc(0px - var(--bar-h)); padding: calc(var(--bar-h) + 74px) 16px 16px; color: #fff; overflow: hidden; background: var(--c); }
 .kind-hero::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.3)); }
 .kind-hero > * { position: relative; z-index: 1; }
+/* Mientras su ficha crece hasta aquí (tileWay), el color lo lleva una plancha aparte que entra al final */
+.kind-hero.bare { background: none !important; }
+.kind-hero.bare::after { content: none; }
+.kind-hero > .plate { position: absolute; z-index: 0; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.3)), var(--c); }
 .kind-hero .wave { position: absolute; z-index: 0; right: -10px; bottom: 14px; width: min(64%, 330px); height: auto; opacity: 0.4; -webkit-mask-image: linear-gradient(90deg, transparent 4%, #000 70%); mask-image: linear-gradient(90deg, transparent 4%, #000 70%); }
 .kind-hero.pic { padding-top: calc(var(--bar-h) + 118px); text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35); }
 .kind-hero .k-pic { position: absolute; z-index: 0; }
@@ -523,6 +517,60 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .kind-hero p { margin: 6px 0 0; font-size: 14px; font-weight: 500; line-height: 1.4; opacity: 0.92; }
 .kind-hero ~ .btn-row { margin-top: 14px; }
 
+/* ───────── Mezclas para ti ─────────
+   Cada una es un cartel: su nombre arriba y un degradado que lo llena (poster, en app.js) */
+.shelf.mixes { grid-auto-columns: 146px; gap: 10px; }
+.mix { position: relative; scroll-snap-align: start; }
+.mix-open {
+  display: flex; flex-direction: column; width: 100%; height: 174px; padding: 13px 12px 12px; border-radius: 16px; overflow: hidden;
+  background: center / 100% 100% no-repeat; color: #fff; text-align: left; box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}
+.m1 { font-size: 21px; font-weight: 800; letter-spacing: -0.022em; line-height: 1.08; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.m2 { margin-top: auto; padding-right: 40px; font-size: 12.5px; font-weight: 500; line-height: 1.32; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.mix-play { position: absolute; right: 10px; bottom: 10px; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.95); color: #000; }
+.mix-play::after { content: ''; position: absolute; inset: -6px; }
+.mix-play svg { width: 17px; height: 17px; margin-left: 1px; }
+.mix-hero { background: center / 100% 100% no-repeat; }
+
+/* ───────── Tu resumen ───────── */
+.kind-hero.recap { padding-top: calc(var(--bar-h) + 6px); padding-bottom: 14px; }
+.rc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rc-nav { flex: none; display: flex; margin-right: -8px; }
+.rc-nav .next svg { transform: scaleX(-1); }
+.rc-nav .icon-btn[disabled] { opacity: 0.35; }
+.kind-hero .rc-sum { margin-top: 2px; font-size: 19px; font-weight: 700; opacity: 1; font-variant-numeric: tabular-nums; }
+/* El periodo hecho onda: una barra por día o por mes, crecida desde el centro como las del logo */
+.rc-wave { display: flex; align-items: center; height: 104px; margin: 14px -2px 6px; }
+.rc-wave button { flex: 1 1 0; min-width: 0; height: 100%; padding: 0 1px; display: grid; place-items: center; }
+.rc-wave i { display: block; width: min(100%, 14px); min-height: 4px; border-radius: 7px; background: rgba(255, 255, 255, 0.5); transition: background-color 0.2s; }
+.rc-wave button[disabled] i { background: rgba(255, 255, 255, 0.26); }
+.rc-wave .on i { background: #fff; }
+.kind-hero .rc-cap { min-height: 20px; margin: 0; font-size: 14px; font-weight: 600; opacity: 1; }
+.rc-seg { margin: 14px 16px 12px; }
+.rc-late { margin: -2px 16px 12px; }
+.val.strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.val.strong small { font-weight: 400; }
+.rc-mix { display: flex; gap: 3px; height: 16px; margin: 4px 16px 10px; }
+.rc-mix i { flex: 0 1 0; min-width: 7px; border-radius: 5px; background: var(--c); }
+.rc-key { margin: 0 16px; font-size: 15px; }
+.rc-key > div { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.rc-key i { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--c); }
+.rc-key .grow { flex: 1; min-width: 0; }
+.rc-key b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ───────── Canciones repetidas ───────── */
+.twin-box { margin: 0 16px 12px; border-radius: 14px; background: var(--bg-2); overflow: hidden; }
+.twin-box .row { min-height: 62px; padding: 7px 14px 7px 12px; background-image: none; }
+.twin-box .row + .row { box-shadow: inset 0 0.5px 0 var(--sep); }
+.twin-art { position: relative; flex: none; display: block; border-radius: 8px; }
+.twin-art .art { width: 46px; height: 46px; }
+.twin-art i { position: absolute; inset: 0; margin: auto; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: rgba(0, 0, 0, 0.56); color: #fff; }
+.twin-art i svg { width: 12px; height: 12px; }
+.fate { flex: none; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.twin.out .fate { color: var(--danger); }
+.twin .meta, .twin .twin-art { transition: opacity 0.25s; }
+.twin.out .meta, .twin.out .twin-art { opacity: 0.55; }
+
 /* Índice alfabético */
 .az {
   position: fixed; z-index: 10; right: max(var(--safe-right), calc(50vw - 380px)); touch-action: none;
@@ -530,13 +578,12 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
   display: flex; flex-direction: column; justify-content: center; padding: 0 5px 0 14px;
   color: var(--accent-ink); font-size: 11px; font-weight: 700; text-align: center;
 }
-.az span { flex: 0 1 19px; min-height: 0; display: grid; place-items: center; width: 14px; transition: transform 0.4s var(--out); }
-.az.held span { transition-duration: 0.07s; }
+.az span { flex: 0 1 19px; min-height: 0; display: grid; place-items: center; width: 14px; }
 .az ~ .vl .row { padding-right: 20px; }
 #letter {
   position: fixed; z-index: 40; right: calc(max(0px, 50vw - 380px) + 48px); top: 50%; width: 68px; height: 68px; margin-top: -34px;
   display: grid; place-items: center; border-radius: 34px; background: var(--accent); color: #fff; font-size: 32px; font-weight: 700;
-  opacity: 0; transform: scale(0.6); transform-origin: 100% 50%; pointer-events: none; transition: opacity 0.18s, transform 0.25s var(--out);
+  opacity: 0; transform: scale(0.9); transform-origin: 100% 50%; pointer-events: none; transition: opacity 0.18s, transform 0.25s var(--out);
 }
 #letter.show { opacity: 1; transform: none; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; margin: 0 16px 6px; color: var(--text-2); font-size: 14px; }
@@ -576,16 +623,28 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
   border-radius: 14px; background: var(--fill); color: var(--text-2);
 }
 .search-field svg { width: 20px; height: 20px; color: var(--accent-ink); }
-.search-field::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--accent-ink); opacity: 0; transform: scale(1.03, 1.16); transition: opacity 0.2s, transform 0.3s var(--out); pointer-events: none; }
-.search-field:focus-within::after { opacity: 1; transform: none; }
+.search-field::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--accent-ink); opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+.search-field:focus-within::after { opacity: 1; }
 .search-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 17px; color: var(--text); }
 .search-field input::placeholder { color: var(--text-2); }
-.search-field input::-webkit-search-cancel-button, .search-field input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.search-field input::-webkit-search-cancel-button, .search-field input::-webkit-search-decoration { display: none; -webkit-appearance: none; appearance: none; }
 .search-field .clear { width: 32px; height: 32px; }
 .search-field .clear svg { color: inherit; }
 .search-field .clear svg { width: 16px; height: 16px; }
 /* Sin escribir nada: otras formas de recorrer la música, con fichas como las de los tipos */
 .explore .section-head h2 { font-size: 20px; }
+.explore > section:first-child .section-head { margin-top: 14px; }
+.section-head button { min-height: 32px; padding: 0 0 0 14px; }
+.explore .section-head button { font-size: 15px; }
+/* Las últimas búsquedas */
+.finds { display: flex; gap: 8px; padding: 0 16px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.finds::-webkit-scrollbar { display: none; }
+.find { flex: none; display: flex; align-items: center; height: 38px; border-radius: 19px; background: var(--bg-2); }
+.find > button:first-child { max-width: 200px; height: 38px; padding: 0 2px 0 15px; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.find .x { display: grid; place-items: center; width: 34px; height: 38px; color: var(--text-2); }
+.find .x svg { width: 13px; height: 13px; }
+.near { margin: 12px 16px 4px; font-size: 14px; line-height: 1.4; color: var(--text-2); }
+.near b { color: var(--text); font-weight: 600; }
 .shelf.faces { grid-auto-columns: 70px; gap: 12px; padding-top: 12px; scroll-snap-type: none; }
 .faces .tile .t1 { font-size: 12px; margin-top: 6px; color: var(--text-2); }
 .x-mine .kind, .kind-row:first-child .x-mine .kind { height: 92px; }
@@ -600,7 +659,7 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .fan .art:nth-child(3) { left: 48px; transform: translateY(7px) rotate(13deg); }
 .kind-hero .fan { position: absolute; z-index: 0; right: 20px; top: calc(var(--bar-h) - 14px); bottom: auto; transform: scale(1.62); transform-origin: 100% 0; }
 /* La palabra «canción» en cada idioma, tan grande como quepa */
-.x-lang .kind, .f-word { container-type: inline-size; }
+.x-lang .kind { container-type: inline-size; }
 .word { position: absolute; right: 9px; bottom: 5px; font-size: 24px; line-height: 1; font-weight: 800; letter-spacing: -0.04em; white-space: nowrap; opacity: 0.32; }
 @supports (width: 1cqw) { .x-lang .word { font-size: clamp(19px, calc(128cqw / var(--len)), 52px); } }
 .kind-hero .word { position: absolute; z-index: 0; right: 12px; bottom: 10px; font-size: min(150px, calc(150vw / var(--len))); opacity: 0.22; }
@@ -638,6 +697,11 @@ mark { background: none; color: var(--accent-ink); }
 .cell .chev { flex: none; width: 18px; height: 18px; color: var(--text-3); transform: rotate(180deg); }
 .cell.danger { color: var(--danger); }
 .cell[disabled] { opacity: 0.45; }
+/* Una opción de varias: la elegida lleva la marca */
+.cell.pick { align-items: flex-start; padding: 12px 14px 13px 16px; font-weight: 600; }
+.cell.pick small { font-weight: 400; margin-top: 3px; }
+.cell.pick > svg { width: 22px; height: 22px; margin-top: -1px; color: var(--accent-ink); opacity: 0; transition: opacity 0.2s; }
+.cell.pick.on > svg { opacity: 1; }
 .cell small { display: block; color: var(--text-2); font-size: 13px; margin-top: 2px; line-height: 1.35; }
 .cell select {
   appearance: none; -webkit-appearance: none; border: 0; background: transparent; color: var(--text-2);
@@ -679,8 +743,7 @@ body.has-mini #app::after {
 }
 @media (min-width: 776px) { #mini { left: calc(50% - 372px); right: calc(50% - 372px); } }
 .mini-in { flex: 1; min-width: 0; height: 100%; }
-.mini-open { width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; height: 100%; padding-left: 8px; text-align: left; transition: opacity 0.35s; }
-.mini-open.pressed { opacity: 0.6; transition-duration: 0.06s; }
+.mini-open { width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; height: 100%; padding-left: 8px; text-align: left; }
 .mini-art { width: 44px; height: 44px; flex: none; }
 .mini-art .art { width: 44px; height: 44px; border-radius: 6px; }
 .mini-text { min-width: 0; display: flex; flex-direction: column; }
@@ -690,10 +753,10 @@ body.has-mini #app::after {
 .mini-progress { position: absolute; left: 14px; right: 14px; bottom: 0; height: 2px; background: var(--fill); border-radius: 1px; overflow: hidden; }
 .mini-progress span { display: block; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: 0 50%; will-change: transform; }
 
-/* Reproducir y pausa: un icono se convierte en el otro */
+/* Reproducir y pausa: un icono se funde con el otro */
 .pp { display: grid; place-items: center; }
-.pp svg { grid-area: 1 / 1; transition: transform 0.28s var(--out), opacity 0.16s; }
-.pp .b, body:not(.paused) .pp .a { opacity: 0; transform: scale(0.5) rotate(-30deg); }
+.pp svg { grid-area: 1 / 1; transition: transform 0.3s var(--out), opacity 0.18s; }
+.pp .b, body:not(.paused) .pp .a { opacity: 0; transform: scale(0.8); }
 body:not(.paused) .pp .b { opacity: 1; transform: none; }
 
 /* ───────── Pestañas ───────── */
@@ -705,27 +768,30 @@ body:not(.paused) .pp .b { opacity: 1; transform: none; }
   -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
   box-shadow: 0 -0.5px 0 var(--sep);
 }
-#tabs button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--text-2); font-size: 10.5px; font-weight: 500; transition: color 0.18s, transform 0.35s var(--out); }
+#tabs button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--text-2); font-size: 10.5px; font-weight: 500; }
 #tabs button { position: relative; }
 #tabs button.on { color: var(--accent-ink); }
-/* La pastilla va de una pestaña a otra y se estira por el camino; con el dedo, lo acompaña (--t: dónde está; --wide: cuánto se estira) */
+/* La pastilla va de una pestaña a otra; con el dedo, lo acompaña (--t: dónde está) */
 .tab-pill {
   --col: min(150px, calc((100vw - var(--safe-left) - var(--safe-right)) / 3));
   position: absolute; top: 4px; left: calc(50% - 38px); width: 76px; height: 42px; border-radius: 21px; background: var(--accent-ink); opacity: 0.13;
-  transform: translateX(calc((var(--t, 0) - 1) * var(--col))) scaleX(var(--wide, 1));
+  transform: translateX(calc((var(--t, 0) - 1) * var(--col)));
 }
-#tabs button.pressed { transform: scale(0.88); transition-duration: 0.08s; }
 
 /* ───────── Reproductor a pantalla completa ───────── */
 #player {
   position: fixed; inset: 0; z-index: 50; color: rgb(var(--pi)); overflow: hidden; touch-action: none;
-  visibility: hidden; pointer-events: none; background: var(--solid);
+  visibility: hidden; pointer-events: none; transform-origin: 50% 0;
   --p1: #3a2a33; --p2: #120d10;
   --pi: 255 255 255; --po: #161214; /* la tinta del reproductor y la de lo que va encima de ella */
 }
 #player.vis { visibility: visible; }
 #player.open { pointer-events: auto; }
-#player.moving { border-radius: 26px 26px 0 0; }
+.p-win, .p-pane { position: absolute; inset: 0; }
+.p-pane { background: var(--solid); }
+/* Al abrirse y cerrarse es una tarjeta: arriba la redondea la caja de fuera y abajo, la de dentro */
+#player.moving { border-radius: 24px 24px 0 0; }
+#player.moving .p-win { overflow: hidden; border-radius: 0 0 24px 24px; }
 /* Con el reproductor delante, lo de detrás no se dibuja */
 body.player-full #app, body.player-full #mini, body.player-full #tabs { visibility: hidden; }
 .p-bg { position: absolute; inset: 0; overflow: hidden; isolation: isolate; background: linear-gradient(180deg, var(--p1), var(--p2) 78%); }
@@ -753,6 +819,7 @@ body.player-full #app, body.player-full #mini, body.player-full #tabs { visibili
 .p-context { font-size: 13px; font-weight: 600; text-align: center; opacity: 0.88; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
 .p-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; position: relative; }
 .p-art { width: min(100%, 44vh, 440px); aspect-ratio: 1; }
+.p-art, .p-compact-art { transform-origin: 0 0; } /* se miden desde la esquina (LOOK.art en app.js) */
 .p-art-in, .p-slide { position: relative; width: 100%; height: 100%; }
 #player.paused .p-art-in { transform: scale(0.86); }
 .card { position: absolute; inset: 0; }
@@ -770,35 +837,16 @@ body.player-full #app, body.player-full #mini, body.player-full #tabs { visibili
 .p-artist { font-size: 18px; color: rgb(var(--pi) / 0.74); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; text-align: left; }
 .p-fav.on { color: rgb(var(--pi)); }
 .p-fav svg { width: 26px; height: 26px; }
-/* Las chispas del corazón y el anillo de reproducir (feel.js) */
-.spark { position: absolute; left: 50%; top: 50%; width: 8px; height: 3.5px; margin: -1.75px -4px; border-radius: 2px; background: currentColor; pointer-events: none; }
-.halo { position: absolute; inset: 0; z-index: -1; border-radius: 50%; background: rgb(var(--pi)); pointer-events: none; }
 .p-seek { margin-top: 10px; }
-/* La barra se coge desde cualquier punto; al tocarla se engorda */
+/* La barra: lo que ha sonado, lo que queda y dónde va. No se anima: solo avanza, y se puede coger desde cualquier punto */
 .sk { position: relative; height: 30px; display: grid; align-items: center; touch-action: none; cursor: pointer; }
-.sk-track { position: relative; height: 5px; border-radius: 2.5px; overflow: hidden; transition: transform 0.3s var(--out); }
-.sk.on .sk-track { transform: scaleY(2.2); }
-.sk-fill, .sk-rest { position: absolute; inset: 0; will-change: transform; }
-.sk-fill { background: rgb(var(--pi) / 0.92); transform: translateX(-100%); opacity: 0; transition: opacity 0.2s; }
-.sk-rest { background: rgb(var(--pi) / 0.24); }
-/* La onda avanza a treinta pasos por segundo: se ve igual de fluida que a ciento veinte y gasta la cuarta parte */
-.sk-wave { position: absolute; left: 0; right: 0; top: 6px; height: 18px; overflow: hidden; transition: transform 0.45s var(--out), opacity 0.2s; }
-.sk-cut { position: absolute; inset: 0; overflow: hidden; }
-.sk-hold { position: absolute; inset: 0; }
-.sk-run { position: absolute; left: -26px; top: 0; width: 676px; height: 18px; overflow: visible; fill: none; stroke: rgb(var(--pi) / 0.95); stroke-width: 4.4; stroke-linecap: round; animation: sail 1.5s steps(45) infinite; }
-@keyframes sail { to { transform: translateX(26px); } }
+.sk-track { height: 5px; border-radius: 2.5px; overflow: hidden; background: rgb(var(--pi) / 0.24); }
+.sk-fill { display: block; height: 100%; background: rgb(var(--pi) / 0.95); transform: translateX(-100%); will-change: transform; }
 .sk-knob { position: absolute; inset: 0; pointer-events: none; }
-.sk-knob::before { content: ''; position: absolute; left: -2.5px; top: 5px; width: 5px; height: 20px; border-radius: 2.5px; background: rgb(var(--pi)); transition: transform 0.3s var(--out); }
-.sk.on .sk-knob::before { transform: scaleY(1.35); }
-/* En pausa o mientras se arrastra, la onda se queda en una raya */
-#player.paused .sk-wave, .sk.on .sk-wave, html.lite .sk-wave { transform: scaleY(0.12); opacity: 0; }
-#player.paused .sk-fill, .sk.on .sk-fill, html.lite .sk-fill { opacity: 1; }
-#player:not(.open) .sk-run, #player.paused .sk-run, .sk.on .sk-run, html.lite .sk-run { animation-play-state: paused; }
+.sk-knob::before { content: ''; position: absolute; left: -6px; top: 9px; width: 12px; height: 12px; border-radius: 50%; background: rgb(var(--pi)); }
 #seek { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
 .sk:has(#seek:focus-visible) .sk-track { outline: 2px solid rgb(var(--pi)); outline-offset: 4px; }
 .p-times { display: flex; justify-content: space-between; font-size: 12px; font-weight: 500; color: rgb(var(--pi) / 0.72); font-variant-numeric: tabular-nums; }
-.p-times span { transition: transform 0.3s var(--out), color 0.2s; }
-.sk.on + .p-times span { color: rgb(var(--pi)); transform: translateY(4px); }
 .p-controls { display: flex; align-items: center; justify-content: space-between; margin: 8px -6px 0; }
 .p-controls .icon-btn { width: 52px; height: 52px; border-radius: 26px; }
 .p-prev svg, .p-next svg { width: 36px; height: 36px; }
@@ -806,9 +854,8 @@ body.player-full #app, body.player-full #mini, body.player-full #tabs { visibili
 .p-shuffle.on svg, .p-repeat.on svg { opacity: 1; }
 #player .icon-btn::before { background: rgb(var(--pi) / 0.15); }
 #player .icon-btn.on:not(.p-fav)::before { opacity: 1; transform: none; }
-.p-play { position: relative; isolation: isolate; width: 72px; height: 72px; border-radius: 50%; background: rgb(var(--pi)); color: var(--po); display: grid; place-items: center; transition: transform 0.4s var(--out); }
+.p-play { position: relative; isolation: isolate; width: 72px; height: 72px; border-radius: 50%; background: rgb(var(--pi)); color: var(--po); display: grid; place-items: center; }
 .p-play svg { width: 32px; height: 32px; }
-.p-play.pressed { transform: scale(0.9); transition-duration: 0.09s; }
 .p-foot { display: flex; justify-content: space-between; margin: 8px -6px 0; }
 .p-foot .icon-btn { color: rgb(var(--pi) / 0.78); }
 .p-foot .icon-btn.on { color: rgb(var(--pi)); }
@@ -964,9 +1011,8 @@ html.lite .subs[data-s="foco"] .on > span { opacity: 1; }
 .subs-body .seg button { height: 34px; }
 .sheet-wrap.dark .subs-body .seg button.on, :root[data-theme="dark"] .subs-body .seg button.on { background: rgba(255, 255, 255, 0.2); }
 .subs-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; padding: 2px 16px 4px; }
-.subs-tile { --pi: 255 255 255; position: relative; height: 72px; border-radius: 12px; overflow: hidden; color: #fff; background: linear-gradient(160deg, #54405f, #261a2f); transition: transform 0.3s var(--out); }
+.subs-tile { --pi: 255 255 255; position: relative; height: 72px; border-radius: 12px; overflow: hidden; color: #fff; background: linear-gradient(160deg, #54405f, #261a2f); }
 .subs-tile:first-child { grid-column: span 2; }
-.subs-tile.pressed { transform: scale(0.95); transition-duration: 0.08s; }
 .subs-tile::after { content: ''; position: absolute; inset: 0; border-radius: 12px; pointer-events: none; }
 .subs-tile.on::after { box-shadow: inset 0 0 0 3px var(--text), inset 0 0 0 5px var(--bg-elev); }
 .mini { display: grid; align-items: center; width: 100%; height: 100%; overflow: hidden; }
@@ -999,7 +1045,10 @@ html.lite .subs[data-s="foco"] .on > span { opacity: 1; }
 /* ───────── Hojas (menús) ───────── */
 .sheet-wrap { position: fixed; inset: 0; z-index: 70; }
 .sheet-wrap.closing { pointer-events: none; }
-.sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.42); touch-action: none; }
+.sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.36); touch-action: none; }
+/* Con todas las animaciones, lo de detrás se desenfoca mientras hay algo delante */
+html.flow .sheet-backdrop, html.flow #p-shade { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+html.flow .sheet-backdrop { background: rgba(0, 0, 0, 0.26); }
 .sheet {
   position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 560px;
   max-height: 88vh; max-height: 88dvh; display: flex; flex-direction: column;
@@ -1008,7 +1057,26 @@ html.lite .subs[data-s="foco"] .on > span { opacity: 1; }
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.2);
 }
 /* Prolongación por debajo, para que no asome el fondo cuando la hoja rebota */
-.sheet::after { content: ''; position: absolute; left: 0; right: 0; top: calc(100% - 1px); height: 50vh; background: inherit; }
+.sheet:not(.pop)::after { content: ''; position: absolute; left: 0; right: 0; top: calc(100% - 1px); height: 50vh; background: inherit; }
+/* Un menú: se abre pegado a lo que se ha tocado y crece desde ahí (placePop en app.js) */
+.sheet.pop {
+  left: 0; top: 0; right: auto; bottom: auto; margin: 0; width: min(296px, calc(100vw - 24px)); padding: 0; border-radius: 18px; overflow: hidden;
+  max-height: calc(100vh - var(--safe-top) - var(--safe-bottom) - 26px); max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 26px);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3), 0 0 0 0.5px var(--sep);
+}
+.sheet.pop .sheet-head { padding: 12px 14px 11px; }
+.sheet.pop .sheet-head .art { width: 42px; height: 42px; }
+.sheet.pop .sheet-head h3 { font-size: 16px; }
+.sheet.pop .sheet-head p { font-size: 13px; }
+.sheet.pop .sheet-body { flex: 0 1 auto; padding: 4px 0 5px; }
+.sheet.pop .sheet-item { min-height: 45px; padding: 0 15px; font-size: 16px; }
+.sheet.pop .sheet-item.two { min-height: 56px; padding-top: 7px; padding-bottom: 7px; }
+/* Un aviso: en el centro */
+.sheet.alert { width: min(312px, calc(100vw - 40px)); text-align: center; }
+.sheet.alert .confirm-text { padding: 20px 20px 8px; }
+.sheet.alert .confirm-text strong { font-size: 17px; }
+.sheet.alert .actions { padding: 10px 14px 14px; }
+.sheet.alert .btn { height: 44px; padding: 0 10px; font-size: 16px; border-radius: 22px; }
 .sheet-content { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .sheet .grabber { width: 38px; height: 5px; border-radius: 3px; background: var(--fill-2); margin: 7px auto 4px; flex: none; }
 .sheet-head { display: flex; align-items: center; gap: 12px; padding: 8px 16px 12px; border-bottom: 0.5px solid var(--sep); flex: none; }
@@ -1067,23 +1135,36 @@ a.btn[aria-disabled="true"] { opacity: 0.45; }
 .f-wall { height: 46vh; aspect-ratio: var(--w) / var(--h); max-width: 100%; }
 
 /* El fondo: la hoja deja ver cómo va quedando la app */
-.sheet-wrap:has(.w-opts) .sheet-backdrop { background: transparent; }
+.sheet-wrap:has(.w-opts) .sheet-backdrop { background: transparent !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 .w-opts { display: flex; gap: 12px; padding: 12px 18px 8px; overflow-x: auto; scrollbar-width: none; scroll-padding: 0 18px; touch-action: pan-x; overscroll-behavior-x: contain; }
 .w-opts::-webkit-scrollbar { display: none; }
 .w-opt { flex: none; width: 82px; font-size: 13px; font-weight: 500; text-align: center; color: var(--text-2); }
 .w-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.w-look { position: relative; display: grid; place-items: center; height: 128px; margin-bottom: 7px; border-radius: 16px; overflow: hidden; background: var(--fill); color: var(--accent-ink); box-shadow: inset 0 0 0 0.5px var(--sep); transition: transform 0.35s var(--out); }
+.w-look { position: relative; display: grid; place-items: center; height: 128px; margin-bottom: 7px; border-radius: 16px; overflow: hidden; background: var(--fill); color: var(--accent-ink); box-shadow: inset 0 0 0 0.5px var(--sep); }
 .w-look > i, .w-look > .art { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; background-size: 100% 100%; }
 .w-look > svg { width: 28px; height: 28px; }
 .w-look::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
 .w-opt.on { color: var(--text); font-weight: 600; }
 .w-opt.on .w-look::after { box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 5.5px var(--bg-elev); }
-.w-opt.pressed .w-look { transform: perspective(420px) rotateX(calc(var(--ty, 0) * -9deg)) rotateY(calc(var(--tx, 0) * 14deg)) scale(0.95); transition-duration: 0.08s; }
+/* Los colores de un fondo, con su código, como una carta de colores */
+.sheet .group-title { margin: 20px 20px 8px; }
+.group-title.with { display: flex; justify-content: space-between; align-items: center; }
+.group-title.with button { margin: -8px -8px -8px 0; padding: 8px; font-size: 14px; font-weight: 600; color: var(--accent-ink); }
+.pal { display: flex; margin: 0 18px; border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 0.5px var(--sep); }
+.swatch { position: relative; flex: 1 1 0; min-width: 0; height: 92px; background: var(--c); color: var(--on); }
+.swatch label { position: absolute; inset: 0 0 38px; display: grid; place-items: center; overflow: hidden; cursor: pointer; }
+.swatch label svg { width: 20px; height: 20px; opacity: 0.8; }
+.swatch label input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.swatch label:focus-within { box-shadow: inset 0 0 0 2.5px var(--on); }
+.swatch .hex { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 40px; padding: 0 0 4px; border: 0; border-radius: 0; background: none; color: inherit; font-size: 16px; font-weight: 600; letter-spacing: -0.03em; text-align: center; font-variant-numeric: tabular-nums; outline: 0; }
+.swatch .hex:focus { text-decoration: underline; text-underline-offset: 4px; }
+.pal-note { margin: 8px 18px 2px; }
+@media (max-width: 379px) { .swatch .hex { letter-spacing: -0.06em; } .pal { margin: 0 12px; } }
 
 /* En el reproductor, las hojas van en oscuro */
 .sheet-wrap.dark {
-  --bg-elev: #1c1c1e; --text: #fff; --text-2: rgba(235, 235, 245, 0.62); --text-3: rgba(235, 235, 245, 0.3);
-  --fill: rgba(118, 118, 128, 0.24); --fill-2: rgba(118, 118, 128, 0.36); --sep: rgba(84, 84, 88, 0.6);
+  --bg-elev: #1e1e20; --text: #fff; --text-2: rgba(235, 235, 245, 0.72); --text-3: rgba(235, 235, 245, 0.42);
+  --fill: rgba(124, 124, 138, 0.3); --fill-2: rgba(124, 124, 138, 0.44); --sep: rgba(110, 110, 118, 0.5);
   --bg: #000; --accent-ink: var(--accent-dark, #ff7aa0);
   color-scheme: dark;
 }
@@ -1149,7 +1230,6 @@ body { padding-left: var(--safe-left); padding-right: var(--safe-right); }
   .mini-title { font-size: 14px; }
   .mini-artist { font-size: 12px; }
   .shelf { grid-auto-columns: 18%; }
-  .boot-shelf { grid-template-columns: repeat(6, 18%); padding-top: 40px; }
   .large-title { font-size: 28px; margin-bottom: 10px; }
   .hero .cover { width: min(40vh, 170px); margin: 2px auto 12px; }
 
@@ -1185,54 +1265,29 @@ body { padding-left: var(--safe-left); padding-right: var(--safe-right); }
   .subs-box { height: auto; margin: 10px 4px 4px 16px; }
 }
 
-/* ───────── Movimiento al deslizar ─────────
-   Todo pegado al dedo: lo que entra por abajo se asienta, lo que se va por arriba se encoge, los mosaicos se despliegan, los abanicos se
-   abren y las estanterías giran. Lo mueve el propio navegador con el deslizamiento, sin JavaScript y sin tocar el hilo principal. En iPhone eso
-   es así desde iOS 26.4 (la misma versión que trajo grid-lanes); con las anteriores daría tirones, y se hace de otra manera (arrivals, en app.js).
-   Cada efecto dura solo los píxeles del borde: en el resto de la pantalla no hay nada puesto. Se quita en Ajustes, y Onda lo quita sola si el
-   móvil va justo (html.flow, ver feelPace en app.js). */
+/* ───────── Al deslizar ─────────
+   Muy poco y pegado al dedo: lo que asoma por abajo se posa, y las cabeceras se quedan un poco atrás al irse. Lo mueve el propio navegador con el
+   deslizamiento, sin JavaScript y sin tocar el hilo principal. En iPhone eso es así desde iOS 26.4 (la misma versión que trajo grid-lanes); con las
+   anteriores daría tirones, y se hace de otra manera (arrivals, en motion.js). Solo está con las animaciones completas (html.flow), y Onda lo quita
+   sola si el móvil va justo (feelPace en app.js). Las filas de las listas no llevan nada: con cientos, deslizar costaba el doble. */
 body { --under: calc(var(--tabs-h) + var(--safe-bottom)); }
 body.has-mini { --under: calc(var(--tabs-h) + var(--safe-bottom) + var(--mini-h) + 8px); }
 @supports (animation-timeline: view()) and ((not (-webkit-touch-callout: none)) or (display: grid-lanes)) {
-  /* Las listas largas no: con cientos de filas, deslizar costaba el doble */
-  html.flow .list:not(.vc):not(.editing) > .row:nth-child(-n + 12) { animation: row-in linear, row-out linear; animation-timeline: view(block var(--bar-h) var(--under)); animation-range: cover 0px cover 74px, exit 0% exit 100%; }
-  html.flow .kind-row { animation: unfold linear, fold linear; animation-timeline: view(block var(--bar-h) var(--under)); animation-range: cover 0px cover 86px, exit 0% exit 100%; }
-  html.flow .sec-name, html.flow .section-head > h2, html.flow .group-title { animation: name-in linear; animation-timeline: view(block 0px var(--under)); animation-range: cover 0px cover 110px; }
-  html.flow .row.ranked::after { animation: grow-in linear; animation-timeline: view(block 0px var(--under)); animation-range: cover 0px cover 190px; }
-  html.flow .kind .fan .art { animation: fan-open linear; animation-timeline: view(block 0px var(--under)); animation-range: cover 0px cover 230px; }
-  html.flow .kind .word { animation: word-by linear both; animation-timeline: view(); }
-  html.flow .shelf > .tile { animation: turn-in linear, turn-out linear; animation-timeline: view(inline); animation-range: entry 0% entry 100%, exit 0% exit 100%; }
-  html.flow .pills > .pill { animation: slip-in linear, slip-out linear; animation-timeline: view(inline); animation-range: entry 0% entry 100%, exit 0% exit 100%; }
+  html.flow .kind-row, html.flow .sec-head, html.flow .section-head, html.flow .shelf { animation: rise linear; animation-timeline: view(block 0px var(--under)); animation-range: cover 0px cover 64px; }
   html.flow .page.near-top > .large-title { animation: title-away linear both; animation-timeline: scroll(root); animation-range: 0px 56px; transform-origin: 0 100%; }
   html.flow .near-top .hero > .cover { animation: cover-away linear both; animation-timeline: scroll(root); animation-range: 0px 340px; }
   html.flow .near-top .kind-hero > .k-pic, html.flow .near-top .kind-hero > .wave, html.flow .near-top .kind-hero > .word { animation: hero-back linear both; animation-timeline: scroll(root); animation-range: 0px 340px; }
-  html.flow .near-top .kind-hero > .fan > .art { animation: fan-shut linear both; animation-timeline: scroll(root); animation-range: 0px 150px; }
   html.flow .near-top .kind-hero > h1, html.flow .near-top .kind-hero > p { animation: text-away linear both; animation-timeline: scroll(root); animation-range: 20px 210px; }
   /* La pantalla que se va lleva su propio deslizamiento: el de la ventana ya es el de la que entra */
   .page.frozen { scroll-timeline: --own; }
-  html.flow .page.near-top.frozen > .large-title, html.flow .near-top.frozen .hero > .cover, html.flow .near-top.frozen .kind-hero > *, html.flow .near-top.frozen .kind-hero > .fan > .art { animation-timeline: --own; }
+  html.flow .page.near-top.frozen > .large-title, html.flow .near-top.frozen .hero > .cover, html.flow .near-top.frozen .kind-hero > * { animation-timeline: --own; }
   html.flow #wall.on .w-in { animation: wall-back linear both; animation-timeline: scroll(root); animation-range: 0px 900px; }
 }
-@keyframes row-in { from { transform: translateY(12px) scale(0.9); opacity: 0.25; } }
-@keyframes row-out { to { transform: scale(0.94); opacity: 0.3; } }
-@keyframes unfold { from { transform: perspective(700px) translateY(10px) rotateX(-52deg) scale(0.94); opacity: 0.4; } }
-@keyframes fold { to { transform: perspective(700px) rotateX(38deg) scale(0.95); opacity: 0.45; } }
-.kind-row { transform-origin: 50% 0; }
-@keyframes name-in { from { transform: translateX(-14px); opacity: 0.1; } }
-@keyframes grow-in { from { transform: scaleX(0); } }
-@keyframes fan-open { from { transform: translate(calc((1 - var(--f, 1)) * 24px), 14px) rotate(0deg); } }
-.fan > .art:first-child:not(:last-child) { --f: 0; }
-.fan > .art:nth-child(3) { --f: 2; }
-@keyframes fan-shut { to { transform: translate(calc((1 - var(--f, 1)) * 24px), 4px) rotate(0deg); } }
-@keyframes word-by { from { transform: translateX(7px); } to { transform: translateX(-12px); } }
-@keyframes turn-in { from { transform: perspective(500px) translateX(8px) rotateY(-46deg) scale(0.86); } }
-@keyframes turn-out { to { transform: perspective(500px) translateX(-8px) rotateY(46deg) scale(0.86); } }
-@keyframes slip-in { from { transform: scale(0.8); opacity: 0.4; } }
-@keyframes slip-out { to { transform: scale(0.8); opacity: 0.4; } }
-@keyframes title-away { from { transform: scale(1); opacity: 1; } to { transform: scale(0.94); opacity: 0.2; } }
-@keyframes cover-away { from { transform: translateY(0) scale(1); opacity: 1; } to { transform: translateY(70px) scale(0.72); opacity: 0.1; } }
-@keyframes hero-back { from { transform: translateY(0); } to { transform: translateY(110px); } }
-@keyframes text-away { from { transform: translateY(0); opacity: 1; } to { transform: translateY(46px); opacity: 0.05; } }
+@keyframes rise { from { transform: translateY(12px); opacity: 0.35; } }
+@keyframes title-away { from { transform: scale(1); opacity: 1; } to { transform: scale(0.96); opacity: 0.2; } }
+@keyframes cover-away { from { transform: translateY(0) scale(1); opacity: 1; } to { transform: translateY(48px) scale(0.86); opacity: 0.1; } }
+@keyframes hero-back { from { transform: translateY(0); } to { transform: translateY(70px); } }
+@keyframes text-away { from { transform: translateY(0); opacity: 1; } to { transform: translateY(30px); opacity: 0.05; } }
 @keyframes wall-back { from { transform: translateY(0); } to { transform: translateY(-4%); } }
 
 /* ───────── Menos efectos ───────── */
@@ -1246,6 +1301,4 @@ html.lite .folder-state.busy i { animation: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation: none !important; }
-  .sk-wave { display: none; }
-  .sk .sk-fill { opacity: 1; }
 }

@@ -1,9 +1,10 @@
-// walls.js — Los fondos de la app: una paleta y un dibujo.
+// walls.js — Los fondos de la app: una paleta de tres o cuatro colores y un dibujo que los reparte.
 //
 // Se pintan una vez, punto a punto, en un lienzo pequeño, y la GPU lo amplía a toda la pantalla: por eso salen suaves, como la luz detrás de
 // un cristal, y no cuestan nada al deslizar. El color se mezcla en OKLab para que entre dos tonos vivos no aparezca un gris sucio.
 
 const [W, H] = [72, 156]; // con el doble de puntos se ve igual y tarda cuatro veces más
+export const TALL = H / W;
 
 // ───────────────────────── Color ─────────────────────────
 
@@ -22,7 +23,6 @@ const toLab = (hex) => { const n = parseInt(hex.slice(1), 16); return labOf((n >
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
-const own = [0, 0, 0]; // el color propio de una capa, mientras se calcula
 const set = (c, d) => { c[0] = d[0]; c[1] = d[1]; c[2] = d[2]; return c; };
 const mix = (c, d, k) => { c[0] += (d[0] - c[0]) * k; c[1] += (d[1] - c[1]) * k; c[2] += (d[2] - c[2]) * k; };
 
@@ -38,27 +38,6 @@ const glow = (x, y, rx, ry, color, a = 1) => (c, u, v) => {
   const d = ((u - x + w) / rx) ** 2 + ((v - y + w * 0.5) / ry) ** 2;
   if (d < 1) mix(c, color, (1 - d) ** 2 * a);
 };
-// Una ola: todo lo que queda por debajo de una línea ondulada, con el lomo iluminado.
-const swell = (y, amp, freq, at, crest, deep, { soft = 0.035, a = 1, rim = 0.5, len = 0.34 } = {}) => (c, u, v) => {
-  const top = y + amp * Math.sin(TAU * (u * freq + at)) + amp * 0.42 * Math.sin(TAU * (u * freq * 2.1 + at * 1.7 + 0.2));
-  const k = smooth(top - soft, top + soft, v) * a;
-  if (!k) return;
-  const d = clamp((v - top) / len);
-  mix(set(own, crest), deep, d ** 0.7);
-  mix(c, own, k);
-  if (rim) { const e = (v - top - soft * 0.4) / (soft * 0.9); c[0] += Math.exp(-e * e) * 0.09 * rim; }
-};
-// Una aurora: el borde de abajo, vivo; hacia arriba se deshace en rayos y cambia de color.
-const curtain = (y, amp, at, low, high, a = 1, len = 0.2) => (c, u, v) => {
-  const line = y + amp * Math.sin(TAU * (u * 0.62 + at)) + amp * 0.46 * Math.sin(TAU * (u * 1.5 + at * 2.3)) + amp * 0.12 * Math.sin(TAU * (u * 3.7 + at));
-  const d = line - v; // cuánto queda por encima del borde
-  const x = u + d * 0.16;
-  const rays = 0.76 + 0.15 * Math.sin(TAU * (x * 6.3 + 0.4 * Math.sin(TAU * (x * 1.7 + at)))) + 0.09 * Math.sin(TAU * (x * 14.3 + at * 5));
-  const k = (d < 0 ? Math.exp(-((d / 0.036) ** 2)) : Math.exp(-((d / (len * (0.5 + 0.9 * rays))) ** 1.35))) * (0.55 + 0.6 * (rays - 0.5));
-  if (k < 0.004) return;
-  mix(set(own, low), high, smooth(0.02, len * 1.5, d));
-  mix(c, own, clamp(k * a * 1.5));
-};
 // Anillos que se abren desde un punto, como el sonido.
 const rings = (x, y, n, color, a = 0.5, far = 1.5) => (c, u, v) => {
   const r = Math.hypot(u - x, (v - y) * ratio);
@@ -69,41 +48,47 @@ const disc = (x, y, r, color, a = 1, soft = 0.04) => (c, u, v) => {
   const d = Math.hypot(u - x, (v - y) * ratio);
   if (d < r * 3.2) { mix(c, color, (1 - smooth(r - soft, r + soft, d)) * a); mix(c, color, Math.exp(-((d / (r * 1.7)) ** 2)) * 0.5 * a); }
 };
-// Las siete barras del logo, como un ecualizador encendido que sube desde abajo.
-const LOGO = [0.42, 0.66, 0.9, 0.72, 1, 0.78, 0.52];
-const bars = (tall, up, down, a = 1) => (c, u, v) => {
-  let k = 0;
-  let top = 1;
-  for (let i = 0; i < 7; i++) {
-    const dx = (u - (i + 0.5) / 7) / 0.047;
-    const h = 1 - LOGO[i] * tall;
-    const side = Math.exp(-((dx * dx) ** 1.5));
-    const g = side * smooth(h - 0.03, h + 0.035, v) + 0.2 * Math.exp(-(dx * dx) * 0.16) * smooth(h - 0.16, h + 0.12, v);
-    if (g > k) { k = g; top = h; }
-  }
-  mix(set(own, up), down, smooth(top, 1.02, v));
-  mix(c, own, clamp(k * a) * (1 - 0.42 * smooth(top, 1.1, v)));
+// Un degradado que sigue una forma. at: por dónde del recorrido va cada punto. stops: en qué sitio del recorrido está cada color, de menor a
+// mayor; sin color (null), se queda el oscuro de base.
+const ramp = (at, ...stops) => (c, u, v) => {
+  const t = at(u, v);
+  let i = 0;
+  while (i < stops.length && t > stops[i][0]) i++;
+  const [a, b] = [stops[Math.max(0, i - 1)], stops[Math.min(stops.length - 1, i)]];
+  const k = a === b ? 0 : smooth(a[0], b[0], t);
+  if (a[1] && b[1]) mix(set(c, a[1]), b[1], k); else if (a[1]) mix(c, a[1], 1 - k); else if (b[1]) mix(c, b[1], k);
 };
+const from = (x, y) => (u, v) => Math.hypot(u - x, (v - y) * ratio); // en círculo, desde un punto
 
 // ───────────────────────── La colección ─────────────────────────
-// ink: el color con el que se tiñen los botones, los iconos y los títulos. d: el dibujo, con los colores ya preparados (b, el de base).
+// Cada fondo es una lista de tres o cuatro colores y un dibujo que los reparte; los colores se pueden cambiar en la app. dark: el tono oscuro
+// de base (cuánta luz tiene y cuánto color toma de la paleta). ink: cuál de los colores se llevan los botones, los iconos y los títulos.
 
 const LIST = [
-  ['aurora', 'Aurora', '#1fbf92', ['#050f16', '#22e0a0', '#17a9b8', '#8257ff', '#123a86'], ([, g, t, v, b]) => [glow(0.4, 0, 1.5, 0.5, b, 0.8), curtain(0.3, 0.05, 0.12, t, v, 0.7, 0.2), curtain(0.47, 0.06, 0.62, g, v, 0.95, 0.24), curtain(0.62, 0.04, 0.3, g, t, 0.4, 0.13), glow(0.7, 1.02, 1.3, 0.3, t, 0.32)]],
-  ['atardecer', 'Atardecer', '#ff6a4d', ['#1c0c1e', '#ff8a3d', '#ff4474', '#8d3fd6', '#ffab80'], ([, o, p, v, y]) => [glow(0.5, 0.02, 1.4, 0.5, v, 0.75), glow(0.5, 0.3, 1.2, 0.34, p, 0.9), glow(0.56, 0.4, 0.95, 0.2, o, 0.95), disc(0.62, 0.335, 0.13, y, 0.95), swell(0.47, 0.012, 1.1, 0.1, p, v, { a: 0.92, len: 0.2 }), swell(0.6, 0.02, 0.9, 0.55, p, v, { a: 0.75, rim: 0.7, len: 0.26 }), swell(0.75, 0.026, 0.8, 0.2, v, [0.2, 0.05, -0.05], { a: 0.95, len: 0.3 })]],
-  ['oceano', 'Océano', '#1b9bf0', ['#04121f', '#1b9bff', '#11c4d4', '#0b50c4', '#5fe9d6'], ([, s, t, d, f]) => [glow(0.8, 0, 1.1, 0.34, s, 0.8), glow(0.1, 0.1, 0.8, 0.26, t, 0.6), swell(0.24, 0.03, 0.9, 0.15, t, d, { a: 0.62, len: 0.3 }), swell(0.4, 0.034, 0.8, 0.62, s, d, { a: 0.78, len: 0.3 }), swell(0.57, 0.032, 1.0, 0.33, f, s, { a: 0.5, rim: 0.9, len: 0.2 }), swell(0.7, 0.036, 0.75, 0.9, s, [0.24, -0.02, -0.12], { a: 0.95, len: 0.36 })]],
-  ['neon', 'Neón', '#f03bd2', ['#0b0719', '#ff2fd2', '#1ccfff', '#7a35ff', '#2c62ff'], ([, m, c, v, b]) => [glow(0.1, 0, 1.1, 0.36, v, 0.8), glow(1, 0.12, 0.8, 0.26, m, 0.4), glow(0.5, 1, 1.2, 0.5, b, 0.6), bars(0.74, m, c, 0.86)]],
-  ['lava', 'Lava', '#ff5230', ['#160606', '#ff4a24', '#ff9a1f', '#b0082a', '#ffd35a'], ([, r, o, g, y]) => [glow(0.15, 0.04, 0.95, 0.3, g, 0.95), glow(0.95, 0.2, 0.7, 0.24, r, 0.9), glow(0.98, 0.16, 0.34, 0.12, o, 0.7), glow(0, 0.56, 0.72, 0.26, r, 0.9), glow(-0.02, 0.6, 0.36, 0.12, y, 0.6), glow(0.85, 0.96, 1, 0.34, o, 0.8), glow(0.6, 1.03, 0.5, 0.14, y, 0.6)]],
-  ['bosque', 'Bosque', '#43b25d', ['#07130c', '#37b765', '#a3d65c', '#0f7d62', '#e0e58a'], ([, g, l, t, y]) => [glow(0.75, 0.04, 1.1, 0.36, l, 0.65), glow(0.2, 0, 0.7, 0.2, y, 0.4), swell(0.24, 0.035, 0.7, 0.3, l, t, { a: 0.4, soft: 0.06, len: 0.24 }), swell(0.38, 0.04, 0.85, 0.75, g, t, { a: 0.65, soft: 0.045, len: 0.26 }), swell(0.55, 0.036, 0.7, 0.15, g, [0.3, -0.06, 0.02], { a: 0.85, len: 0.26 }), swell(0.74, 0.04, 0.9, 0.55, t, [0.17, -0.03, 0.01], { a: 0.95, len: 0.26 })]],
-  ['medianoche', 'Medianoche', '#7c80ff', ['#070920', '#4448ff', '#8f7dff', '#1f2f9c', '#c4bcff'], ([, i, v, n, m]) => [glow(0.5, 0.05, 1.5, 0.6, n, 0.95), glow(0.62, 0.12, 1, 0.38, i, 0.7), rings(0.615, 0.098, 3.1, v, 0.6, 1.8), disc(0.615, 0.098, 0.062, m, 0.9, 0.025), glow(0.05, 0.95, 1, 0.36, v, 0.5)]],
-  ['caramelo', 'Caramelo', '#f26ab0', ['#43205c', '#ff7cc2', '#ff9e78', '#a77bff', '#5fb8ff'], ([, p, m, l, s]) => [glow(0, 0.02, 1.15, 0.38, p, 0.92), glow(1.02, 0.2, 0.95, 0.32, l, 0.92), glow(-0.02, 0.47, 0.9, 0.26, s, 0.8), glow(1, 0.63, 0.98, 0.3, m, 0.92), glow(0.05, 0.98, 1.15, 0.34, l, 0.8), glow(0.85, 1.03, 0.75, 0.2, p, 0.85)]],
-  ['miel', 'Miel', '#e59a20', ['#160d04', '#ffb02e', '#ff7f1e', '#a9581a', '#ffe190'], ([, a, o, b, y]) => [glow(0.1, 0, 1.2, 0.46, b, 0.95), glow(0, 0.02, 0.7, 0.26, a, 0.85), rings(0.02, 0.02, 3.4, y, 0.55, 2.3), glow(1, 0.9, 1.1, 0.42, o, 0.7), glow(0.95, 1, 0.6, 0.2, a, 0.7)]],
-  ['grafito', 'Grafito', '', ['#0c0e11', '#7d8a9c', '#4a5567', '#2f3745', '#b9c4d2'], ([, a, b, c, d]) => [glow(0.9, 0, 1.2, 0.42, b, 0.9), glow(0.1, 0.06, 0.6, 0.2, a, 0.6), swell(0.34, 0.04, 0.7, 0.2, a, c, { a: 0.45, soft: 0.05, len: 0.26 }), swell(0.52, 0.045, 0.8, 0.7, b, c, { a: 0.7, len: 0.3 }), swell(0.72, 0.04, 0.65, 0.4, d, c, { a: 0.35, rim: 1, len: 0.2 })]],
+  ['orbita', 'Órbita', ['#1f4bff', '#fff0dc', '#ff8f2b', '#e8382c'], { dark: [0.12, 0.1], ink: 2 }, ([a, b, c, d]) => [ramp(from(0.02, -0.14), [1.16, null], [1.42, a], [1.66, b], [1.9, c], [2.26, d], [2.95, null])]],
+  ['lava', 'Lava', ['#ff4a24', '#ff9a1f', '#b0082a', '#ffd35a'], { dark: [0.155, 0.22], ink: 0 }, ([r, o, g, y]) => [glow(0.15, 0.04, 0.95, 0.3, g, 0.95), glow(0.95, 0.2, 0.7, 0.24, r, 0.9), glow(0.98, 0.16, 0.34, 0.12, o, 0.7), glow(0, 0.56, 0.72, 0.26, r, 0.9), glow(-0.02, 0.6, 0.36, 0.12, y, 0.6), glow(0.85, 0.96, 1, 0.34, o, 0.8), glow(0.6, 1.03, 0.5, 0.14, y, 0.6)]],
+  ['caramelo', 'Caramelo', ['#ff7cc2', '#ff9e78', '#a77bff', '#5fb8ff'], { dark: [0.32, 1.3], ink: 0 }, ([p, m, l, s]) => [glow(0, 0.02, 1.15, 0.38, p, 0.92), glow(1.02, 0.2, 0.95, 0.32, l, 0.92), glow(-0.02, 0.47, 0.9, 0.26, s, 0.8), glow(1, 0.63, 0.98, 0.3, m, 0.92), glow(0.05, 0.98, 1.15, 0.34, l, 0.8), glow(0.85, 1.03, 0.75, 0.2, p, 0.85)]],
+  ['medianoche', 'Medianoche', ['#4448ff', '#8f7dff', '#1f2f9c', '#c4bcff'], { dark: [0.14, 0.28], ink: 0, round: true }, ([i, v, n, m]) => [glow(0.5, 0.05, 1.5, 0.6, n, 0.95), glow(0.62, 0.12, 1, 0.38, i, 0.7), rings(0.615, 0.098, 3.1, v, 0.6, 1.8), disc(0.615, 0.098, 0.062, m, 0.9, 0.025), glow(0.05, 0.95, 1, 0.36, v, 0.5)]],
+  ['glaciar', 'Glaciar', ['#e8f7ff', '#4cc3ff', '#2352ff', '#6a3dff'], { dark: [0.12, 0.2], ink: 1 }, ([a, b, c, d]) => [ramp(from(1.12, -0.1), [0.2, a], [0.72, b], [1.14, c], [1.62, d], [2.2, null]), glow(-0.05, 1.04, 0.95, 0.26, c, 0.75)]],
+  ['jade', 'Jade', ['#0b7f78', '#19d3a2', '#d8ffc9', '#1668e8'], { dark: [0.13, 0.3], ink: 1 }, ([a, b, c, d]) => [ramp((u, v) => v + 0.085 * Math.sin(TAU * (u * 0.7 + 0.08)) + 0.1 * u, [0.1, null], [0.32, a], [0.48, b], [0.58, c], [0.7, b], [0.9, d], [1.22, null])]],
+  ['flamenco', 'Flamenco', ['#ffe6d2', '#ff9b7d', '#ff3f86', '#7b2cf0'], { dark: [0.13, 0.2], ink: 2 }, ([a, b, c, d]) => [ramp(from(0.5, 1.2), [0.42, a], [0.78, b], [1.16, c], [1.64, d], [2.24, null])]],
+  ['uva', 'Uva', ['#ff5cc8', '#8a2be8', '#ff8a3c'], { dark: [0.13, 0.25], ink: 0 }, ([a, b, c]) => [ramp(from(-0.08, -0.06), [0.1, a], [0.86, b], [1.42, null]), ramp(from(1.12, 1.08), [0.1, c], [0.5, a], [1, b], [1.56, null])]],
+  ['arena', 'Arena', ['#f6e6cf', '#dba36a', '#a9552f'], { dark: [0.15, 0.2], ink: 1 }, ([a, b, c]) => [ramp((u, v) => v * 0.92 + (1 - u) * 0.3, [0.12, null], [0.4, c], [0.58, b], [0.7, a], [0.82, b], [1, c], [1.24, null])]],
 ];
-export const WALLS = new Map(LIST.map(([id, name, ink, colors, d]) => [id, { id, name, ink, colors, d }]));
+export const WALLS = new Map(LIST.map(([id, name, colors, look, d]) => [id, { id, name, colors, ...look, d }]));
 
-// Cuatro luces en las esquinas, con los colores que se le den.
-const lights = (colors) => ({ colors: ['#000000', ...colors], d: ([, a, b, c, e]) => [glow(0, 0, 1.02, 0.36, a, 1), glow(1, 0.17, 0.98, 0.36, b, 1), glow(0, 0.66, 1.02, 0.34, c, 1), glow(1, 1, 1.15, 0.38, e, 1)] });
+// «Tus colores»: cuatro luces en las esquinas, sobre negro.
+const LIGHTS = { colors: ['#d42281', '#7622c8', '#ce4700', '#017d9f'], dark: [0, 0], ink: 0, d: ([a, b, c, e]) => [glow(0, 0, 1.02, 0.36, a, 1), glow(1, 0.17, 0.98, 0.36, b, 1), glow(0, 0.66, 1.02, 0.34, c, 1), glow(1, 1, 1.15, 0.38, e, 1)] };
+const designOf = (kind) => WALLS.get(kind) || LIGHTS;
+export const wallPalette = (kind) => designOf(kind).colors;
+
+// El color que da nombre al fondo en el resto de la app. Si justo ese es un gris, el más vivo de los otros; si lo son todos, ninguno.
+export function wallColor(kind, colors) {
+  const vivid = (hex) => { const [, a, b] = toLab(hex); return Math.hypot(a, b); };
+  const own = colors[designOf(kind).ink] || colors[0];
+  const best = vivid(own) > 0.06 ? own : colors.reduce((x, y) => (vivid(y) > vivid(x) ? y : x));
+  return vivid(best) > 0.03 ? best : '';
+}
 
 // ───────────────────────── Pintar ─────────────────────────
 
@@ -111,33 +96,72 @@ const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), { wid
 // Un ruido mínimo, siempre el mismo: en los tonos oscuros evita que se noten escalones de color.
 const NOISE = Float32Array.from({ length: 997 }, (_, i) => { const v = Math.sin(i * 12.9898) * 43758.5453; return v - Math.floor(v) - 0.5; });
 
-// Con el tema oscuro van vivos sobre negro; con el claro, como acuarelas: lo oscuro pasa a blanco y lo vivo, a un tono claro de lo mismo.
-function toPaper(c, dim) {
-  const vivid = Math.hypot(c[1], c[2]);
-  const k = clamp(vivid / 0.19 + (c[0] - dim) * 0.22);
-  c[0] = 0.985 - k * (0.085 + 0.08 * clamp(-c[2] * 6)) - clamp(c[0] - dim - 0.06) * 0.3 * clamp(1 - vivid / 0.07); // los grises, por su luz
-  const s = 0.6 * clamp(k * 1.25);
-  c[1] *= s;
-  c[2] *= s;
-}
-function put(d, i, c, n) {
+// Cuánta luz puede llevar el fondo para que lo de encima se lea, de 0 a 1 (poco, normal y mucho): con el tema oscuro, como mucho; con el claro,
+// lo que le puede faltar para ser blanco. Arriba, donde solo va el título, un poco más (TOP).
+export const LET = { dark: [0.19, 0.3, 0.4], light: [0.1, 0.2, 0.31] };
+const TOP = 0.13;
+
+const lumOf = (c) => {
   const l = (c[0] + 0.3963377774 * c[1] + 0.2158037573 * c[2]) ** 3;
   const m = (c[0] - 0.1055613458 * c[1] - 0.0638541728 * c[2]) ** 3;
   const s = (c[0] - 0.0894841775 * c[1] - 1.291485548 * c[2]) ** 3;
-  d[i] = GAMMA[clamp(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) * 4096 | 0] + n;
-  d[i + 1] = GAMMA[clamp(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) * 4096 | 0] + n;
-  d[i + 2] = GAMMA[clamp(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s) * 4096 | 0] + n;
+  return 0.2126 * (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) + 0.7152 * (-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) + 0.0722 * (-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+};
+// Tema oscuro: se apaga solo lo que tiene más luz de la cuenta, y poco a poco. Un azul se queda igual de vivo; un crema, que sin luz sería un
+// gris sucio, gana color a cambio y se queda en dorado.
+function toNight(c, max) {
+  const y = Math.max(0, lumOf(c)) ** 0.4545;
+  const knee = max * 0.36;
+  if (y <= knee) return;
+  const k = ((knee + (max - knee) * (1 - Math.exp((knee - y) / (max - knee)))) / y) ** (2.2 / 3);
+  const vivid = Math.hypot(c[1], c[2]);
+  const color = vivid * k;
+  const more = vivid ? Math.max(color, Math.min(0.13, color + (1 - k) * 0.19 * smooth(0.006, 0.045, vivid))) / vivid : 0;
+  const warm = c[2] > 0 ? c[2] * 0.4 * (1 - k) * smooth(-0.03, 0.005, c[1]) * clamp(1 - c[1] / c[2]) : 0; // un amarillo con poca luz tira a verde: se lleva hacia el naranja
+  c[0] *= k; c[1] = (c[1] + warm) * more; c[2] *= more;
+}
+// Tema claro: como una acuarela. Lo oscuro pasa a blanco; lo vivo, a un tono claro de lo mismo; los cremas se quedan como son.
+function toPaper(c, dim, much) {
+  const vivid = Math.hypot(c[1], c[2]);
+  const pale = smooth(0.8, 0.97, c[0]);
+  const k = clamp(vivid / 0.19 + (c[0] - dim) * 0.22);
+  const grey = smooth(dim + 0.06, 0.5, c[0]) * (1 - smooth(0.68, 0.95, c[0])) * clamp(1 - vivid / 0.07);
+  c[0] = 0.985 - (k * (1 - pale) * (0.085 + 0.08 * clamp(-c[2] * 6)) + grey * 0.06) * much;
+  const s = Math.min(0.92, 0.6 * much) * clamp(k * 1.25) + 0.75 * pale;
+  c[1] *= s;
+  c[2] *= s;
+}
+// max y min: de esta luz no se pasa, o no se baja, sea como sea la paleta.
+function put(d, i, c, n, max = 1, min = 0) {
+  const l = (c[0] + 0.3963377774 * c[1] + 0.2158037573 * c[2]) ** 3;
+  const m = (c[0] - 0.1055613458 * c[1] - 0.0638541728 * c[2]) ** 3;
+  const s = (c[0] - 0.0894841775 * c[1] - 1.291485548 * c[2]) ** 3;
+  let r = clamp(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+  let g = clamp(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+  let b = clamp(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+  if (max < 1 || min) {
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const [hi, lo] = [max ** 2.2, min ** 2.2];
+    if (y > hi) { const k = hi / y; r *= k; g *= k; b *= k; } else if (y < lo) { const k = (lo - y) / (1 - y); r += (1 - r) * k; g += (1 - g) * k; b += (1 - b) * k; }
+  }
+  d[i] = GAMMA[r * 4096 | 0] + n;
+  d[i + 1] = GAMMA[g * 4096 | 0] + n;
+  d[i + 2] = GAMMA[b * 4096 | 0] + n;
   d[i + 3] = 255;
 }
 
-// kind: uno de la colección, o una lista de cuatro colores. lead: cuánto sigue el dibujo por encima de la pantalla (una parte de su altura);
-// se ve al tirar de ella hacia abajo.
-export function paintWall(kind, dark, { w = W, h = H, lead = 0 } = {}) {
-  const g = Array.isArray(kind) ? lights(kind) : WALLS.get(kind) || lights(['#d42281', '#7622c8', '#ce4700', '#017d9f']);
-  ratio = h / w;
-  const labs = g.colors.map(toLab);
-  const base = labs[0];
+// kind: uno de la colección, o 'colors'. colors: su paleta, si no es la suya. look: cuánto se ve (0, 1 o 2). lead: cuánto sigue el dibujo por
+// encima de la pantalla (una parte de su altura); se ve al tirar de ella hacia abajo. max: otra luz de la que no pasar. tall: la forma para la que se
+// dibuja, si luego se va a ver en otra (las muestras y los carteles enseñan el dibujo entero, aplastado).
+export function paintWall(kind, dark, { colors, look = 1, w = W, h = H, lead = 0, max = 0, tall = 0 } = {}) {
+  const g = designOf(kind);
+  ratio = (!g.round && tall) || h / w; // lo que lleva un círculo pequeño no se aplasta: se notaría
+  const labs = (colors || g.colors).map(toLab);
+  const [light, tint] = g.dark;
+  const base = [light, ...[1, 2].map((k) => (labs.reduce((n, c) => n + c[k], 0) / labs.length) * tint)];
   const layers = g.d(labs);
+  const much = [0.62, 1, 1.5][look];
+  const lim = LET[dark ? 'dark' : 'light'][look];
   const rows = Math.round(h * (1 + lead));
   const canvas = Object.assign(canvasOf(w, rows), { lead });
   const ctx = canvas.getContext('2d');
@@ -146,34 +170,16 @@ export function paintWall(kind, dark, { w = W, h = H, lead = 0 } = {}) {
   const c = [0, 0, 0];
   for (let y = 0, i = 0; y < rows; y++) {
     const v = (y + 0.5) / h - lead;
+    const most = max || lim + TOP * (1 - smooth(0.12, 0.34, v));
     for (let x = 0; x < w; x++, i += 4) {
       const u = (x + 0.5) / w;
-      c[0] = base[0]; c[1] = base[1]; c[2] = base[2];
+      set(c, base);
       for (const f of layers) f(c, u, v);
-      if (!dark) toPaper(c, base[0]);
-      put(d, i, c, NOISE[(x * 31 + y * 57) % 997] * 1.5);
+      if (dark) toNight(c, most); else toPaper(c, light, much);
+      put(d, i, c, NOISE[(x * 31 + y * 57) % 997] * 1.5, dark ? most : 1, dark ? 0 : 1 - most);
     }
   }
   ctx.putImageData(img, 0, 0);
-  return canvas;
-}
-
-// Una portada ya desenfocada (los píxeles de makeBackdrop), como fondo. Por encima de la pantalla sigue en espejo.
-export function paintCover(img, dark, { lead = 0 } = {}) {
-  const { width: w, height: h } = img;
-  const up = Math.round(h * lead);
-  const canvas = Object.assign(canvasOf(w, h + up), { lead });
-  const ctx = canvas.getContext('2d');
-  const out = ctx.createImageData(w, h + up);
-  const c = [0, 0, 0];
-  for (let i = 0; i < out.data.length; i += 4) {
-    const y = Math.floor(i / 4 / w) - up;
-    const j = ((y < 0 ? -y - 1 : y) * w + ((i / 4) % w)) * 4;
-    set(c, labOf(img.data[j], img.data[j + 1], img.data[j + 2]));
-    if (dark) { c[1] *= 1.12; c[2] *= 1.12; } else toPaper(c, 0.2);
-    put(out.data, i, c, NOISE[i % 997] * 1.5);
-  }
-  ctx.putImageData(out, 0, 0);
   return canvas;
 }
 

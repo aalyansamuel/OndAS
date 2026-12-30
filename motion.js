@@ -6,7 +6,9 @@
 
 const prefersCalm = matchMedia('(prefers-reduced-motion: reduce)');
 let lite = false;
+let plain = false;
 export const setLite = (v) => { lite = !!v; };
+export const setPlain = (v) => { plain = !!v; }; // animaciones suaves: sin escalonar ni desenfocar
 // «Reducir movimiento» del sistema, o las animaciones mínimas en Ajustes: solo fundidos cortos.
 export const calm = () => lite || prefersCalm.matches;
 
@@ -15,15 +17,18 @@ export const lerp = (a, b, p) => a + (b - a) * p;
 
 // ───────────────────────── Muelles ─────────────────────────
 
+// Todos de la misma familia: tranquilos y casi sin rebote (el 1 no rebota nada). response es, más o menos, lo que se nota que dura, en segundos.
 export const SPRING = {
-  page: { response: 0.4, damping: 1 },
-  fly: { response: 0.42, damping: 0.86 },
-  sheet: { response: 0.36, damping: 0.92 },
-  player: { response: 0.42, damping: 0.9 },
-  snap: { response: 0.3, damping: 0.86 },
+  page: { response: 0.44, damping: 1 },     // una pantalla que empuja a otra
+  fly: { response: 0.46, damping: 0.92 },   // lo que crece desde donde se ha tocado
+  menu: { response: 0.36, damping: 0.86 },  // un menú que sale de su botón
+  sheet: { response: 0.42, damping: 0.94 }, // una hoja que sube desde abajo
+  player: { response: 0.54, damping: 0.94 },
+  list: { response: 0.46, damping: 0.95 },  // cada pieza de una lista
+  press: { response: 0.34, damping: 0.68 }, // lo que se suelta tras pulsarlo
+  snap: { response: 0.34, damping: 0.92 },  // volver a su sitio
   lyric: { response: 0.62, damping: 0.94 },
   verse: { response: 0.7, damping: 1 },
-  bouncy: { response: 0.34, damping: 0.55 },
 };
 
 // x(t) es lo que falta por recorrer: empieza en 1 y acaba en 0.
@@ -42,6 +47,11 @@ export function springCurve({ response = 0.4, damping = 1, velocity = 0 } = {}) 
   let last = 0;
   for (let t = 0; t < 2; t += 1 / 60) if (Math.abs(x(t)) > 0.0012) last = t;
   return { x, T: last + 1 / 60 };
+}
+// Por dónde va un muelle a mitad de camino y a qué velocidad (en recorridos por segundo), para seguir desde ahí sin que se note.
+export function springNow(x, ms) {
+  const t = Math.max(0, ms / 1000);
+  return { p: 1 - x(t), v: (x(Math.max(0, t - 0.008)) - x(t + 0.008)) / (t < 0.008 ? t + 0.008 : 0.016) };
 }
 
 // Convierte un muelle en fotogramas. fn recibe el avance p (0 → 1, con rebote si lo hay).
@@ -94,6 +104,8 @@ export function run(el, { frames, duration }, { delay = 0, easing = 'linear' } =
 
 export function stop(el) { running.get(el)?.cancel(); }
 export const isRunning = (el) => running.has(el);
+// Por qué milésima va, con el reloj de la propia animación: si el primer fotograma tardó en salir, ese rato no cuenta. null: ya no se mueve.
+export const playhead = (el) => { const a = running.get(el); return a ? Number(a.currentTime) || 0 : null; };
 
 // Muelle sobre posición, tamaño y opacidad: spring(el, { y: [40, 0], o: [0, 1] }, SPRING.sheet)
 export function spring(el, { x = [0, 0], y = [0, 0], s = [1, 1], o = null }, opts = SPRING.snap, { delay = 0 } = {}) {
@@ -108,9 +120,10 @@ export function fade(el, from, to, ms = 180, delay = 0) {
   return run(el, { frames: [{ opacity: from }, { opacity: to }], duration: ms }, { delay, easing: 'ease-out' });
 }
 
-// Una ola que recorre la pantalla de arriba abajo: cada pieza entra un poco después que la que tiene encima. Las que no se ven, ni se tocan.
-// x, y, s, o: de dónde sale cada una. span: lo que tarda la ola en llegar abajo, en milésimas.
-export function ripple(els, { x = 0, y = 0, s = 1, o = 0, opts = SPRING.page, span = 150, wait = 0 } = {}) {
+// Escalonadas: cada pieza entra un poco después que la que tiene encima. Las que no se ven, ni se tocan.
+// x, y, s, o: de dónde sale cada una. span: lo que se retrasa la de más abajo, en milésimas.
+export function ripple(els, { x = 0, y = 0, s = 1, o = 0, opts = SPRING.list, span = 140, wait = 0 } = {}) {
+  if (plain) [x, y, s, span] = [x / 2, y / 2, 1, 0];
   const w = window.innerWidth;
   const h = window.innerHeight;
   const seen = [];
@@ -120,6 +133,18 @@ export function ripple(els, { x = 0, y = 0, s = 1, o = 0, opts = SPRING.page, sp
   }
   const k = sample(opts, (p) => ({ transform: tf(x * (1 - p), y * (1 - p), lerp(s, 1, p)), opacity: clamp(lerp(o, 1, p * 1.3)) }));
   return Promise.all(seen.map(([el, delay]) => run(el, k, { delay })));
+}
+
+// Lo que el CSS hace con animation-timeline (ver «Al deslizar» en styles.css), para los navegadores que aún no lo llevan: el iPhone, hasta iOS
+// 26.4. Lo que asoma por abajo al deslizar se posa. can: si ahora se está deslizando hacia abajo.
+const COMES = '.kind-row, .sec-head, .section-head, .shelf';
+export function arrivals(can) {
+  const made = sample(SPRING.list, (p) => ({ transform: tf(0, 12 * (1 - p)), opacity: clamp(lerp(0.35, 1, p * 1.3)) }));
+  const io = new IntersectionObserver((list) => {
+    if (!can()) return;
+    for (const { target, isIntersecting, boundingClientRect: r } of list) if (isIntersecting && r.top > window.innerHeight * 0.55) run(target, made);
+  }, { rootMargin: '0px 0px -84px 0px' });
+  return (root) => { for (const el of root.querySelectorAll(COMES)) if (!el._comes) { el._comes = true; io.observe(el); } };
 }
 
 // El elemento ya está en su sitio final: se anima desde el hueco que ocupaba antes.
@@ -270,9 +295,10 @@ export function sideways(el, { can, start, move, end }) {
 }
 
 // ───────────────────────── Pulsación ─────────────────────────
-// Como en una app nativa: lo que tocas responde al momento, pero no parpadea si solo estabas deslizando la lista.
+// Como en una app nativa: lo que tocas se encoge un poco al momento y, al soltarlo, un muelle lo devuelve a su tamaño. No parpadea si solo
+// estabas deslizando la lista.
 
-export function pressFeedback(root, { selector, onLongPress, longSelector, tilts }) {
+export function pressFeedback(root, { selector, onLongPress, longSelector }) {
   let el = null;
   let x = 0;
   let y = 0;
@@ -281,8 +307,14 @@ export function pressFeedback(root, { selector, onLongPress, longSelector, tilts
   let longTimer = 0;
   let long = false;
   const still = () => Math.abs(window.scrollY - sy) < 3; // en un móvil lento, el aviso de que el dedo se mueve puede llegar después que el de pulsación larga
-  // Al soltar, el resaltado se va con suavidad. La transición solo está puesta en ese momento.
-  const letGo = (e) => { e.classList.add('let-go'); e.classList.remove('pressed'); setTimeout(() => e.classList.remove('let-go'), 420); };
+  // Al soltar, el resaltado se va con suavidad (la transición solo está puesta en ese momento) y el tamaño vuelve desde donde estuviera.
+  const letGo = (e) => {
+    const { s } = offsetNow(e);
+    e.classList.add('let-go');
+    e.classList.remove('pressed');
+    if (s < 0.998 && s > 0.5 && !calm()) run(e, sample(SPRING.press, (p) => ({ transform: `scale(${lerp(s, 1, p).toFixed(4)})` })));
+    setTimeout(() => e.classList.remove('let-go'), 420);
+  };
   const release = () => {
     clearTimeout(showTimer);
     clearTimeout(longTimer);
@@ -301,11 +333,6 @@ export function pressFeedback(root, { selector, onLongPress, longSelector, tilts
     y = ev.touches[0].clientY;
     sy = window.scrollY;
     const scrolls = target.matches('.row, .tile, .cell, .sheet-item, .kind, .pill, .sec-head button, .w-opt');
-    if (target.matches(tilts)) { // las fichas se hunden por donde se tocan (ver .pressed en el CSS): --tx y --ty van de -1 a 1 desde el centro
-      const r = target.getBoundingClientRect();
-      target.style.setProperty('--tx', (((x - r.left) / r.width) * 2 - 1).toFixed(2));
-      target.style.setProperty('--ty', (((y - r.top) / r.height) * 2 - 1).toFixed(2));
-    }
     showTimer = setTimeout(() => { if (still()) el?.classList.add('pressed'); }, scrolls ? 55 : 0);
     const holder = longSelector && ev.target.closest?.(longSelector);
     if (holder && !ev.target.closest('.more, .reorder')) {
