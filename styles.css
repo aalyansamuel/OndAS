@@ -494,7 +494,8 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .halves { margin: 2px 16px 12px; }
 .halves button { height: 32px; }
 .halves small { margin-left: 6px; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.halves .on small { color: inherit; font-weight: 500; }
+.halves .on small, .walled .halves small { color: inherit; }
+.halves .on small { font-weight: 500; }
 .half-note { margin: 0 16px 10px; }
 .tip { display: flex; align-items: center; gap: 12px; width: calc(100% - 32px); margin: 4px 16px 14px; padding: 11px 12px 11px 14px; border-radius: 14px; background: var(--bg-2); font-size: 15px; font-weight: 600; text-align: left; }
 .tip svg { width: 20px; height: 20px; color: var(--accent-ink); }

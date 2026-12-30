@@ -637,25 +637,35 @@ function lumOf(h, s, l) {
 }
 function litTo(h, s, l, way, lum) { while (l > 10 && l < 90 && (lumOf(h, s, l) - lum) * way < 0) l += way; return l; }
 
+// Qué fondo es, para saber si lo guardado para el arranque es suyo.
+const wallMark = () => { const { kind, look, soft } = S.settings.wall; return [kind, look, kind === 'photo' ? `${S.pics.wall?.a}${soft ? '|soft' : ''}` : palette(kind)].join('|'); };
+let tinted = null; // con qué apariencia están puestos los colores: true, la oscura
+
 // El color de los botones, los iconos y los títulos: el del fondo y, si no hay, el de la carátula que suena.
 function tintApp() {
   const color = (wallOn() && wallInk()) || currentColor; // en un fondo gris, el color lo pone la canción
   const root = document.documentElement.style;
-  const [h, s] = color ? hexToHsl(color) : [336, 0];
-  if (!color || s < 14) for (const k of ['--accent', '--accent-ink', '--accent-dark']) root.removeProperty(k);
+  let [h, s] = color ? hexToHsl(color) : [0, 0];
+  if (s < 14 && wallOn()) [h, s] = [339, 66]; // ni el fondo ni la canción tienen color: el de Onda, pero con la luz que pide ese fondo
+  if (s < 14) for (const k of ['--accent', '--accent-ink', '--accent-dark']) root.removeProperty(k);
   else {
     // La luz se ajusta hasta que se lee bien: el blanco sobre los botones y, según el tema, el color sobre blanco o sobre negro. Con un fondo
     // detrás hace falta más, y más cuanto más se ve.
     const sat = Math.max(46, Math.min(82, s));
     const yellowish = h > 38 && h < 190;
-    const [need, most] = wallOn() ? [[0.36, 0.11], [0.5, 0.074], [0.7, 0.044]][S.settings.wall.look ?? 1] : [0.3, 0.13];
+    const [need, most] = wallOn() ? [[0.36, 0.11], [0.5, 0.074], [0.81, 0.044]][S.settings.wall.look ?? 1] : [0.3, 0.13];
     root.setProperty('--accent', `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 35 : 47, -1, 0.183)}%)`);
     const light = `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 56 : 68, 1, need)}%)`;
     root.setProperty('--accent-dark', light); // el de los menús que salen sobre el reproductor, siempre oscuros
     root.setProperty('--accent-ink', isDark() ? light : `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 29 : 41, -1, most)}%)`);
   }
-  // index.html lo pone al abrir, antes de cargar nada, para que la app salga ya de su color.
-  try { localStorage.setItem('onda-look', wallOn() ? JSON.stringify({ dark: isDark(), css: root.cssText }) : ''); } catch { /* sin localStorage */ }
+  tinted = isDark();
+  // index.html lo pone al abrir, antes de cargar nada, para que la app salga ya de su color. De cada fondo se guardan las dos apariencias.
+  try {
+    const of = wallOn() ? wallMark() : '';
+    const old = JSON.parse(localStorage.getItem('onda-look') || 'null');
+    localStorage.setItem('onda-look', of ? JSON.stringify({ ...(old?.of === of && old), of, [tinted ? 'dark' : 'light']: root.cssText }) : '');
+  } catch { /* sin localStorage */ }
   updateThemeColor();
 }
 
@@ -8653,7 +8663,11 @@ function wireEvents() {
     autoImport();
   });
   window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); diary.flush(); markAI(''); markVz(''); });
-  darkMQ.addEventListener?.('change', () => { applyColors(currentColor); if (wallOn()) applyWall().catch((e) => console.warn(e)); });
+  // Al dejar la app en segundo plano, el iPhone la pone un instante en claro y en oscuro para hacerle fotos. Mientras no se ve no se hace caso, y al
+  // volver se mira si de verdad ha cambiado.
+  const onScheme = () => { if (!document.hidden && isDark() !== tinted) applyTheme(); };
+  darkMQ.addEventListener?.('change', onScheme);
+  document.addEventListener('visibilitychange', onScheme);
   let resizeTimer = 0;
   let width = window.innerWidth;
   window.addEventListener('resize', () => {

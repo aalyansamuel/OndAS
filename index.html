@@ -34,8 +34,9 @@
   // Antes de cargar nada: el tema y, si hay un fondo puesto, sus colores.
   try {
     var root = document.documentElement, theme = JSON.parse(localStorage.getItem('onda-theme') || '"auto"'), look = JSON.parse(localStorage.getItem('onda-look') || 'null');
+    var css = look && look[theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'];
     root.dataset.theme = theme;
-    if (look && look.dark === (theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches))) { root.style.cssText = look.css; root.classList.add('walled'); }
+    if (typeof css === 'string') { root.style.cssText = css; root.classList.add('walled'); }
   } catch (e) {}
 </script>
 <script defer src="db-schema.js"></script>
