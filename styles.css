@@ -122,9 +122,11 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 @keyframes az-in { from { opacity: 0; } }
 /* La pantalla que sale se queda congelada en su sitio mientras entra la otra */
 .page.frozen { position: fixed; inset: 0 var(--safe-right) 0 var(--safe-left); margin: 0 auto; max-width: 760px; min-height: 0; overflow: hidden; pointer-events: none; }
-#shade, #p-shade { position: fixed; inset: 0; background: #000; pointer-events: none; }
+#shade, #p-shade, #p-blur { position: fixed; inset: 0; background: #000; pointer-events: none; }
 #shade { z-index: 2; }
 #p-shade { z-index: 45; background: rgba(0, 0, 0, 0.42); }
+/* Desenfoca solo lo que queda a la vista por encima del reproductor: va pegado a su borde. Con toda la pantalla, costaba el doble de fotogramas */
+#p-blur { z-index: 45; background: none; }
 .flyer { position: fixed !important; z-index: 26; margin: 0 !important; pointer-events: none; max-width: none !important; }
 .row.flyer { background: var(--bg); }
 /* Una ficha que crece hasta ser una cabecera (tileWay): la caja de color y, aparte, lo que lleva escrito */
@@ -1047,7 +1049,7 @@ html.lite .subs[data-s="foco"] .on > span { opacity: 1; }
 .sheet-wrap.closing { pointer-events: none; }
 .sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.36); touch-action: none; }
 /* Con todas las animaciones, lo de detrás se desenfoca mientras hay algo delante */
-html.flow .sheet-backdrop, html.flow #p-shade { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+html.flow .sheet-backdrop, #p-blur { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 html.flow .sheet-backdrop { background: rgba(0, 0, 0, 0.26); }
 .sheet {
   position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 560px;

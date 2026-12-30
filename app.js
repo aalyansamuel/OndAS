@@ -5967,6 +5967,7 @@ function paintSeek(p, d) {
 
 const PM = { p: 0, geo: null, run: null };
 const pShade = $('#p-shade');
+const pBlur = $('#p-blur');
 const pWin = $('.p-win');
 const pPane = $('.p-pane');
 
@@ -5978,6 +5979,8 @@ const LOOK = {
   ui: (p) => ({ opacity: clamp((p - 0.4) / 0.5) }),
   bg: (p) => ({ opacity: clamp(p * 3) }),
   shade: (p) => ({ opacity: clamp(p) }),
+  // Lo de detrás, desenfocado: llega hasta un poco más abajo del borde de arriba. Al final ya no se nota y se aparta, que es lo que más gasta.
+  blur: (p, g) => (p < 0.06 ? { transform: tf(0, -2 * g.h), opacity: 0 } : { transform: tf(0, g.y * (1 - clamp(p)) + 64 - g.h), opacity: clamp((p - 0.06) / 0.94) }),
 };
 
 // x, y, s y cut: cómo hay que mover, encoger y recortar la pantalla para que sea la barra. ax, ay y k: lo mismo con la portada, contado ya
@@ -5985,7 +5988,7 @@ const LOOK = {
 function measurePlayer() {
   const art = lyricsMode ? $('.p-compact-art') : $('.p-art');
   const [w, h] = [pl.offsetWidth, pl.offsetHeight];
-  if (mini.hidden) return { art, x: 0, y: h, s: 1, cut: 0, ax: 0, ay: 0, k: 1 };
+  if (mini.hidden) return { art, h, x: 0, y: h, s: 1, cut: 0, ax: 0, ay: 0, k: 1 };
   const a = art.getBoundingClientRect();
   const m = mini.getBoundingClientRect();
   const ma = $('.mini-art').getBoundingClientRect();
@@ -5994,14 +5997,14 @@ function measurePlayer() {
   const inner = artPaused && !lyricsMode ? 0.86 : 1; // en pausa, la carátula se ve más pequeña que su hueco
   const k = ma.width / s / ((a.width || 1) * inner);
   const off = (a.width * k * (1 - inner)) / 2;
-  return { art, x, y: m.top, s, cut: h - m.height / s, ax: w / 2 + (ma.left - x - w / 2) / s - off - a.left, ay: (ma.top - m.top) / s - off - a.top, k };
+  return { art, h, x, y: m.top, s, cut: h - m.height / s, ax: w / 2 + (ma.left - x - w / 2) / s - off - a.left, ay: (ma.top - m.top) / s - off - a.top, k };
 }
 
 function playerParts() {
   const ui = lyricsMode
     ? ['.p-grab', '.p-head', '.p-compact-text', '.p-compact .p-fav', '.p-lyrics', '.p-seek', '.p-controls', '.p-foot']
     : ['.p-grab', '.p-head', '.p-info', '.p-seek', '.p-controls', '.p-foot'];
-  return [[pl, 'player'], [pWin, 'win'], [pPane, 'pane'], [PM.geo.art, 'art'], [$('.p-bg'), 'bg'], [pShade, 'shade'], ...ui.map((s) => [$(s, pl), 'ui'])];
+  return [[pl, 'player'], [pWin, 'win'], [pPane, 'pane'], [PM.geo.art, 'art'], [$('.p-bg'), 'bg'], [pShade, 'shade'], ...(isFlow() ? [[pBlur, 'blur']] : []), ...ui.map((s) => [$(s, pl), 'ui'])];
 }
 const paintPlayer = (p) => { PM.p = p; for (const [el, k] of playerParts()) Object.assign(el.style, LOOK[k](p, PM.geo)); };
 const clearPaint = (parts) => { for (const [el] of parts) { el.style.transform = ''; el.style.opacity = ''; } };
@@ -6026,6 +6029,7 @@ function grabPlayer() {
   pl.classList.add('vis', 'moving');
   setFull(false);
   pShade.hidden = false;
+  pBlur.hidden = !isFlow();
   paintPlayer(p);
   return p;
 }
@@ -6059,7 +6063,7 @@ function playerRest(to) {
   playerMoving = false;
   pl.classList.remove('moving');
   pl.classList.toggle('vis', to === 1);
-  pShade.hidden = true;
+  pShade.hidden = pBlur.hidden = true;
   setFull(to === 1);
   if (to === 1) marquee();
   else if (viewDirty) whenFree(render);
