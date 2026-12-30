@@ -6,11 +6,14 @@ import {
 import { Aligner, SYNC_V, EAR_V, SYNC_MAX, queryOf, linesOf, toWords, SURE, verdict, certain } from './sync.js';
 import { Subs, STYLES, SIZES, FONTS, COLORS, BACKS, dress, faceReady, styleOf, specimen, tidy, inkOf, onWhite } from './subs.js';
 import { readName, betterName } from './names.js';
-import { GEN_V, GENRES, NONE, genre, wave, VERSIONS, versionsOf, LANGS } from './genres.js';
+import { GEN_V, GENRES, NONE, genre, wave, VERSIONS, VERSION_LOOK, versionsOf, LANGS, LANG_LOOK } from './genres.js';
+import { WALLS, paintWall, paintCover, measure } from './walls.js';
 import { morph, longList, mountLists, hold, isBusy, whenFree, whenIdle } from './view.js';
 import {
-  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, sideways, pressFeedback,
+  SPRING, calm, setLite, clamp, lerp, sample, tf, run, renewMoving, stop, isRunning, spring, fade, flip, offsetNow, rubber, tick, drag, sideways, pressFeedback, ripple,
 } from './motion.js';
+
+import { dance, rest, tug, wash, stretchWave, arrivals, burst, ringOut, toss, nudge, bulge } from './feel.js';
 
 // Lo que no hace falta para arrancar se carga cuando se usa.
 const loadDropbox = () => import('./dropbox.js');
@@ -112,7 +115,7 @@ const S = {
   artists: new Map(),
   genres: new Map(),      // por tipo de música
   recent: [],
-  pics: {},               // fotos puestas a mano: de un tipo de música, de una lista o el fondo de Inicio
+  pics: {},               // fotos puestas a mano: de un tipo de música, de una lista o el fondo de la app
   folder: null,           // carpeta vinculada
   ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
   settings: {
@@ -132,7 +135,7 @@ const S = {
     lib: 'kinds',                         // por dónde se abre la Biblioteca
     name: null,                           // cómo te saluda Onda en Inicio (null: aún no lo ha preguntado)
     topBy: 'n',                           // las que más escuchas: por veces (n) o por tiempo (t)
-    wall: null,                           // fondo de Inicio: { kind: 'photo' o 'colors', look: cuánto se ve, soft: desenfocado }
+    wall: null,                           // fondo de la app: { kind: 'photo', 'colors', 'song' o uno de walls.js; look: cuánto se ve; soft: desenfocado; player: también en el reproductor }
     flow: null,                           // movimiento al deslizar (null: puesto, salvo que el móvil vaya justo)
     lite: null,                           // reducir efectos (null: según el dispositivo)
     cleanup: 'off',                       // iPhone: borrar originales con un atajo (off | ask | auto)
@@ -486,7 +489,7 @@ const near = new IntersectionObserver((entries) => {
   for (const e of entries) {
     if (!e.isIntersecting) continue;
     near.unobserve(e.target);
-    if (e.target.tagName === 'IMG') { loadImg(e.target); continue; }
+    if (e.target.tagName === 'IMG') { if (!e.target.getAttribute('src')) loadImg(e.target); continue; }
     // En una estantería, primero las portadas que se ven; las demás, en cuanto haya un hueco.
     const imgs = [...e.target.querySelectorAll('img[data-art]:not([src])')];
     imgs.splice(0, 4).forEach(loadImg);
@@ -604,31 +607,52 @@ const isDark = () => S.settings.theme === 'dark' || (S.settings.theme === 'auto'
 let currentColor = null;
 let playerTint = '#3a2a33';
 
-// La app se tiñe del color de la carátula que suena.
+// El reproductor se tiñe del color de la carátula que suena, y la app, también, si no tiene un fondo propio.
 function applyColors(color) {
   currentColor = color || null;
-  const root = document.documentElement.style;
   const player = $('#player').style;
   const [h, s, l] = color ? hexToHsl(color) : [336, 0, 30];
   const grey = !color || s < 14;
   playerTint = `hsl(${h} ${grey ? Math.min(s, 8) : Math.min(60, s * 0.85 + 8)}% ${Math.max(19, Math.min(31, l * 0.6))}%)`;
   player.setProperty('--p1', playerTint);
   player.setProperty('--p2', `hsl(${h} ${grey ? Math.min(s, 6) : Math.min(48, s * 0.65)}% 7%)`);
-  if (grey) {
-    for (const k of ['--accent', '--accent-ink', '--accent-dark']) root.removeProperty(k);
-  } else {
+  tintApp();
+  if (wallKind() === 'song') applyWall().catch((e) => console.warn(e));
+}
+
+// La luz de un color tal y como la mide la WCAG (de 0 a 1), y hasta dónde hay que bajar (way: -1) o subir (1) la de hsl para llegar a una.
+function lumOf(h, s, l) {
+  const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+  const f = (n) => { const k = (n + h / 30) % 12; const v = l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(0) + 0.7152 * f(8) + 0.0722 * f(4);
+}
+function litTo(h, s, l, way, lum) { while (l > 10 && l < 90 && (lumOf(h, s, l) - lum) * way < 0) l += way; return l; }
+
+// El color de los botones, los iconos y los títulos: el del fondo y, si no hay, el de la carátula que suena.
+function tintApp() {
+  const color = (wallOn() && wallKind() !== 'song' && wallInk()) || currentColor; // en un fondo gris, el color lo pone la canción
+  const root = document.documentElement.style;
+  const [h, s] = color ? hexToHsl(color) : [336, 0];
+  if (!color || s < 14) for (const k of ['--accent', '--accent-ink', '--accent-dark']) root.removeProperty(k);
+  else {
+    // La luz se ajusta hasta que se lee bien: el blanco sobre los botones y, según el tema, el color sobre blanco o sobre negro. Con un fondo
+    // detrás hace falta más, y más cuanto más se ve.
     const sat = Math.max(46, Math.min(82, s));
     const yellowish = h > 38 && h < 190;
-    root.setProperty('--accent', `hsl(${h} ${sat}% ${yellowish ? 35 : 47}%)`);
-    const light = `hsl(${h} ${sat}% ${yellowish ? 56 : 68}%)`;
+    const [need, most] = wallOn() ? [[0.32, 0.14], [0.46, 0.1], [0.62, 0.07]][S.settings.wall.look ?? 1] : [0, 0.165];
+    root.setProperty('--accent', `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 35 : 47, -1, 0.19)}%)`);
+    const light = `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 56 : 68, 1, need)}%)`;
     root.setProperty('--accent-dark', light); // el de los menús que salen sobre el reproductor, siempre oscuros
-    root.setProperty('--accent-ink', isDark() ? light : `hsl(${h} ${sat}% ${yellowish ? 29 : 41}%)`);
+    root.setProperty('--accent-ink', isDark() ? light : `hsl(${h} ${sat}% ${litTo(h, sat, yellowish ? 29 : 41, -1, most)}%)`);
   }
+  // index.html lo pone al abrir, antes de cargar nada, para que la app salga ya de su color.
+  try { localStorage.setItem('onda-look', wallOn() ? JSON.stringify({ dark: isDark(), css: root.cssText }) : ''); } catch { /* sin localStorage */ }
   updateThemeColor();
 }
 
 function updateThemeColor() {
-  const c = playerOpen ? { black: '#000000', white: '#ffffff' }[$('#player').dataset.back] || playerTint : (isDark() ? '#000000' : '#ffffff');
+  const back = wallOn() && wall.back;
+  const c = playerOpen ? { black: '#000000', white: '#ffffff' }[$('#player').dataset.back] || playerTint : back || (isDark() ? '#000000' : '#ffffff');
   for (const m of $$('meta[name="theme-color"]')) m.setAttribute('content', c);
 }
 
@@ -636,6 +660,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = S.settings.theme;
   try { localStorage.setItem('onda-theme', JSON.stringify(S.settings.theme)); } catch { /* sin almacenamiento */ }
   applyColors(currentColor);
+  if (wallOn()) applyWall().catch((e) => console.warn(e)); // cada tema tiene su versión del fondo
 }
 
 // Menos desenfoque y movimiento: a mano en Ajustes, o solo en móviles con poca memoria.
@@ -644,6 +669,15 @@ const lately = (at) => Date.now() - (at || 0) < SLOW_FOR;
 const isLite = () => S.settings.lite ?? ((navigator.deviceMemory > 0 && navigator.deviceMemory <= 3) || lately(S.settings.heavyAt));
 // Movimiento al deslizar: puesto, si no se dice otra cosa en Ajustes.
 const isFlow = () => !isLite() && (S.settings.flow ?? !lately(S.settings.slowAt));
+// En Ajustes son tres niveles: todas, suaves (sin las de deslizar) y mínimas.
+const motionNow = () => (isLite() ? 'min' : isFlow() ? 'all' : 'soft');
+function motionNote() {
+  const st = S.settings;
+  const now = motionNow();
+  if (now === 'all') return 'La app entera acompaña al dedo. Si el móvil va justo, Onda las baja sola.';
+  if (now === 'soft') return st.flow === false ? 'Sin las de deslizar. Las pantallas y los botones se siguen moviendo.' : 'Onda ha quitado las de deslizar porque este móvil iba justo. Puedes volver a ponerlas.';
+  return `${st.lite ? '' : 'Onda las ha puesto así porque este móvil va justo. '}Solo fundidos cortos y sin desenfoques. Gasta menos batería.`;
+}
 function applyLite() {
   const on = isLite();
   document.documentElement.classList.toggle('lite', on);
@@ -653,7 +687,7 @@ function applyLite() {
 }
 
 // ═════════════════════════ Fotos puestas a mano ═════════════════════════
-// Portadas de los tipos de música («kind:reggaeton») y de las listas («list:…»), y el fondo de Inicio («wall»). La imagen se guarda con
+// Portadas de los tipos de música («kind:reggaeton») y de las listas («list:…»), y el fondo de la app («wall»). La imagen se guarda con
 // las carátulas. En S.pics solo está cuál es la de cada uno y por dónde se encuadra (x, y: de 0 a 100).
 
 const picAt = (p) => `${p.x}% ${p.y}%`;
@@ -721,10 +755,10 @@ async function dropPhoto(key) {
 function paintPic(key) {
   const p = S.pics[key];
   for (const img of $$(`img[data-art="${p.a}"]`)) img.style.objectPosition = img.style.backgroundPosition = picAt(p);
-  if (key === 'wall' && wall.in.firstElementChild?.tagName === 'IMG') wall.in.lastElementChild.style.objectPosition = picAt(p);
+  if (key === 'wall' && wall.in.lastElementChild?.tagName === 'IMG') wall.in.lastElementChild.style.objectPosition = picAt(p);
 }
 
-const picName = (key) => (key === 'wall' ? 'Fondo de Inicio' : key.startsWith('list:') ? S.playlists.get(key.slice(5))?.name || 'Lista' : genre(key.slice(5)).name);
+const picName = (key) => (key === 'wall' ? 'Fondo de la app' : key.startsWith('list:') ? S.playlists.get(key.slice(5))?.name || 'Lista' : genre(key.slice(5)).name);
 
 // Encuadrar: la foto se arrastra dentro de una muestra de cómo va a quedar.
 function fitSheet(key) {
@@ -769,42 +803,55 @@ function startFit(ev, box) {
   box.addEventListener('pointercancel', onEnd);
 }
 
-// ─── Fondo de Inicio ───
-// Una capa fija detrás de la pantalla: al deslizar no se vuelve a dibujar, solo cambia la opacidad de un velo. Cuánto se oscurece (o se
-// aclara, con la apariencia clara) sale de la luz que tiene la propia foto donde va el texto: así se lee siempre, sea la que sea.
+// ─── Fondo de la app ───
+// Una capa fija detrás de todas las pantallas: al deslizar no se vuelve a dibujar. Encima lleva un velo del color del tema, y cuánto cubre
+// sale de la luz que tiene el propio fondo donde va el texto: así se lee siempre, sea el que sea. Los botones, los grises, las hojas y las
+// barras toman su tono (dressApp).
 
-const WALL_LET = { dark: [0.15, 0.26, 0.37], light: [0.08, 0.15, 0.25] }; // cuánta foto puede quedar detrás del texto, de 0 a 1: poco, normal y mucho
-const wall = { el: $('#wall'), in: $('#wall .w-in'), veil: $('#wall b'), key: '', url: '', y: -1, turn: 0 };
-const wallOn = () => (S.settings.wall?.kind === 'photo' ? !!S.pics.wall : S.settings.wall?.kind === 'colors');
+const WALL_LET = { // cuánta luz puede quedar detrás del texto, de 0 a 1: poco, normal y mucho
+  photo: { dark: [0.15, 0.25, 0.35], light: [0.08, 0.15, 0.24] },
+  paint: { dark: [0.17, 0.29, 0.39], light: [0.1, 0.19, 0.29] },
+};
+const WALL_UP = 0.2; // lo que sigue por encima de la pantalla: asoma con el rebote del iPhone
+const wall = { el: $('#wall'), move: $('#wall .w-move'), in: $('#wall .w-in'), veil: $('#wall b'), key: '', url: '', x: 0, y: -1, seen: null, back: '' };
+const wallKind = () => S.settings.wall?.kind || '';
+const wallOn = () => { const k = wallKind(); return k === 'photo' ? !!S.pics.wall : k === 'colors' || k === 'song' || WALLS.has(k); };
+const wallInk = () => ({ photo: () => S.pics.wall.light?.ink ?? artColors.get(S.pics.wall.a) ?? '', colors: () => wallColors()[0] }[wallKind()]?.() ?? WALLS.get(wallKind()).ink);
 // Los colores de los cuatro tipos de música que más tienes.
 function wallColors() {
   const mine = sortedKinds().filter((g) => g.key).slice(0, 4).map((g) => g.color);
   return [...mine, '#d42281', '#7622c8', '#ce4700', '#017d9f'].filter((c, i, all) => all.indexOf(c) === i).slice(0, 4);
 }
-const meshOf = ([a, b, c, d]) => `radial-gradient(95% 44% at 0% 0%, ${a}, transparent 78%), radial-gradient(90% 46% at 100% 16%, ${b}, transparent 76%), radial-gradient(95% 44% at 0% 66%, ${c}, transparent 78%), radial-gradient(110% 48% at 100% 100%, ${d}, transparent 76%)`;
-
-// Solo está puesto mientras se ve Inicio, o mientras se va o se viene de ahí (from).
-function showWall(from = null) { wall.el.classList.toggle('on', wallOn() && (shown?.v === 'home' || from?.v === 'home')); }
 
 function setWall(change) {
   S.settings.wall = change && { look: 1, soft: false, ...S.settings.wall, ...change };
   saveSettings();
-  applyWall();
+  applyWall().catch((e) => console.warn(e));
+  tintApp();
+  if (curTrack()) { bgKey = null; setBackdrop(curTrack()); }
   wallSheet();
+  if (shown?.v === 'settings') refresh(); else NAV.stacks.home[0].stale = true; // ahí se dice cuál hay puesto
 }
 
 async function applyWall() {
-  const on = wallOn();
-  document.body.classList.toggle('walled', on);
-  showWall();
-  if (!on) { wall.key = ''; wall.in.textContent = ''; if (wall.url) URL.revokeObjectURL(wall.url); wall.url = ''; return; }
+  if (!wallOn()) {
+    Object.assign(wall, { key: '', seen: null, back: '' });
+    wall.in.textContent = '';
+    if (wall.url) URL.revokeObjectURL(wall.url);
+    wall.url = '';
+    dressApp();
+    return;
+  }
   const { kind, soft } = S.settings.wall;
+  const dark = isDark();
   const p = S.pics.wall;
-  const colors = wallColors();
-  const key = kind === 'photo' ? `${p.a}${soft ? '|soft' : ''}` : colors.join();
+  const cover = kind === 'song' ? curTrack()?.artId : '';
+  const colors = kind === 'colors' || kind === 'song' ? wallColors() : null;
+  const wide = window.innerWidth > window.innerHeight;
+  const key = kind === 'photo' ? `${p.a}${soft ? '|soft' : ''}` : `${kind}|${cover || colors?.join() || ''}|${dark}|${wide}`;
   if (key !== wall.key) {
     wall.key = key;
-    let el = document.createElement('div');
+    let el = null;
     if (kind === 'photo') {
       const rec = await DB.get('art', p.a).catch(() => 0);
       if (wall.key !== key) return;
@@ -818,79 +865,135 @@ async function applyWall() {
       if (wall.key !== key) { URL.revokeObjectURL(url); return; }
       if (wall.url) URL.revokeObjectURL(wall.url);
       wall.url = url;
-    } else el.style.background = meshOf(colors);
+    } else {
+      const img = cover ? await makeBackdrop(cover).catch(() => null) : null;
+      if (wall.key !== key) return;
+      el = img ? paintCover(img, dark, { lead: WALL_UP }) : paintWall(colors || kind, dark, { lead: WALL_UP, ...(wide && { w: 156, h: 96 }) });
+      wall.seen = measure(el);
+    }
     const old = [...wall.in.children];
     wall.in.append(el);
-    if (old.length || !$('#splash')) fade(el, 0, 1, 240).then(() => old.forEach((o) => o.remove()));
+    if (old.length || !$('#splash')) fade(el, 0, 1, old.length ? 420 : 240).then(() => old.forEach((o) => o.remove()));
   }
   if (kind === 'photo') {
-    wall.in.lastElementChild.style.objectPosition = picAt(p);
-    if (!p.light) { p.light = lightOf(wall.in.lastElementChild, p); DB.put('kv', S.pics, 'pics').catch(() => {}); }
+    const img = wall.in.lastElementChild;
+    if (img?.tagName !== 'IMG') return; // aún se está leyendo: lo termina la llamada de antes
+    img.style.objectPosition = picAt(p);
+    if (p.light?.lid == null) { // recién puesta o encuadrada, o de la 2.8
+      p.light = measure(img, p);
+      DB.put('kv', S.pics, 'pics').catch(() => {});
+    }
+    wall.seen = p.light;
   }
-  veilWall();
+  dressApp();
 }
 
-// La luz de lo que se ve de la foto, arriba (donde va el saludo) y en el resto. hi: lo más claro; lo: cuánto le falta a lo más oscuro.
-// Cada punto que se mira es como una letra de grande. busy: cuánto cambia de un punto al de al lado; las ventanas de una ciudad de noche,
-// por ejemplo, se confunden con las letras aunque no brillen mucho.
-function lightOf(img, p) {
-  const [w, h] = [56, 120];
-  const k = Math.max(window.innerWidth / img.naturalWidth, window.innerHeight / img.naturalHeight);
-  const [sw, sh] = [window.innerWidth / k, window.innerHeight / k];
-  const shrink = (from, x, y, fw, fh, tw, th) => {
-    const c = Object.assign(document.createElement('canvas'), { width: tw, height: th });
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(from, x, y, fw, fh, 0, 0, tw, th);
-    return c;
-  };
-  const half = shrink(img, (img.naturalWidth - sw) * (p.x / 100), (img.naturalHeight - sh) * (p.y / 100), sw, sh, w * 4, h * 4);
-  const d = shrink(half, 0, 0, w * 4, h * 4, w, h).getContext('2d').getImageData(0, 0, w, h).data;
-  const r3 = (v) => Math.round(v * 1000) / 1000;
-  const zone = (y0, y1) => {
-    const l = [];
-    for (let i = y0 * w * 4; i < y1 * w * 4; i += 4) l.push((d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255);
-    let step = 0;
-    for (let i = w; i < l.length; i++) if (i % w) step += Math.abs(l[i] - l[i - 1]) + Math.abs(l[i] - l[i - w]);
-    const busy = r3(step / l.length / 2);
-    l.sort((a, b) => a - b);
-    return [r3(l[Math.floor(l.length * 0.97)]), r3(1 - l[Math.floor(l.length * 0.03)]), busy];
-  };
-  const [top, rest] = [zone(0, 34), zone(34, h)];
-  return { hi: [top[0], rest[0]], lo: [top[1], rest[1]], busy: rest[2] };
-}
-
-function veilWall() {
-  if (!wallOn()) return;
-  const { kind, look = 1 } = S.settings.wall;
+// El velo, y toda la app a juego con el fondo: sus grises, sus cajas, sus hojas y sus barras llevan un punto de su tono.
+const TINTS = ['--bg', '--bg-2', '--bg-elev', '--fill', '--fill-2', '--sep', '--text-2', '--text-3', '--material', '--solid', '--on-seg', '--fog', '--title'];
+function dressApp() {
+  const root = document.documentElement;
+  const on = wallOn() && !!wall.seen;
+  root.classList.toggle('walled', on);
+  wall.el.classList.toggle('on', on);
+  if (!on) { TINTS.forEach((k) => root.style.removeProperty(k)); tintApp(); return; }
   const dark = isDark();
-  const light = (kind === 'photo' && S.pics.wall.light) || { hi: [0.62, 0.62], lo: [0.8, 0.8] };
-  const [top, rest] = light[dark ? 'hi' : 'lo'];
-  const let1 = WALL_LET[dark ? 'dark' : 'light'][look] ?? 0.2;
-  const calmer = dark ? clamp(1 - ((light.busy || 0) - 0.015) * 14, 0.5, 1) : 1; // con mucho detalle detrás, menos luz
+  const { hi, lo, busy, tone, sat } = wall.seen;
+  const look = S.settings.wall.look ?? 1;
+  const [top, rest] = dark ? hi : lo;
+  const let1 = WALL_LET[wallKind() === 'photo' ? 'photo' : 'paint'][dark ? 'dark' : 'light'][look] ?? 0.2;
+  const calmer = dark ? clamp(1 - ((busy || 0) - 0.015) * 14, 0.5, 1) : 1; // con mucho detalle detrás, menos luz
   const need = (v, t) => (v > t ? 1 - t / v : 0);
-  const a0 = need(top, let1 + 0.2);  // arriba solo va el saludo, en grande: puede quedar más luz
+  const a0 = need(top, let1 + 0.2);  // en Inicio, arriba solo va el saludo, en grande: puede quedar más luz
   const a1 = need(rest, let1 * calmer);
-  const d = 1 - (1 - Math.max(a0, need(top, let1))) / (1 - a0); // lo que falta ahí cuando suben las canciones
+  const d = 1 - (1 - Math.max(a0, need(top, let1 * calmer))) / (1 - a0); // lo que falta ahí cuando suben las canciones
   for (const [k, v] of [['--a0', a0], ['--a1', a1], ['--d', d]]) wall.el.style.setProperty(k, v.toFixed(3));
+  wall.el.style.setProperty('--lid', wallKind() === 'photo' ? wall.seen.lid : 'transparent');
+  const c = (s, l, a = 1) => `hsl(${tone} ${Math.round(s * sat)}% ${l}%${a < 1 ? ` / ${a}` : ''})`;
+  wall.back = dark ? c(46, 4.5) : c(60, 97.5);
+  wall.move.style.transform = tf(wall.x = wallX());
+  const ink = wallKind() === 'song' ? currentColor : wallInk();
+  const [ih, is] = ink ? hexToHsl(ink) : [tone, 0];
+  const tints = dark
+    ? [wall.back, c(26, 27, 0.56), c(24, 12.5), c(26, 70, 0.22), c(26, 70, 0.34), c(34, 88, 0.17), c(44, 94, look > 1 ? 0.92 : 0.82), c(30, 92, 0.38), c(38, 9.5, 0.66), c(30, 9), c(22, 44, 0.74), c(46, 4.5, 0.82), `hsl(${ih} ${is < 14 ? 0 : 92}% ${is < 14 ? 78 : 80}%)`]
+    : [wall.back, c(70, 99.5, 0.58), c(48, 98), c(24, 42, 0.15), c(24, 42, 0.25), c(30, 18, 0.16), c(30, 12, look > 1 ? 0.92 : 0.82), c(26, 20, 0.36), c(60, 98, 0.7), c(50, 97.5), 'rgb(255 255 255 / 0.92)', c(60, 97.5, 0.8), `hsl(${ih} ${is < 14 ? 0 : 74}% ${is < 14 ? 36 : 34}%)`];
+  TINTS.forEach((k, i) => root.style.setProperty(k, tints[i]));
+  tintApp();
 }
 
-// Elegir el fondo. Detrás de la hoja se ve Inicio, tal y como va quedando.
+// El fondo también se mueve, menos que lo de delante: un poco hacia el lado al cambiar de pestaña y hacia arriba al deslizar (esto, en el
+// CSS: wall-back). Al cambiar de pantalla, lo deslizado cambia de golpe y ese salto lo recoge un muelle.
+const WALL_DX = 24;
+const FLOWS = !!window.CSS?.supports?.('(animation-timeline: view()) and ((not (-webkit-touch-callout: none)) or (display: grid-lanes))'); // lo mismo que en el CSS
+const wallX = () => (1 - TABS.indexOf(NAV.tab)) * WALL_DX;
+const wallY = (y) => (FLOWS && isFlow() ? -clamp(y / 900) * 0.04 * wall.in.offsetHeight : 0);
+function shiftWall(y, animate) {
+  const x0 = wall.x;
+  wall.x = wallX();
+  if (!wall.seen) return;
+  wall.move.style.transform = tf(wall.x);
+  const dy = wallY(y) - wallY(window.scrollY);
+  if (animate && (dy || x0 !== wall.x)) spring(wall.move, { x: [x0, wall.x], y: [dy, 0] }, SPRING.page);
+}
+
+// Una copia del fondo, tal y como está ahora, para llevarla detrás de una pantalla que pasa por encima de otra: así no la deja ver a través.
+function wallCopy(y) {
+  const c = wall.el.cloneNode(true);
+  c.removeAttribute('id');
+  const from = $$('canvas', wall.el);
+  $$('canvas', c).forEach((x, i) => x.getContext('2d').drawImage(from[i], 0, 0));
+  $('.w-in', c).style.transform = tf(0, wallY(y));
+  Object.assign(c.style, { position: 'absolute', top: `${y}px`, bottom: 'auto', height: `${wall.el.offsetHeight}px`, zIndex: -1 });
+  return c;
+}
+
+// El mismo fondo para el reproductor, siempre en su versión oscura.
+function playerWall() {
+  const box = document.createElement('div');
+  box.className = 'bg-slot p-wall';
+  const { kind } = S.settings.wall;
+  if (kind === 'photo') { const im = wall.in.lastElementChild?.cloneNode(); if (im) box.append(im); } else box.append(paintWall(kind === 'colors' ? wallColors() : kind, true));
+  return box;
+}
+const playerWalled = () => wallOn() && !!S.settings.wall.player && wallKind() !== 'song'; // «La canción» ya es lo que lleva el reproductor
+
+const wallName = () => (wallOn() ? WALLS.get(wallKind())?.name || { photo: 'Tu foto', colors: 'Tus colores', song: 'La canción' }[wallKind()] : 'Ninguno');
+const wallThumbs = new Map();
+function wallThumb(kind) {
+  const dark = isDark();
+  const art = kind === 'song' ? curTrack()?.artId || '' : '';
+  const key = `${kind}|${dark}|${kind === 'colors' ? wallColors().join() : art}`;
+  if (!wallThumbs.has(key)) {
+    const img = art && backdrops.get(art);
+    if (art && !img) { makeBackdrop(art).then((ok) => { if (ok && sheet?.kind === 'wall') wallSheet(); }).catch(() => {}); return `background:${heroColor(art)}`; }
+    wallThumbs.set(key, (img ? paintCover(img, dark) : paintWall(kind === 'colors' || kind === 'song' ? wallColors() : kind, dark, { w: 44, h: 70 })).toDataURL());
+  }
+  return `background-image:url(${wallThumbs.get(key)})`;
+}
+const heroColor = (artId) => artColors.get(artId) || 'var(--fill)';
+
+// Elegir el fondo. Detrás de la hoja se ve la app, tal y como va quedando.
 function wallSheet() {
   const st = S.settings.wall;
   const now = wallOn() ? st.kind : '';
-  const opt = (v, name, look, act = 'wall-set') => `<button class="w-opt${now === v ? ' on' : ''}" data-act="${act}" data-v="${v}" data-key="wall" aria-pressed="${now === v}"><span class="w-look">${look}</span>${name}</button>`;
+  const first = sheet?.kind !== 'wall';
+  const opt = (v, name, look, act = 'wall-set') => `<button class="w-opt${now === v ? ' on' : ''}" data-k="w-${v}" data-act="${act}" data-v="${v}" data-key="wall" aria-pressed="${now === v}"><span class="w-look">${look}</span><span class="w-name">${name}</span></button>`;
+  const paint = (v) => `<i style="${wallThumb(v)}"></i>`;
   const p = S.pics.wall;
-  openSheet(`<div class="sheet-head"><div class="grow"><h3>Fondo de Inicio</h3></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
-    <div class="sheet-body"><div class="w-opts">
+  const check = (key, label, sub = '') => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-wall="${key}"${st[key] ? ' checked' : ''}><span></span></span></label>`;
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Fondo</h3><p>Se ve en toda la app</p></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
+    <div class="sheet-body"><div class="w-opts" data-k="w-opts">
       ${opt('', 'Sin fondo', '')}
-      ${opt('colors', 'Tus colores', `<i style="background:${meshOf(wallColors())}"></i>`)}
       ${p ? opt('photo', 'Tu foto', artHTML({ artId: p.a, at: picAt(p) }, 'mid')) : opt('photo', 'Una foto', icon('photo'), 'pic-pick')}
+      ${opt('song', 'La canción', paint('song'))}
+      ${opt('colors', 'Tus colores', paint('colors'))}
+      ${[...WALLS.values()].map((w) => opt(w.id, w.name, paint(w.id))).join('')}
     </div>
-    ${now ? `<div class="group-title">Cuánto se ve</div><div class="pad">${segment('wall-look', [['0', 'Poco'], ['1', 'Normal'], ['2', 'Mucho']], String(st.look ?? 1))}</div>` : ''}
-    ${now === 'photo' ? `<label class="cell"><span class="grow">Desenfocar la foto</span><span class="switch"><input type="checkbox" switch data-wall="soft"${st.soft ? ' checked' : ''}><span></span></span></label>
+    ${now ? `<div class="group-title">Cuánto se ve</div><div class="pad">${segment('wall-look', [['0', 'Poco'], ['1', 'Normal'], ['2', 'Mucho']], String(st.look ?? 1))}</div>
+      ${now === 'song' ? '<p class="note">Cambia con la portada de lo que suena.</p>' : check('player', 'También en el reproductor', 'Si no, lleva los colores de la portada.')}` : ''}
+    ${now === 'photo' ? `${check('soft', 'Desenfocar la foto')}
       ${sheetItem('move', 'Encuadrar', 'pic-fit', { key: 'wall' })}${sheetItem('photo', 'Elegir otra foto', 'pic-pick', { key: 'wall' })}${sheetItem('trash', 'Borrar la foto', 'pic-drop', { key: 'wall' }, 'danger')}` : ''}
     </div>`, { kind: 'wall' });
+  if (first) $('.w-opts .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 
 // ═════════════════════════ Importar canciones ═════════════════════════
@@ -1910,6 +2013,7 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1 } = {}) {
   switching = true;
   if (autoplay) {
     t.lastPlayedAt = Date.now();
+    staleAll(); // cambian «Sin escuchar» y las listas de lo último: lo que ya está pintado, al volver a verse
     saveSoon(t);
     lyricsOnPlay(t);
     vzTurn();
@@ -2266,6 +2370,7 @@ function countPlay() {
   counted = true;
   t.playCount = (t.playCount || 0) + 1;
   S.ver++;
+  staleAll();
   saveSoon(t);
 }
 // Mira una vez cada canción que pueda ir por trozos. Devuelve si su duración estaba mal.
@@ -3321,8 +3426,9 @@ function dropPage(st, i) {
 
 function go(entry, el = null) {
   const from = topEntry();
-  const art = el && (el.matches('.art') ? el : el.querySelector('.art'));
-  if (art) entry.origin = art;
+  // De dónde sale: una portada vuela hasta la cabecera y una ficha de color crece hasta serlo.
+  const from0 = el && (el.matches('.art, .kind') ? el : el.querySelector('.art'));
+  if (from0) entry.origin = from0;
   const st = NAV.stacks[NAV.tab];
   st.push(entry);
   for (let i = 0; i < st.length - 3; i++) dropPage(st, i); // de las que quedan muy atrás basta con recordar dónde estaban
@@ -3351,8 +3457,7 @@ function switchTab(tab) {
     return;
   }
   const from = topEntry();
-  const order = Object.keys(NAV.stacks);
-  const dir = Math.sign(order.indexOf(tab) - order.indexOf(NAV.tab)); // la pantalla entra por el lado de su pestaña
+  const dir = Math.sign(TABS.indexOf(tab) - TABS.indexOf(NAV.tab)); // la pantalla entra por el lado de su pestaña
   NAV.tab = tab;
   updateTabs(true);
   show(topEntry(), { kind: 'tab', from, dir });
@@ -3365,15 +3470,42 @@ function scrollToTop() {
   window.scrollTo({ top: 0, behavior: calm() ? 'auto' : 'smooth' });
 }
 
+const TABS = Object.keys(NAV.stacks);
+const tabPill = $('.tab-pill');
+let pillAt = 0; // dónde está la pastilla: 0, 1, 2 o, mientras se arrastra, algo entre medias
+
+// La pastilla se estira al ir de una pestaña a otra, como una gota.
+const pillLook = (t, k = 0) => ({ transform: `translate3d(${((t - 1) * tabPill.nextElementSibling.offsetWidth).toFixed(2)}px, 0, 0) scaleX(${(1 + k).toFixed(3)})` });
+function placePill(t) {
+  const frac = Math.abs(t - Math.round(t));
+  pillAt = t;
+  stop(tabPill);
+  tabPill.style.setProperty('--t', t.toFixed(3));
+  tabPill.style.setProperty('--wide', (1 + frac * 0.6).toFixed(3));
+}
+function slidePill(to) {
+  const from = pillAt;
+  const far = Math.min(2, Math.abs(to - from));
+  const wide0 = Math.abs(from - Math.round(from)) * 0.6;
+  placePill(to);
+  if (far && !calm() && !document.hidden) run(tabPill, sample({ response: 0.42, damping: 0.78 }, (p) => pillLook(lerp(from, to, p), lerp(wide0, 0, clamp(p)) + 0.34 * Math.sin(Math.PI * clamp(p)) * Math.sqrt(far))));
+}
+
+// Cada icono se mueve a su manera: la casa da un salto, la lupa busca y los libros se inclinan.
+const TAB_MOVE = {
+  home: (p) => `translateY(${((1 - p) * -7).toFixed(2)}px) scale(${lerp(0.86, 1, p).toFixed(3)}, ${lerp(1.14, 1, p).toFixed(3)})`,
+  search: (p) => `translate(${((1 - p) * 5).toFixed(2)}px, ${((1 - p) * -3).toFixed(2)}px) rotate(${((1 - p) * -46).toFixed(1)}deg)`,
+  library: (p) => `rotate(${((1 - p) * -17).toFixed(1)}deg) scale(${lerp(0.9, 1, p).toFixed(3)})`,
+};
 function updateTabs(animate = false) {
-  $('#tabs').style.setProperty('--t', Object.keys(NAV.stacks).indexOf(NAV.tab));
+  if (animate) slidePill(TABS.indexOf(NAV.tab)); else placePill(TABS.indexOf(NAV.tab));
   for (const b of $$('#tabs button')) {
     const on = b.dataset.tab === NAV.tab;
     if (b.classList.contains('on') === on) continue;
     b.classList.toggle('on', on);
     b.setAttribute('aria-current', on ? 'page' : 'false');
     if (b.dataset.tab === 'home') b.querySelector('use').setAttribute('href', on ? '#i-home-fill' : '#i-home');
-    if (on && animate && !calm()) spring(b.querySelector('svg'), { s: [0.8, 1] }, SPRING.bouncy);
+    if (on && animate && !calm()) run(b.querySelector('svg'), sample({ response: 0.42, damping: 0.42 }, (p) => ({ transform: TAB_MOVE[b.dataset.tab](p) })));
   }
 }
 
@@ -3401,6 +3533,7 @@ function paintPage(e) {
   }
   mountLists(e.el, hydrateNow);
   hydrate(e.el);
+  comeIn?.(e.el);
   AFTER[e.v]?.(e);
 }
 
@@ -3419,40 +3552,87 @@ function refresh() {
   viewDirty = false;
   paintPage(shown);
   updateBar(shown);
+  paintSides();
+}
+// Con la app quieta se dejan pintadas las pestañas de al lado, para que al deslizar hacia ellas ya estén.
+let sidesTimer = 0;
+function paintSides() {
+  clearTimeout(sidesTimer);
+  sidesTimer = setTimeout(() => whenIdle(() => {
+    if (document.hidden || playerOpen || sheet || hand.on || !S.tracks.size || performance.now() - slide.at < 400) return;
+    const i = TABS.indexOf(NAV.tab);
+    const e = [i + 1, i - 1].map((k) => NAV.stacks[TABS[k]]?.at(-1)).find((x) => x && x !== shown && (!x.el || x.stale));
+    if (!e) return;
+    const mine = listScope;
+    paintPage(e);
+    listScope = mine;
+    $$('img[data-art]:not([src])', e.el).slice(0, 24).forEach(loadImg); // las primeras portadas, ya puestas cuando asome
+    paintSides();
+  }), 700);
 }
 
 // ─── Transiciones ───
+
+const WIDE = () => window.innerWidth > 776;
+
+function leave(a, y) {
+  a.scroll = y;
+  a.scrollers = $$('.shelf, .pills, .chips', a.el).filter((s) => s.scrollLeft).map((s) => [s, s.scrollLeft]);
+}
+// La que se va se queda quieta, en el mismo sitio, mientras entra la otra. El buscador, que va pegado arriba, se recoloca: al deslizarse la
+// pantalla en vez de la ventana, su sitio se cuenta desde otro borde.
+function freeze(a, y) {
+  const s = $('.search-wrap', a.el);
+  const top = s?.getBoundingClientRect().top;
+  a.el.classList.add('frozen');
+  a.el.scrollTop = y;
+  if (s) s.style.transform = tf(0, top - s.getBoundingClientRect().top);
+}
+function thaw(a) {
+  stop(a.el);
+  a.el.classList.remove('frozen');
+  a.el.style.cssText = '';
+  const s = $('.search-wrap', a.el);
+  if (s) s.style.transform = '';
+}
+// Una pantalla en movimiento se lleva pegado el fondo de la barra, para que lo de debajo no asome por detrás del título.
+function capOn(el, y, o) {
+  const c = document.createElement('div');
+  c.className = 'cap';
+  Object.assign(c.style, { top: `${y}px`, opacity: o });
+  el.append(c);
+  return c;
+}
+// Lo que lleva cada pantalla mientras se mueve se quita al acabar.
+function putPage(e) {
+  if (!e.el.isConnected) view.append(e.el);
+  e.scrollers?.forEach(([s, x]) => { s.scrollLeft = x; });
+  window.scrollTo(0, e.scroll || 0);
+  nearTop(e, window.scrollY);
+}
 
 function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
   trans?.end();
   const a = from && from !== e && from.el?.isConnected ? from : null;
   const y = window.scrollY;
-  if (a) {
-    a.scroll = y;
-    a.scrollers = $$('.shelf, .chips', a.el).filter((s) => s.scrollLeft).map((s) => [s, s.scrollLeft]);
-  }
+  if (a) leave(a, y);
   if (!e.el || e.stale) paintPage(e);
   if (kind !== 'none' && (!a || document.hidden)) kind = 'none';
-  if (kind !== 'none' && calm()) kind = 'tab';
-  let cap = null;
-  if (a && (kind === 'push' || kind === 'pop')) {
-    a.el.classList.add('frozen'); // se queda quieta, en el mismo sitio, mientras entra la otra
-    a.el.scrollTop = y;
-    if (bar.o) { // y se lleva el fondo que tenía la barra, para que lo de debajo no asome por detrás del título nuevo
-      cap = document.createElement('div');
-      cap.className = 'cap';
-      Object.assign(cap.style, { top: `${y}px`, opacity: bar.o });
-      a.el.append(cap);
-    }
+  if (calm() && kind !== 'none') kind = 'fade';
+  const extra = []; // lo que se pone solo mientras dura
+  const moves = kind === 'tab' || kind === 'push' || kind === 'pop';
+  if (a && moves) {
+    freeze(a, y);
+    if (bar.o && !bar.under) extra.push(capOn(a.el, y, bar.o));
+    if (kind === 'pop' && wall.seen && !WIDE()) { const back = wallCopy(y); a.el.prepend(back); extra.push(back); } // tapa lo de debajo mientras se aparta
   } else if (a) a.el.remove();
   for (const el of [...view.children]) if (el !== e.el && el !== a?.el) el.remove();
-  if (!e.el.isConnected) view.append(e.el);
-  e.scrollers?.forEach(([s, x]) => { s.scrollLeft = x; });
-  window.scrollTo(0, e.scroll || 0);
+  putPage(e);
   shown = e;
-  showWall(kind === 'none' ? null : a);
   markPlaying(e.el);
   updateBar(e, kind);
+  shiftWall(y, kind !== 'none' && !calm());
+  paintSides();
   if (kind === 'none') return;
 
   const clean = [];
@@ -3462,68 +3642,79 @@ function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
       trans = null;
       stop(e.el);
       e.el.style.cssText = '';
-      if (a) {
-        stop(a.el);
-        a.el.remove();
-        a.el.classList.remove('frozen');
-        a.el.style.cssText = '';
-        cap?.remove();
-      }
+      if (a && moves) { a.el.remove(); thaw(a); }
+      extra.forEach((x) => x.remove());
       stop(shade);
       shade.hidden = true;
-      showWall();
+      view.classList.remove('shifting');
       clean.forEach((f) => f());
     },
   };
   trans = t;
-  const moves = kind === 'tab' ? [tabIn(e, dir)] : kind === 'push' ? pushIn(e, a, clean) : popOut(e, a, clean);
-  hold(Promise.all(moves)).then(() => t.end());
+  if (moves) view.classList.add('shifting');
+  hold(Promise.all(kind === 'fade' ? [fade(e.el, 0, 1, 140)] : kind === 'tab' ? tabIn(e, a, dir) : kind === 'push' ? pushIn(e, a, clean, extra) : popOut(e, a, clean))).then(() => t.end());
 }
 
-const tabIn = (e, dir) => {
-  if (e.v === 'home' && wallOn()) fade(wall.el, 0, 1, 200);
-  return calm() ? fade(e.el, 0, 1, 140)
-    : run(e.el, sample({ response: 0.3, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(dir * 24 * (1 - p), dir ? 0 : 9 * (1 - p)) })));
-};
+// Lo que entra en una pantalla nueva, pieza a pieza (ripple). Va por su cuenta: la transición acaba cuando acaba la pantalla, y lo que aún se
+// esté posando sigue sin estorbar.
+const BITS = '.large-title, .search-field, .pills, .chips, .kind-hero, .kind, .sec-head, .section-head, .sec-foot, .row, .shelf, .grid > .tile, .btn-row, .toolbar, .seg, .group-title, .group, .note, .tip, .banner, .lead, .steps, .folder-box, .empty, .hero > *, .home-foot';
+const bitsOf = (root) => $$(BITS, root).filter((x) => { const up = x.parentElement.closest(BITS); return !up || !root.contains(up); });
+
+// Al cambiar de pestaña, la de antes se aparta y la nueva llega como una ola, desde el lado de su pestaña.
+function tabIn(e, a, dir) {
+  a.el.style.opacity = 0;
+  ripple(bitsOf(e.el), { x: dir * 44, y: 10, s: 0.97, opts: { response: 0.4, damping: 0.86 } });
+  return [run(a.el, sample({ response: 0.22, damping: 1 }, (p) => ({ transform: tf(-dir * 34 * p), opacity: clamp(1 - p * 1.5) })))];
+}
 
 const visible = (r) => r.width > 0 && r.bottom > 50 && r.top < window.innerHeight - 60 && r.right > 8 && r.left < window.innerWidth - 8;
+const seen = (el) => !!el && visible(el.getBoundingClientRect());
 
-// Entra desde la derecha y empuja a la anterior; si tocaste una portada, la portada vuela a su sitio.
-function pushIn(e, a, clean) {
-  const cover = e.el.querySelector('.hero .cover');
-  const o = e.origin?.isConnected ? e.origin : null;
-  if (cover && o && visible(o.getBoundingClientRect())) return coverIn(e, a, cover, o, clean);
-  const d = window.innerWidth > 776 ? 70 : view.clientWidth;
+// Entra desde la derecha y empuja a la anterior. Si se ha tocado una portada, vuela a su sitio; si era una ficha de color, crece.
+function pushIn(e, a, clean, extra) {
+  const cover = $('.hero .cover', e.el);
+  const hero = $('.kind-hero', e.el);
+  const o = e.origin?.isConnected && seen(e.origin) ? e.origin : null;
+  if (cover && o?.matches('.art')) return coverIn(e, a, cover, o, clean);
+  if (hero && o?.matches('.kind')) return tileIn(e, a, hero, o, clean);
+  const wide = WIDE();
+  const d = wide ? 70 : view.clientWidth;
   const k = sample(SPRING.page, (p) => p);
   const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
   e.el.style.zIndex = 3;
   a.el.style.zIndex = 1;
   a.el.style.transform = tf(-0.28 * d);
-  shade.hidden = false;
+  if (wide && wall.seen) a.el.style.opacity = 0;
+  if (!wide && wall.seen) { const back = wallCopy(window.scrollY); e.el.prepend(back); extra.push(back); }
+  shade.hidden = wide && !!wall.seen;
   shade.style.opacity = 0.24;
+  ripple(bitsOf(e.el).filter((x) => x !== hero), { x: 34, o: 1, opts: { response: 0.5, damping: 0.9 }, span: 110 }); // cuanto más abajo, más tarda en llegar
   return [
-    play(e.el, (p) => ({ transform: tf(d * (1 - p)), opacity: d === 70 ? clamp(p) : 1 })),
-    play(a.el, (p) => ({ transform: tf(-0.28 * d * p) })),
+    play(e.el, (p) => ({ transform: tf(d * (1 - p)), opacity: wide ? clamp(p) : 1 })),
+    play(a.el, (p) => ({ transform: tf(-0.28 * d * p), opacity: wide && wall.seen ? clamp(1 - p * 1.4) : 1 })),
     play(shade, (p) => ({ opacity: clamp(p) * 0.24 })),
   ];
 }
 
 function popOut(e, a, clean) {
-  const cover = a.el.querySelector('.hero .cover');
-  const o = a.origin?.isConnected ? a.origin : null;
-  if (cover && o && visible(cover.getBoundingClientRect()) && visible(o.getBoundingClientRect())) return coverOut(e, a, cover, o, clean);
-  const d = window.innerWidth > 776 ? 70 : view.clientWidth;
+  const cover = $('.hero .cover', a.el);
+  const hero = $('.kind-hero', a.el);
+  const o = a.origin?.isConnected && seen(a.origin) ? a.origin : null;
+  if (cover && o?.matches('.art') && seen(cover)) return coverOut(e, a, cover, o, clean);
+  if (hero && o?.matches('.kind') && seen(hero)) return tileOut(e, a, hero, o, clean);
+  const wide = WIDE();
+  const d = wide ? 70 : view.clientWidth;
   const k = sample(SPRING.page, (p) => p);
   const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
   a.el.style.zIndex = 3;
   a.el.style.transform = tf(d);
-  if (d === 70) a.el.style.opacity = 0;
+  if (wide) a.el.style.opacity = 0;
   e.el.style.zIndex = 1;
-  shade.hidden = false;
+  shade.hidden = wide && !!wall.seen;
   shade.style.opacity = 0;
   return [
-    play(a.el, (p) => ({ transform: tf(d * p), opacity: d === 70 ? clamp(1 - p) : 1 })),
-    play(e.el, (p) => ({ transform: tf(-0.28 * d * (1 - p)) })),
+    play(a.el, (p) => ({ transform: tf(d * p), opacity: wide ? clamp(1 - p) : 1 })),
+    play(e.el, (p) => ({ transform: tf(-0.28 * d * (1 - p)), opacity: wide && wall.seen ? clamp(p) : 1 })),
     play(shade, (p) => ({ opacity: (1 - clamp(p)) * 0.24 })),
   ];
 }
@@ -3544,11 +3735,12 @@ function coverIn(e, a, cover, o, clean) {
   const fl = flyer(cover, cover.getBoundingClientRect(), clean, [cover, o]);
   e.el.style.zIndex = 3;
   a.el.style.zIndex = 1;
-  const rest = [...cover.parentElement.children].filter((x) => x !== cover);
+  if (wall.seen) a.el.style.opacity = 0; // con un fondo, las pantallas se transparentan: una se va mientras llega la otra
+  ripple(bitsOf(e.el).filter((x) => x !== cover), { y: 30, o: 1, opts: { response: 0.46, damping: 0.84 }, span: 120 });
   return [
     flip(fl, r0, SPRING.fly),
     fade(e.el, 0, 1, 200),
-    ...rest.map((x, i) => spring(x, { y: [16 + i * 5, 0] }, SPRING.page)),
+    wall.seen ? fade(a.el, 1, 0, 160) : null,
   ];
 }
 
@@ -3564,16 +3756,255 @@ function coverOut(e, a, cover, o, clean) {
   fl.style.transform = tf(r0.left - r1.left, r0.top - r1.top, k);
   return [
     spring(fl, { x: [0, r0.left - r1.left], y: [0, r0.top - r1.top], s: [1, k] }, { response: 0.36, damping: 1 }),
-    fade(a.el, 1, 0, 180),
+    fade(a.el, 1, 0, 160),
+    wall.seen ? fade(e.el, 0, 1, 220) : null,
   ];
+}
+
+// Una ficha de color que crece hasta ser la cabecera de su pantalla. El color va en una caja que se estira y lo escrito, aparte, para que
+// no se deforme.
+function tileBox(o, hero, clean) {
+  const r = o.getBoundingClientRect();
+  const h = hero.getBoundingClientRect();
+  const box = document.createElement('div');
+  box.className = 'flyer grow';
+  Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, background: o.style.getPropertyValue('--c') });
+  document.body.append(box);
+  const text = flyer(o, r, clean, [o]);
+  text.classList.add('bare');
+  clean.push(() => { stop(box); box.remove(); });
+  const [sx, sy] = [h.width / r.width, h.bottom / r.height]; // la cabecera llega hasta arriba del todo, aunque esté deslizada
+  const at = (p) => ({ transform: `translate3d(${lerp(0, h.left - r.left, p).toFixed(2)}px, ${lerp(0, -r.top, p).toFixed(2)}px, 0) scale(${lerp(1, sx, p).toFixed(4)}, ${lerp(1, sy, p).toFixed(4)})` });
+  return { box, text, at };
+}
+function tileIn(e, a, hero, o, clean) {
+  const { box, text, at } = tileBox(o, hero, clean);
+  e.el.style.zIndex = 3; // por encima de la ficha que crece
+  a.el.style.zIndex = 1;
+  a.el.style.opacity = 0;
+  Object.assign(box.style, at(1));
+  text.style.opacity = 0;
+  ripple([...hero.querySelectorAll('h1, p'), ...bitsOf(e.el).filter((x) => x !== hero)], { y: 36, o: 1, opts: { response: 0.5, damping: 0.82 }, span: 130, wait: 90 });
+  return [
+    run(box, sample({ response: 0.4, damping: 0.9 }, at)),
+    fade(text, 1, 0, 110),
+    fade(a.el, 1, 0, 150),
+    fade(e.el, 0, 1, 160, 130),
+  ];
+}
+function tileOut(e, a, hero, o, clean) {
+  const { box, text, at } = tileBox(o, hero, clean);
+  a.el.style.zIndex = 3;
+  a.el.style.opacity = 0;
+  e.el.style.zIndex = 1;
+  const k = sample({ response: 0.38, damping: 0.92 }, (p) => at(1 - p));
+  return [
+    run(box, k),
+    fade(text, 0, 1, 150, k.duration * 0.4),
+    fade(a.el, 1, 0, 110),
+    fade(e.el, 0, 1, 180, 70),
+  ];
+}
+
+// ─── Moverse con el dedo ───
+// De lado y desde cualquier sitio: entre las pestañas, entre los apartados de Biblioteca y, en una pantalla interior, hacia atrás. Las dos
+// pantallas van pegadas al dedo y hasta que se suelta no hay nada decidido: si no se llega, todo vuelve a su sitio.
+
+const GAP = 26; // lo que separa a dos pestañas vecinas
+const hand = { on: false, mode: '', way: 0, x: 0, w: 0, a: null, e: null, el: null, y: 0, dy: 0, bar: [0, 0], extra: [], side: {}, free: null };
+
+function startSwipes() {
+  sideways(view, {
+    can: (ev) => !!shown && !sheet && !playerOpen && !playerMoving && ev.clientX > 24 && !ev.target.closest('.shelf, .pills, .chips, .az, .grip, input, select, textarea'),
+    start(dx) {
+      if (sheet || playerOpen || playerMoving) return false; // la pulsación larga ya ha abierto un menú
+      trans?.end(); // si aún estaba llegando la anterior, ya ha llegado
+      const h = hand;
+      const st = NAV.stacks[NAV.tab];
+      h.on = true;
+      h.way = dx < 0 ? 1 : -1;
+      h.x = 0;
+      const next = TABS[TABS.indexOf(NAV.tab) + h.way];
+      h.mode = st.length > 1 ? (h.way < 0 ? 'back' : 'edge') : shown.v === 'library' && libNext(shown, h.way) ? 'turn' : next ? 'tab' : 'edge';
+      hold(new Promise((r) => { h.free = r; })); // mientras tanto no se vuelve a pintar nada
+      if (calm()) return true; // sin movimiento: se cambia al soltar
+      view.classList.add('shifting');
+      h.side = {};
+      if (h.mode === 'turn') { h.el = $('.lib-body', shown.el); stop(h.el); } else if (h.mode === 'edge') h.el = shown.el;
+      else pairUp(h.mode === 'back' ? st[st.length - 2] : NAV.stacks[next][NAV.stacks[next].length - 1]);
+      return true;
+    },
+    move(dx) {
+      const h = hand;
+      if (h.mode === 'turn') {
+        const way = dx < 0 ? 1 : -1;
+        h.x = libNext(shown, way) ? dx : rubber(dx, 150);
+        if (calm()) return;
+        h.el.style.transform = tf(h.x);
+        const peek = libPeek(way);
+        if (peek) peek.style.transform = tf(h.x + way * view.clientWidth);
+        if (h.side[-way]) h.side[-way].style.transform = tf(-way * view.clientWidth);
+        followChip(-h.x / view.clientWidth);
+        return;
+      }
+      if (h.mode === 'edge') { h.x = rubber(dx, 120); if (!calm()) h.el.style.transform = tf(h.x); return; }
+      h.x = h.way > 0 ? Math.min(0, dx) : Math.max(0, dx);
+      if (!calm()) paintPair(h.x);
+    },
+    end({ dx, vx, ok }) {
+      const h = hand;
+      const far = Math.abs(h.x);
+      const same = Math.abs(vx) > 380 ? vx < 0 === dx < 0 : null; // un golpe de dedo decide por sí solo
+      h.on = false;
+      h.free();
+      if (h.mode === 'turn') {
+        const way = dx < 0 ? 1 : -1;
+        const to = libNext(shown, way);
+        if (ok && to && (same ?? far > 90)) { turnTo(shown, to, way, h.x, vx); return; }
+      }
+      if (h.mode === 'turn' || h.mode === 'edge') {
+        if (calm()) return;
+        h.el.style.transform = '';
+        if (h.mode === 'turn' && chipFly.el?.isConnected) landChip($('.chips.lib', shown.el), chipFly.at);
+        const back = [spring(h.el, { x: [h.x, 0] }, SPRING.snap)];
+        for (const [way, el] of Object.entries(h.side)) if (el) back.push(spring(el, { x: [h.x + way * view.clientWidth, way * view.clientWidth] }, SPRING.snap));
+        const t = { end() { if (trans !== t) return; trans = null; stop(h.el); h.el.removeAttribute('style'); Object.values(h.side).forEach((el) => el?.remove()); view.classList.remove('shifting'); } };
+        trans = t;
+        hold(Promise.all(back)).then(() => t.end());
+        return;
+      }
+      const go = ok && Math.sign(dx) === -h.way && (same ?? far > h.w * 0.34);
+      if (calm()) { if (go) { if (h.mode === 'back') popView(); else switchTab(TABS[TABS.indexOf(NAV.tab) + h.way]); } return; }
+      settlePair(go, vx);
+    },
+  });
+}
+
+// Pone las dos pantallas juntas: la de ahora, quieta donde estaba, y la otra, al lado (o debajo, si es la anterior).
+function pairUp(e) {
+  const h = hand;
+  const a = shown;
+  h.a = a;
+  h.e = e;
+  h.y = window.scrollY;
+  h.w = h.mode === 'back' ? view.clientWidth : view.clientWidth + GAP;
+  h.extra = [];
+  leave(a, h.y);
+  if (!e.el || e.stale) paintPage(e);
+  freeze(a, h.y);
+  bar.hold = true;
+  bar.el.classList.add('away');
+  const was = bar.under ? 0 : bar.o;
+  if (h.mode === 'back') {
+    if (was) h.extra.push(capOn(a.el, h.y, was));
+    if (wall.seen) { const back = wallCopy(h.y); a.el.prepend(back); h.extra.push(back); }
+    a.el.style.zIndex = 3;
+    e.el.style.zIndex = 1;
+    shade.hidden = false;
+    bar.bg.style.opacity = 0;
+  } else bar.el.classList.remove('flat');
+  putPage(e);
+  markPlaying(e.el);
+  // Hacia atrás, cada pantalla lleva pegado el fondo de su barra. Entre pestañas la barra es la misma: pasa del que tenía al que tendrá.
+  const o = e.v === 'search' ? 0 : clamp((window.scrollY - barSpec(e).from) / 16);
+  if (h.mode === 'back' && o) h.extra.push(capOn(e.el, window.scrollY, o));
+  h.bar = [was, o];
+  h.dy = wallY(h.y) - wallY(window.scrollY); // lo que saltaría el fondo al ser otro el deslizamiento
+  paintPair(0);
+}
+const pairLook = (x) => {
+  const h = hand;
+  const p = Math.abs(x) / h.w;
+  return h.mode === 'back'
+    ? { a: tf(x), e: tf(-0.28 * h.w * (1 - p)), shade: (1 - p) * 0.24, p }
+    : { a: tf(x), e: tf(x + h.way * h.w), p };
+};
+function paintPair(x) {
+  const h = hand;
+  const l = pairLook(x);
+  h.a.el.style.transform = l.a;
+  h.e.el.style.transform = l.e;
+  if (h.mode === 'back') { shade.style.opacity = l.shade; return; }
+  bar.bg.style.opacity = lerp(h.bar[0], h.bar[1], clamp(l.p));
+  placePill(TABS.indexOf(NAV.tab) + h.way * l.p);
+  if (wall.seen) wall.move.style.transform = tf(wall.x - h.way * WALL_DX * l.p, h.dy * (1 - l.p));
+}
+// Al soltar, un muelle termina el camino con la velocidad que llevaba el dedo.
+function settlePair(go, vx) {
+  const h = { ...hand };
+  const { a, e, mode, way, x, w } = h;
+  const to = go ? -way * w : 0;
+  const left = to - x;
+  const k = sample({ response: 0.36, damping: 1, velocity: left ? clamp(vx / left, 0, 16) : 0 }, (p) => lerp(x, to, p));
+  const play = (el, f) => run(el, { frames: k.frames.map(f), duration: k.duration });
+  const moves = [play(a.el, (v) => ({ transform: pairLook(v).a })), play(e.el, (v) => ({ transform: pairLook(v).e }))];
+  a.el.style.transform = pairLook(to).a;
+  e.el.style.transform = pairLook(to).e;
+  if (mode === 'back') { moves.push(play(shade, (v) => ({ opacity: pairLook(v).shade }))); shade.style.opacity = pairLook(to).shade; } else {
+    moves.push(play(bar.bg, (v) => ({ opacity: lerp(h.bar[0], h.bar[1], clamp(pairLook(v).p)) })));
+    bar.bg.style.opacity = h.bar[go ? 1 : 0];
+  }
+  const wx = wall.x;
+  if (go) {
+    tick(6);
+    if (mode === 'back') NAV.stacks[NAV.tab].pop(); else NAV.tab = TABS[TABS.indexOf(NAV.tab) + way];
+    shown = e;
+    if (mode === 'tab') updateTabs(true);
+    wall.x = wallX();
+    updateBar(e, mode === 'back' ? 'pop' : 'tab');
+    if (mode === 'tab') bar.el.classList.remove('flat'); // hasta el final
+    syncHistory();
+  } else if (mode === 'tab') slidePill(TABS.indexOf(NAV.tab));
+  if (mode === 'tab' && wall.seen) {
+    const p = Math.abs(x) / w;
+    const y = go ? 0 : h.dy;
+    wall.move.style.transform = tf(wall.x, y);
+    moves.push(spring(wall.move, { x: [wx - way * WALL_DX * p, wall.x], y: [h.dy * (1 - p), y] }, SPRING.page));
+  }
+  const t = {
+    end() {
+      if (trans !== t) return;
+      trans = null;
+      const [stay, gone] = go ? [e, a] : [a, e];
+      gone.el.remove();
+      thaw(gone);
+      thaw(stay);
+      h.extra.forEach((n) => n.remove());
+      stop(shade);
+      shade.hidden = true;
+      if (!go) {
+        window.scrollTo(0, h.y);
+        if (mode === 'tab' && wall.seen) { stop(wall.move); wall.move.style.transform = tf(wall.x); }
+      }
+      bar.hold = false;
+      bar.o = -1;
+      stop(bar.bg);
+      bar.el.classList.toggle('flat', !!bar.under);
+      bar.el.classList.remove('away');
+      view.classList.remove('shifting');
+      updateTopbar();
+      if (stay.stale) whenFree(render);
+    },
+  };
+  trans = t;
+  hold(Promise.all(moves)).then(() => t.end());
 }
 
 // ─── Barra superior ───
 
-const bar = { el: $('#topbar'), bg: $('#topbar .tb-bg'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, o: 0, titled: null, from: 2, at: 36, tint: false, near: null };
+const bar = { el: $('#topbar'), bg: $('#topbar .tb-bg'), title: $('#topbar-title span'), back: $('#back'), acts: $('#topbar-actions'), html: null, o: 0, titled: null, from: 2, at: 36, tint: false, under: null, hold: false };
 const BAR_ICON = { add: 'plus', settings: 'sliders', 'album-menu': 'more', 'artist-menu': 'more', 'playlist-menu': 'more', 'folder-menu': 'more', 'kind-menu': 'more', 'kind-photo': 'photo' };
 const BAR_LABEL = { add: 'Añadir canciones', settings: 'Ajustes', 'kind-photo': 'Foto de portada' };
 const BAR_ACT = { add: 'add-music', settings: 'open-settings' };
+
+// Dónde cambia la barra en cada pantalla (at, from): el título pequeño aparece justo cuando el grande se esconde debajo. Si la cabecera es de
+// color (tint), el fondo de la barra también espera hasta ahí.
+function barSpec(e) {
+  const h = e.el.querySelector('.hero h1, .kind-hero h1, .large-title');
+  const at = h ? Math.max(20, h.getBoundingClientRect().bottom + window.scrollY - bar.el.offsetHeight - 6) : 36;
+  const tint = !!h?.closest('.kind-hero');
+  return { at, tint, from: tint ? at - 12 : 2 };
+}
 
 function updateBar(e, kind = 'none') {
   const deep = NAV.stacks[NAV.tab].length > 1;
@@ -3595,12 +4026,9 @@ function updateBar(e, kind = 'none') {
     bar.acts.innerHTML = html;
     if (html && kind !== 'none') fade(bar.acts, 0, 1, 220);
   }
-  // El título pequeño aparece justo cuando el grande se esconde bajo la barra. Si la cabecera es de color, el fondo de la barra también.
-  const h = e.el.querySelector('.hero h1, .kind-hero h1, .large-title');
-  bar.at = h ? Math.max(20, h.getBoundingClientRect().bottom + window.scrollY - bar.el.offsetHeight - 6) : 36;
-  bar.tint = !!h?.closest('.kind-hero');
-  bar.from = bar.tint ? bar.at - 12 : 2;
-  bar.el.classList.toggle('flat', e.v === 'search');
+  Object.assign(bar, barSpec(e));
+  bar.under = e.v === 'search' ? $('.search-back', e.el) : null;
+  bar.el.classList.toggle('flat', !!bar.under);
   if (moving) bar.el.classList.add('still'); // al cambiar de pantalla no se funde: ya se mueve la pantalla
   updateTopbar();
   if (moving) requestAnimationFrame(() => requestAnimationFrame(() => bar.el.classList.remove('still')));
@@ -3608,28 +4036,37 @@ function updateBar(e, kind = 'none') {
 
 // El fondo de la barra aparece a la vez que se desliza, sin fundido: con uno, al deslizar rápido se veía el contenido por debajo.
 function updateTopbar() {
+  if (bar.hold) return; // con dos pantallas a la vista, cada una lleva lo suyo (pairUp)
   const y = window.scrollY;
   const o = Math.round(clamp((y - bar.from) / 16) * 100) / 100;
   const titled = y > bar.at;
   if (o !== bar.o) { bar.o = o; bar.bg.style.opacity = o; }
+  if (bar.under) bar.under.style.opacity = o;
   if (titled !== bar.titled) { bar.titled = titled; bar.el.classList.toggle('titled', titled); }
   bar.el.classList.toggle('on-color', bar.tint && !titled);
-  if (shown?.v === 'home' && document.body.classList.contains('walled')) { // las canciones suben hasta donde el fondo se ve más: ahí se cubre un poco
-    const v = Math.round(clamp(y / 180) * 50) / 50;
+  if (wall.seen) { // en Inicio, el fondo se ve más detrás del saludo; cuando las canciones suben hasta ahí, se cubre un poco
+    const v = shown?.v === 'home' ? Math.round(clamp(y / 180) * 50) / 50 : 1;
     if (v !== wall.y) { wall.y = v; wall.veil.style.opacity = v; }
   }
   if (y < 0 || pull.y) stretch(Math.min(0, y));
   // Lo que acompaña al dedo arriba del todo (títulos y cabeceras) solo está puesto cerca del principio: más abajo no se ve y gastaría.
-  if (y < 420 !== bar.near) { bar.near = y < 420; document.documentElement.classList.toggle('near-top', bar.near); }
+  if (shown && y < 420 !== shown.near) nearTop(shown, y);
 }
 
-// Al tirar de la pantalla hacia abajo (el rebote del iPhone), el título o la portada crecen un poco con el dedo.
-const pull = { y: 0, el: null };
+function nearTop(e, y) { e.near = y < 420; e.el.classList.toggle('near-top', e.near); }
+
+// Al tirar de la pantalla hacia abajo (el rebote del iPhone), el título o la portada crecen un poco con el dedo y, encima del título, la onda
+// del logo. Si se tira del todo, al soltar baja una ola por la pantalla.
+const pull = { y: 0, el: null, full: false };
 function stretch(y) {
   if (y === pull.y || (calm() && y)) return;
   if (!pull.y) pull.el = $('.kind-hero > .k-pic, .kind-hero > .wave, .hero > .cover, .large-title', shown.el);
+  const back = y > pull.y;
   pull.y = y;
+  if (pull.el?.matches('.large-title')) stretchWave(shown.el, -y);
   if (pull.el) pull.el.style.scale = y ? (1 - y / (pull.el.matches('.large-title') ? 1300 : 460)).toFixed(4) : '';
+  if (y < -92) pull.full = true;
+  else if (pull.full && back && y > -60) { pull.full = false; wash(bitsOf(shown.el)); }
 }
 
 // ─── Ritmo ───
@@ -3655,16 +4092,53 @@ function feelPace() {
 window.addEventListener('scroll', updateTopbar, { passive: true });
 window.addEventListener('scroll', feelPace, { passive: true });
 
+// ─── Vida al deslizar ───
+// Lo que acompaña al dedo y no puede llevar el CSS: las ondas bailan y, si una lista lanzada se para de golpe, las filas dan un tirón.
+const slide = { y: 0, at: 0, v: 0, timer: 0 };
+function onSlide() {
+  const now = performance.now();
+  const y = window.scrollY;
+  const dt = now - slide.at;
+  slide.v = dt < 120 && dt > 0 ? lerp(slide.v, ((y - slide.y) / dt) * 1000, 0.6) : 0; // en píxeles por segundo. Tras un salto de pantalla, cero
+  slide.y = y;
+  slide.at = now;
+  if (!isFlow() || !shown?.el) return;
+  if (Math.abs(slide.v) > 40) dance(shown.el);
+  clearTimeout(slide.timer);
+  slide.timer = setTimeout(stopSlide, 70);
+}
+function stopSlide() {
+  if (Math.abs(slide.v) > 900 && !trans && !hand.on && !$('.az.held') && Date.now() - lastTouch < 4000) tug($$('.row, .kind-row, .grid > .tile', shown.el), slide.v, touchY);
+  slide.v = 0;
+  slide.timer = setTimeout(rest, 90);
+}
+let touchY = window.innerHeight / 2;
+document.addEventListener('pointerdown', (ev) => { touchY = ev.clientY; }, { passive: true, capture: true });
+window.addEventListener('scroll', onSlide, { passive: true });
+const comeIn = FLOWS ? null : arrivals(() => isFlow() && !trans && slide.v > 30 && performance.now() - slide.at < 160);
+
 // ═════════════════════════ Vistas ═════════════════════════
 
 const ROW = 60;         // alto de una fila de canción
 const ROW_ARTIST = 64;
 const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>';
 
-function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null, share = 0 } = {}) {
+function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null, share = 0, find = '' } = {}) {
   const playing = P.cur === t.id;
   const second = sub ?? artistOf(t);
-  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${playing ? EQ : ''}<span>${esc(t.title)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${esc(second)}</span></div></div>${extra || `<button class="icon-btn more dots" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}"></button>`}</div>`;
+  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${playing ? EQ : ''}<span>${lit(t.title, find)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${lit(second, find)}</span></div></div>${extra || `<button class="icon-btn more dots" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}"></button>`}</div>`;
+}
+
+// Lo que se ha buscado, de color dentro del texto. Se compara sin tildes ni mayúsculas, letra a letra para saber dónde cae.
+function lit(text, find) {
+  if (!find || !text) return esc(text);
+  let plain = '';
+  const at = [];
+  [...text].forEach((c, i) => { for (const f of fold(c)) { plain += f; at.push(i); } });
+  const chars = [...text];
+  const on = new Set();
+  for (const w of find.split(/\s+/).filter(Boolean)) for (let i = plain.indexOf(w); i >= 0; i = plain.indexOf(w, i + w.length)) for (let j = 0; j < w.length; j++) on.add(at[i + j]);
+  return on.size ? chars.map((c, i) => (on.has(i) ? `<mark>${esc(c)}</mark>` : esc(c))).join('').replaceAll('</mark><mark>', '') : esc(text);
 }
 
 // Lo que va a la derecha de una fila: un dato y, debajo, otro más pequeño.
@@ -3754,14 +4228,18 @@ function kindBoard(max = Infinity) {
   const cut = all.length > max ? all.slice(0, max - 1) : all;
   const rest = all.slice(cut.length);
   const now = curTrack();
-  const tiles = cut.map((g) => [g.ids.length, `data-act="open-kind" data-key="${g.key}"`, g.color, g.short, picHTML(`kind:${g.key}`, 'mid') + wave(g), !!now && kindOf(now) === g.key, !!S.pics[`kind:${g.key}`]]);
-  if (rest.length) tiles.push([rest.reduce((n, g) => n + g.ids.length, 0), 'data-act="open-kinds"', NONE.color, `${rest.length} tipos más`, wave({ wave: [22, 44, 66, 88, 66, 44, 22] }), false]);
-  // Filas de dos y de tres, con las de dos (más anchas) primero.
+  const tiles = cut.map((g) => ({ n: g.ids.length, act: `data-act="open-kind" data-key="${g.key}"`, color: g.color, name: g.short, art: picHTML(`kind:${g.key}`, 'mid') + wave(g), cls: `${S.pics[`kind:${g.key}`] ? ' pic' : ''}${now && kindOf(now) === g.key ? ' on' : ''}` }));
+  if (rest.length) tiles.push({ n: rest.reduce((n, g) => n + g.ids.length, 0), act: 'data-act="open-kinds"', color: NONE.color, name: `${rest.length} tipos más`, art: wave({ wave: [22, 44, 66, 88, 66, 44, 22] }) });
+  return board(tiles);
+}
+// Fichas de color en filas de dos y de tres, con las de dos (más anchas) primero. Cada una ocupa según las canciones que tiene. even: de dos
+// en dos y todas iguales.
+function board(tiles, even = false) {
   const n = tiles.length;
   const rows = [];
-  const twos = n === 1 ? 0 : [0, 2, 1][n % 3];
+  const twos = even ? n : n === 1 ? 0 : [0, 2, 1][n % 3];
   for (let i = 0; i < n;) { const w = n === 1 ? 1 : rows.length < twos ? 2 : 3; rows.push(tiles.slice(i, i + w)); i += w; }
-  const tile = ([c, act, color, name, art, on, pic]) => `<button class="kind${pic ? ' pic' : ''}${on ? ' on' : ''}" ${act} style="--c:${color};flex-grow:${Math.round(c ** 0.62 * 10)}" aria-label="${esc(name)}, ${plural(c, 'canción', 'canciones')}">${art}<span class="k1">${esc(name)}</span><span class="k2">${nf.format(c)}</span></button>`;
+  const tile = (t) => `<button class="kind${t.cls || ''}" ${t.act} style="--c:${t.color};flex-grow:${even ? 1 : Math.round(t.n ** 0.62 * 10)}" aria-label="${esc(t.name)}, ${plural(t.n, 'canción', 'canciones')}">${t.art}<span class="k1">${esc(t.name)}</span><span class="k2">${nf.format(t.n)}</span></button>`;
   return `<div class="kinds">${rows.map((r) => `<div class="kind-row">${r.map(tile).join('')}</div>`).join('')}</div>`;
 }
 // Mientras se ordenan, cuántas quedan.
@@ -3858,7 +4336,6 @@ VIEWS.home = (e) => {
 };
 
 // El fondo, el nombre, qué apartados se ven y en qué orden.
-const wallName = () => (wallOn() ? S.settings.wall.kind === 'photo' ? 'Tu foto' : 'Tus colores' : 'Ninguno');
 function homeSheet() {
   const { order, off } = homeState();
   const cell = (act, ic, label, val) => `<button class="cell action" data-act="${act}">${icon(ic)}<span class="grow">${label}</span><span class="val">${esc(val)}</span>${icon('back', 'chev')}</button>`;
@@ -3880,7 +4357,7 @@ function moveHome(from, to) {
 VIEWS.search = (e) => ({
   title: 'Buscar',
   html: `<h1 class="large-title">Buscar</h1>
-    <div class="search-wrap"><label class="search-field">${icon('search')}
+    <div class="search-wrap"><i class="search-back"></i><label class="search-field">${icon('search')}
       <input id="q" type="search" placeholder="Canciones, artistas o letras" value="${esc(e.q || '')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       <button type="button" class="icon-btn clear" data-act="clear-search" aria-label="Borrar búsqueda"${e.q ? '' : ' hidden'}>${icon('close')}</button>
     </label></div>
@@ -3906,16 +4383,37 @@ const langLists = memo(() => {
   return m;
 });
 
-// Otras formas de recorrer la biblioteca. Los tipos de música están en Inicio y en Biblioteca.
+// El aspecto de cada lista de Buscar, el mismo en su ficha y en su cabecera: un color y un abanico con sus portadas, el dibujo de esa versión
+// o la palabra «canción» en ese idioma.
+const LIST_COLOR = { new: '#5a3fd6', top: '#cf3166', old: '#855610', added: '#0a7a6b', recent: '#1f69ae', nolyrics: '#3a5dbd', check: '#94501f' };
+function fan(ids, size = '') {
+  const arts = [];
+  for (const id of ids) { const a = S.tracks.get(id)?.artId; if (a && !arts.includes(a) && arts.push(a) === 3) break; }
+  return arts.length ? `<span class="fan">${arts.map((a) => artHTML({ artId: a }, size)).join('')}</span>` : '';
+}
+function listLook(key, ids, size) {
+  const [kind, id] = String(key).split(':');
+  if (kind === 'v') { const [color, art] = VERSION_LOOK[id]; return { color, art }; }
+  if (kind === 'l') { const [color, w] = LANG_LOOK[id]; return { color, art: `<span class="word" lang="${id}" style="--len:${/^[a-zà-ÿа-я]/i.test(w) ? w.length : w.length * 1.8}" aria-hidden="true">${w}</span>` }; }
+  return { color: LIST_COLOR[key] || NONE.color, art: fan(ids, size) };
+}
+
+// Los artistas que más escuchas y, si aún no hay bastantes, los que más canciones tienen.
+const topArtists = (n) => [...S.artists.values()].map((a) => [a.ids.reduce((sum, id) => sum + heardOf(S.tracks.get(id)), 0), a])
+  .sort((a, b) => b[0] - a[0] || b[1].ids.length - a[1].ids.length || b[1].added - a[1].added).slice(0, n).map((x) => x[1]);
+
+// Sin escribir nada: otras formas de recorrer la biblioteca. Los tipos de música están en Inicio y en Biblioteca.
 function explore() {
-  const all = allTracks();
-  const tag = (key, name, n) => (n ? `<button class="tag" data-act="open-list" data-key="${key}">${esc(name)}<small>${nf.format(n)}</small></button>` : '');
-  const group = (title, tags) => { const html = tags.join(''); return html ? `<h2 class="tags-title">${title}</h2><div class="tags">${html}</div>` : ''; };
-  const count = (key) => SMART[key].get().length;
+  const tile = (key, name, ids) => ({ n: ids.length, act: `data-act="open-list" data-key="${key}"`, name, ...listLook(key, ids) });
+  const group = (id, title, tiles, even) => { const l = tiles.filter((t) => t.n); return l.length ? `<section class="x-${id}" data-k="x-${id}"><div class="section-head"><h2>${title}</h2></div>${board(l, even)}</section>` : ''; };
+  const ids = (key) => SMART[key].get().map((t) => t.id);
+  const artists = topArtists(12);
+  const lower = (name) => name.replace(/^En (.)/, (_, c) => c.toUpperCase());
   return `<div data-k="explore" class="explore">
-    ${group('Tu música', [tag('new', 'Sin escuchar', count('new')), tag('top', 'Más escuchadas', count('top')), tag('old', 'Hace tiempo que no suenan', count('old')), tag('added', 'Añadidas hace poco', count('added')), tag('nolyrics', 'Sin letra', all.filter(noLyrics).length)])}
-    ${group('Versiones', VERSIONS.map(([id, name]) => tag(`v:${id}`, name, versionLists().get(id).length)))}
-    ${group('Idioma', Object.entries(LANGS).map(([id, name]) => [id, name, langLists().get(id).length]).sort((a, b) => b[2] - a[2]).map(([id, name, n]) => tag(`l:${id}`, name, n)))}
+    ${artists.length > 3 ? `<div class="shelf faces" data-k="x-faces">${artists.map((a) => `<button class="tile center" data-act="open-artist" data-key="${esc(a.key)}">${artHTML(a, 'mid round', a.name)}<span class="t1">${esc(a.name)}</span></button>`).join('')}</div>` : ''}
+    ${group('mine', 'Tu música', [['new', 'Sin escuchar'], ['top', 'Más escuchadas'], ['added', 'Añadidas hace poco'], ['old', 'Hace tiempo que no suenan'], ['nolyrics', 'Sin letra']].map(([k, name]) => tile(k, name, ids(k))), true)}
+    ${group('vers', 'Versiones', VERSIONS.map(([id, name, , short]) => tile(`v:${id}`, short || name, versionLists().get(id))))}
+    ${group('lang', 'Idioma', Object.entries(LANGS).map(([id, name]) => tile(`l:${id}`, lower(name), langLists().get(id))).sort((a, b) => b.n - a.n))}
   </div>`;
 }
 
@@ -3943,13 +4441,13 @@ function searchResults(e) {
   const waiting = flat(qRaw).length >= 3 && e.inLyrics?.q !== qRaw;
   if (!songs.length && !artists.length && !albums.length && !lists.length && !kinds.length && !lyr.length) {
     if (waiting) return '';
-    return `<div class="empty"><h2>Sin resultados para «${esc(qRaw.trim())}»</h2><p>Prueba con otra palabra o escribe una frase de la letra.</p></div>`;
+    return `<div class="empty">${wave({ wave: [10, 10, 10, 10, 10, 10, 10] })}<h2>Sin resultados para «${esc(qRaw.trim())}»</h2><p>Prueba con otra palabra o escribe una frase de la letra.</p></div>`;
   }
   let html = '';
   if (kinds.length) html += `<div class="list" data-k="s-kinds">${kinds.map(kindRow).join('')}</div>`;
   if (artists.length) html += shelf('Artistas', artists.map(artistTile));
   if (albums.length) html += shelf('Álbumes', albums.map(albumTile));
-  if (songs.length) html += `<section data-k="s-songs"><div class="section-head"><h2>Canciones</h2></div>${trackList(songs, 'sr', `Búsqueda «${qRaw.trim()}»`, null)}</section>`;
+  if (songs.length) html += `<section data-k="s-songs"><div class="section-head"><h2>Canciones</h2></div>${trackList(songs, 'sr', `Búsqueda «${qRaw.trim()}»`, null, { find: q })}</section>`;
   if (lists.length) html += `<section data-k="s-lists"><div class="section-head"><h2>Listas</h2></div><div class="list">${lists.map(playlistRow).join('')}</div></section>`;
   if (lyr.length) {
     registerList('srl', lyr.map(([t]) => t.id), `En la letra: «${qRaw.trim()}»`, null);
@@ -4056,39 +4554,37 @@ VIEWS.library = (e) => {
   return { title: 'Biblioteca', html: `<h1 class="large-title">Biblioteca</h1><div class="chips lib">${chips}</div><div class="lib-body" data-k="seg-${seg}">${body}</div>`, actions: ['add', 'settings'] };
 };
 
-// Biblioteca: se pasa al apartado de al lado deslizando con el dedo. El de ahora sigue al dedo y, al soltar, el otro entra pegado a él.
-const turn = { body: null, x: 0, free: null };
+// Biblioteca: al apartado de al lado se pasa deslizando con el dedo (startSwipes). El de ahora lo sigue y, al soltar, el otro entra pegado a él.
 const libNext = (e, way) => LIB[LIB.findIndex(([k]) => k === libSeg(e)) + way]?.[0];
-function startTurns() {
-  sideways(view, {
-    can: (ev) => shown?.v === 'library' && !trans && !sheet && !playerOpen && !isBusy() && ev.clientX > 24 && !!ev.target.closest('.v-library') && !ev.target.closest('.chips, .seg, .az, input'),
-    start() {
-      turn.body = $('.lib-body', shown.el);
-      turn.x = 0;
-      stop(turn.body);
-      hold(new Promise((r) => { turn.free = r; })); // mientras tanto no se vuelve a pintar nada
-    },
-    move(dx) {
-      turn.x = libNext(shown, dx < 0 ? 1 : -1) ? dx : rubber(dx, 150);
-      if (!calm()) turn.body.style.transform = tf(turn.x);
-    },
-    end({ dx, vx, ok }) {
-      const way = dx < 0 ? 1 : -1;
-      const to = libNext(shown, way);
-      turn.free();
-      if (ok && to && (Math.abs(vx) > 380 ? vx < 0 === dx < 0 : Math.abs(dx) > 90)) { turnTo(shown, to, way, turn.x, vx); return; }
-      turn.body.style.transform = '';
-      if (turn.x && !calm()) spring(turn.body, { x: [turn.x, 0] }, SPRING.snap);
-    },
-  });
+// El apartado de al lado, ya pintado, para que asome mientras se arrastra. Si la lista está bajada, asoma desde el principio, con su título.
+function libPeek(way) {
+  const { side } = hand;
+  if (side[way] !== undefined) return side[way];
+  const to = libNext(shown, way);
+  if (!to) return (side[way] = null);
+  const now = $('.lib-body', shown.el);
+  const deep = $('.chips.lib', shown.el).getBoundingClientRect().top < bar.el.offsetHeight;
+  const el = document.createElement('div');
+  el.className = 'lib-peek';
+  el.innerHTML = VIEWS.library({ ...shown, seg: to, alone: false }).html;
+  if (!deep) $$('.large-title, .chips.lib', el).forEach((x) => x.remove());
+  Object.assign(el.style, { top: `${deep ? window.scrollY : now.offsetTop}px`, paddingTop: deep ? 'var(--bar-h)' : '', transform: tf(way * view.clientWidth) });
+  shown.el.append(el);
+  mountLists(el, hydrateNow);
+  hydrateNow(el);
+  return (side[way] = el);
 }
 function turnTo(e, to, way, x, vx) {
   const old = $('.lib-body', e.el);
+  const peek = hand.side[way];
+  hand.side = {};
   const w = view.clientWidth;
   const at = old.getBoundingClientRect().top;
   const under = bar.el.offsetHeight;
   const deep = $('.chips.lib', e.el).getBoundingClientRect().top < under; // con los botones escondidos, el nuevo se ve desde el principio
   tick(5);
+  if (peek) old.before($('.lib-body', peek)); // el que asomaba pasa a ser el bueno
+  $$('.lib-peek', e.el).forEach((n) => n.remove());
   old.remove();
   setLib(e, to);
   if (deep) { window.scrollTo(0, 0); updateTopbar(); }
@@ -4098,16 +4594,49 @@ function turnTo(e, to, way, x, vx) {
   old.removeAttribute('data-k');
   Object.assign(old.style, { position: 'absolute', left: 0, right: 0, top: `${at - e.el.getBoundingClientRect().top}px`, transform: tf(-way * w), pointerEvents: 'none', clipPath: deep ? `inset(${under - at}px 0 0)` : '' });
   e.el.append(old);
+  view.classList.add('shifting');
   const k = sample({ response: 0.38, damping: 1, velocity: clamp((-way * vx) / (w - Math.abs(x)), 0, 14) }, (p) => p);
   const play = (el, from, end) => run(el, { frames: k.frames.map((p) => ({ transform: tf(lerp(from, end, p)) })), duration: k.duration });
   const coming = deep ? [...$$('.large-title, .chips.lib', e.el), body] : [body];
-  hold(Promise.all([play(old, x, -way * w), ...coming.map((el) => play(el, x + way * w, 0))])).then(() => old.remove());
+  const t = { end() { if (trans !== t) return; trans = null; coming.forEach(stop); old.remove(); view.classList.remove('shifting'); } };
+  trans = t;
+  hold(Promise.all([play(old, x, -way * w), ...coming.map((el) => play(el, x + way * w, 0))])).then(() => t.end());
 }
+
+// La pastilla del apartado elegido va con el dedo hasta el de al lado o, si se toca otro, se desliza hasta él. Solo existe mientras se mueve.
+const chipFly = { el: null, at: null };
+const chipSpot = (b) => [b.offsetLeft, b.offsetWidth];
+const chipLook = ([l, w]) => ({ transform: `translate3d(${l.toFixed(1)}px, 0, 0) scaleX(${(w / 80).toFixed(4)})` });
+function moveChip(box, at) {
+  if (!chipFly.el?.isConnected) { chipFly.el = document.createElement('i'); chipFly.el.className = 'chip-fly'; box.append(chipFly.el); box.classList.add('flying'); }
+  chipFly.at = at;
+  Object.assign(chipFly.el.style, chipLook(at));
+}
+function followChip(p) { // p: de -1 (el anterior) a 1 (el siguiente)
+  const box = $('.chips.lib', shown.el);
+  const on = $('.chip.on', box);
+  const to = p > 0 ? on.nextElementSibling : on.previousElementSibling;
+  const [a, b] = [chipSpot(on), chipSpot(to?.matches('.chip') ? to : on)];
+  const k = Math.min(1, Math.abs(p));
+  moveChip(box, [lerp(a[0], b[0], k), lerp(a[1], b[1], k)]);
+  for (const c of $$('.chip', box)) c.classList.toggle('hot', c === (k > 0.5 ? to : on));
+}
+function landChip(box, from) {
+  const to = chipSpot($('.chip.on', box));
+  if (calm() || !from) return;
+  moveChip(box, to);
+  for (const c of $$('.chip', box)) c.classList.toggle('hot', c.matches('.on'));
+  const { el } = chipFly;
+  run(el, sample({ response: 0.36, damping: 0.8 }, (p) => chipLook([lerp(from[0], to[0], p), Math.max(30, lerp(from[1], to[1], p))]))).then((ok) => { if (!ok) return; el.remove(); box.classList.remove('flying'); });
+}
+
 function setLib(e, seg) {
+  const from = chipFly.el?.isConnected ? chipFly.at : chipSpot($('.chip.on', e.el));
   e.seg = S.settings.lib = seg; // la próxima vez se abre por donde se dejó
   e.alone = false;
   saveSettings();
   refresh();
+  landChip($('.chips.lib', e.el), from);
 }
 
 // Índice alfabético: con muchas canciones, deslizar el dedo por el borde lleva directo a la letra.
@@ -4256,9 +4785,12 @@ VIEWS.list = (e) => {
   if (e.key === 'nolyrics' && tracks.length) extra = `<div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
   if (e.key === 'check' && tracks.length) extra = `<p class="note" style="margin:0 16px 12px">Onda ha escuchado estas canciones y no está segura de su letra. Con la canción puesta, abre la letra, toca los tres puntos y elige «Buscar otra letra» o «Generar con IA».</p><div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
   const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : e.key === 'check' ? 'Ninguna. Las letras revisadas coinciden con lo que se canta.' : 'No hay canciones aquí todavía.'}</p>`;
+  const { color, art } = listLook(SMART[e.key] || /^[vl]:/.test(e.key) ? e.key : 'added', tracks.map((t) => t.id), 'mid');
+  const secs = tracks.reduce((n, t) => n + (t.duration || 0), 0);
   return {
     title: def.title,
-    html: `<h1 class="large-title">${esc(def.title)}</h1>${e.key === 'top' && tracks.length ? topSegment() : ''}${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t, i) => (e.key === 'top' ? topRow(t, i, tracks) : SONGS[e.key] ? { sub: e.key === 'added' ? null : subLong(t), extra: SONGS[e.key].right(t) } : { sub: e.key === 'check' ? vzWhy(t) : null }))}`,
+    html: `<div class="kind-hero" style="--c:${color}">${art}<h1>${esc(def.title)}</h1><p>${plural(tracks.length, 'canción', 'canciones')}${secs ? ` · ${fmtTotal(secs)}` : ''}</p></div>
+    ${e.key === 'top' && tracks.length ? topSegment() : ''}${tracks.length ? playButtons('v') : ''}${extra}${empty}${trackList(tracks, 'v', def.title, null, (t, i) => (e.key === 'top' ? topRow(t, i, tracks) : SONGS[e.key] ? { sub: e.key === 'added' ? null : subLong(t), extra: SONGS[e.key].right(t) } : { sub: e.key === 'check' ? vzWhy(t) : null }))}`,
   };
 };
 
@@ -4578,7 +5110,7 @@ VIEWS.settings = () => {
   const away = tracks.filter((t) => t.src === 'dir');
   const names = betterNames().length;
   const fixed = tracks.filter((t) => t.was).length;
-  const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${(key === 'lite' ? isLite() : key === 'flow' ? isFlow() : st[key]) ? ' checked' : ''}${key === 'flow' && isLite() ? ' disabled' : ''}><span></span></span></label>`;
+  const sw = (key, label, sub) => `<label class="cell"><span class="grow">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="switch"><input type="checkbox" switch data-setting="${key}"${st[key] ? ' checked' : ''}><span></span></span></label>`;
   const langs = [['auto', 'Detectar'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán']];
   const folderCell = !CAN_LINK_FOLDER ? '' : S.folder
     ? `<button class="cell action" data-act="open-folder">${icon('folder')}<span class="grow">Carpeta «${esc(S.folder.name)}»<small>${folderStatus()}</small></span>${icon('back', 'chev')}</button>`
@@ -4633,12 +5165,12 @@ VIEWS.settings = () => {
     <div class="group-title">Apariencia</div>
     <div class="group">
       <button class="cell action" data-act="name-open"><span class="grow">Tu nombre</span><span class="val">${esc(st.name || 'Añadir')}</span>${icon('back', 'chev')}</button>
-      <button class="cell action" data-act="wall-open"><span class="grow">Fondo de Inicio</span><span class="val">${wallName()}</span>${icon('back', 'chev')}</button>
+      <button class="cell action" data-act="wall-open"><span class="grow">Fondo de la app</span><span class="val">${wallName()}</span>${icon('back', 'chev')}</button>
       <div class="cell">${segment('theme', [['auto', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']], st.theme, 'grow')}</div>
     </div>
     <div class="group">
-      ${sw('flow', 'Movimiento al deslizar', isLite() ? 'Con «Reducir efectos» está apagado.' : isFlow() || st.flow === false ? 'Las portadas y los títulos acompañan al dedo. Si el móvil va justo, Onda lo quita sola.' : 'Onda lo ha quitado porque este móvil iba justo. Puedes volver a activarlo.')}
-      ${sw('lite', 'Reducir efectos', 'Menos movimiento y desenfoque. Gasta menos batería y ayuda en móviles antiguos.')}
+      <div class="cell"><span class="grow">Animaciones<small>${motionNote()}</small></span></div>
+      <div class="cell bare">${segment('motion', [['all', 'Todas'], ['soft', 'Suaves'], ['min', 'Mínimas']], motionNow(), 'grow')}</div>
     </div>
 
     <div class="group-title">Almacenamiento</div>
@@ -4660,7 +5192,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 2.8. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 2.9. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -4783,13 +5315,8 @@ function updateFav(pop = false) {
     b.querySelector('use').setAttribute('href', t?.favorite ? '#i-heart-fill' : '#i-heart');
     b.setAttribute('aria-label', t?.favorite ? 'Quitar de Favoritas' : 'Añadir a Favoritas');
     if (!pop || calm() || !playerOpen) continue;
-    spring(b.querySelector('svg'), { s: [t.favorite ? 0.5 : 0.8, 1] }, SPRING.bouncy);
-    if (t.favorite) {
-      const ring = document.createElement('i');
-      ring.className = 'ring';
-      b.append(ring);
-      run(ring, sample({ response: 0.6, damping: 1 }, (p) => ({ opacity: clamp(1 - p) * 0.8, transform: `scale(${(0.35 + p * 1.05).toFixed(3)})` }))).then(() => ring.remove());
-    }
+    spring(b.querySelector('svg'), { s: [t.favorite ? 0.4 : 0.8, 1] }, { response: 0.42, damping: 0.42 });
+    if (t.favorite && b.offsetWidth) burst(b);
   }
 }
 
@@ -4975,13 +5502,13 @@ function softEdge(img) {
 
 let bgKey = '';
 async function setBackdrop(t) {
-  const key = isLite() ? '' : t.artId || '';
+  const key = playerWalled() ? `wall|${wallKind()}|${wall.key}` : isLite() ? '' : t.artId || '';
   if (key === bgKey) return;
   bgKey = key;
   const box = $('.p-bg');
   const old = [...box.querySelectorAll('.bg-slot')];
   let slot = null;
-  if (key) {
+  if (playerWalled()) { slot = playerWall(); box.append(slot); } else if (key) {
     const img = await makeBackdrop(key).catch(() => null);
     if (bgKey !== key) return;
     if (img) {
@@ -5004,8 +5531,9 @@ async function setBackdrop(t) {
 // ─── Progreso ───
 
 let seeking = false;
-const skFill = $('.sk-fill');
+const [skFill, skRest, skCut, skHold, skKnob] = ['.sk-fill', '.sk-rest', '.sk-cut', '.sk-hold', '.sk-knob'].map((s) => $(s));
 const skBox = $('.sk');
+$('.sk-run path').setAttribute('d', `M0 9${'q6.5-8 13 0q6.5 8 13 0'.repeat(26)}`); // la onda: 26 vueltas de 26 px, más de lo que mide la barra más ancha
 const seekInput = $('#seek');
 const tCur = $('#t-cur');
 const tLeft = $('#t-left');
@@ -5019,7 +5547,11 @@ function updateProgress() {
   if (!seeking && (playerOpen || playerMoving)) paintSeek(p, d);
 }
 function paintSeek(p, d) {
-  skFill.style.transform = `translate3d(${(p * 100 - 100).toFixed(3)}%, 0, 0)`;
+  // Se mueve la ventana (sk-cut), y la onda de dentro, lo mismo al revés: así se descubre sin que se desplace.
+  const x = (p * 100).toFixed(3);
+  skFill.style.transform = skCut.style.transform = `translate3d(${(x - 100).toFixed(3)}%, 0, 0)`;
+  skHold.style.transform = `translate3d(${(100 - x).toFixed(3)}%, 0, 0)`;
+  skRest.style.transform = skKnob.style.transform = `translate3d(${x}%, 0, 0)`;
   const c = p * d;
   const key = `${Math.floor(c)}|${Math.floor(d - c)}`;
   if (key === paintedSecond) return;
@@ -5636,6 +6168,7 @@ function openSheet(html, { onClose, kind = '' } = {}) {
   else {
     spring(s.box, { y: [s.box.offsetHeight + 12, 0] }, SPRING.sheet);
     fade(s.back, 0, 1, 200);
+    ripple($$('.sheet-item, .cell, .w-opt, .kind, .confirm-text, .actions, .group-title, .row', s.content), { y: 34, o: 0.2, opts: { response: 0.46, damping: 0.8 }, span: 240 });
   }
   dragSheet(s);
   syncHistory();
@@ -6631,17 +7164,19 @@ const ACTIONS = {
       return;
     }
     unlockAudio();
+    const art = !mini.hidden && !calm() && $('.art', el);
     playContext(L.ids, i, L.name, L.ref);
+    if (art && P.cur === L.ids[i]) toss(art, $('.mini-art'));
   },
   'play-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: false }); },
-  'shuffle-all'(el) { unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: true }); },
-  'shuffle-everything'() { unlockAudio(); playContext(sortedSongs('added').map((t) => t.id), 0, 'Toda tu música', { type: 'songs' }, { shuffle: true }); },
+  'shuffle-all'(el) { nudge(el, 'shuffle'); unlockAudio(); const L = listFrom(el); playContext(L.ids, 0, L.name, L.ref, { shuffle: true }); },
+  'shuffle-everything'(el) { nudge(el, 'shuffle'); unlockAudio(); playContext(sortedSongs('added').map((t) => t.id), 0, 'Toda tu música', { type: 'songs' }, { shuffle: true }); },
   'track-menu'(el) { openTrackMenu(el.dataset.id, el.dataset.list); },
   'open-album'(el) { go({ v: 'album', key: el.dataset.key }, el); },
   'open-artist'(el) { go({ v: 'artist', key: el.dataset.key }, el); },
   'open-playlist'(el) { go({ v: 'playlist', id: el.dataset.id }, el); },
   'open-favorites'(el) { go({ v: 'favorites' }, el); },
-  'open-kind'(el) { go({ v: 'genre', key: el.dataset.key }); },
+  'open-kind'(el) { go({ v: 'genre', key: el.dataset.key }, el); },
   'open-kinds'() { ACTIONS['seg-jump']({ dataset: { seg: 'kinds' } }); },
   'kind-cut'(el) {
     const e = topEntry();
@@ -6649,7 +7184,8 @@ const ACTIONS = {
     e.cut = el.dataset.key;
     refresh();
     showChip(el);
-    fade($('.list, .vl', e.el) || e.el, 0, 1, 180);
+    const list = $('.vl, .toolbar ~ .list', e.el);
+    if (list) (calm() ? fade(list, 0, 1, 140) : ripple($$('.row', list), { x: 36, y: 6, opts: { response: 0.4, damping: 0.86 } }));
   },
   'kind-menu'(el) { collectionMenu('kind', el.dataset.key); },
   // Inicio
@@ -6694,12 +7230,7 @@ const ACTIONS = {
     toast(key.startsWith('kind:') ? `${name} vuelve a su color` : 'Foto quitada', { ms: 1800 });
   },
   'kind-photo'(el) { const key = `kind:${el.dataset.key}`; if (S.pics[key]) fitSheet(key); else pickPhoto(key); },
-  // El fondo se elige viendo Inicio.
-  'wall-open'() {
-    const home = NAV.stacks.home[0];
-    if (shown !== home) { NAV.stacks.home.length = 1; home.scroll = 0; if (NAV.tab === 'home') show(home, { kind: 'pop' }); else switchTab('home'); syncHistory(); } else scrollToTop();
-    wallSheet();
-  },
+  'wall-open'() { wallSheet(); },
   'wall-set'(el) { tick(5); setWall(el.dataset.v ? { kind: el.dataset.v } : null); },
   'wall-look'(el) { setWall({ look: Number(el.dataset.v) }); },
   'home-move'(el) { const i = Number(el.dataset.i); moveHome(i, i + Number(el.dataset.d)); },
@@ -6708,9 +7239,10 @@ const ACTIONS = {
     if (!!e.alone === !!el.dataset.v) return;
     e.alone = !!el.dataset.v;
     refresh();
-    fade($('.lib-body > .vl, .lib-body > .list, .lib-body > div:last-child', e.el) || e.el, 0, 1, 180);
+    const body = $('.lib-body > .vl, .lib-body > .list, .lib-body > div:last-child', e.el) || e.el;
+    if (calm()) fade(body, 0, 1, 140); else ripple($$('.row, .tile', body), { x: el.dataset.v ? 40 : -40, y: 6, opts: { response: 0.4, damping: 0.86 } });
   },
-  'open-list'(el) { go({ v: 'list', key: el.dataset.key }); },
+  'open-list'(el) { go({ v: 'list', key: el.dataset.key }, el); },
   'open-settings'() { go({ v: 'settings' }); },
   'add-music'() { addMusicSheet(); },
   // El selector de archivos tiene que abrirse dentro del mismo toque, antes de cerrar el menú.
@@ -6852,7 +7384,7 @@ const ACTIONS = {
     showChip(el);
     const body = $('.lib-body', e.el);
     if (calm()) fade(body, 0, 1, 140);
-    else run(body, sample({ response: 0.3, damping: 1 }, (p) => ({ opacity: clamp(p * 1.3), transform: tf(dir * 28 * (1 - p)) })));
+    else ripple(bitsOf(body), { x: dir * 44, y: 8, s: 0.97, opts: { response: 0.4, damping: 0.86 } });
   },
   'seg-jump'(el) {
     const st = NAV.stacks.library;
@@ -6919,11 +7451,11 @@ const ACTIONS = {
   // Reproductor
   'open-player'() { openPlayer(); },
   'close-player'() { closePlayer(); },
-  'toggle'() { togglePlay(); },
-  'next'() { unlockAudio(); next(); },
-  'prev'() { unlockAudio(); prev(); },
-  'shuffle'() { toggleShuffle(); },
-  'repeat'() { cycleRepeat(); },
+  'toggle'(el) { if (audio.paused && el.matches('.p-play') && !calm()) ringOut(el); togglePlay(); },
+  'next'(el) { nudge(el, 'next'); unlockAudio(); next(); },
+  'prev'(el) { nudge(el, 'prev'); unlockAudio(); prev(); },
+  'shuffle'(el) { nudge(el, 'shuffle'); toggleShuffle(); },
+  'repeat'(el) { nudge(el, 'repeat'); cycleRepeat(); },
   'queue'() { queueSheet(); },
   'lyrics-toggle'() { setLyricsMode(!lyricsMode, true); },
   'player-menu'() {
@@ -7155,7 +7687,19 @@ const ACTIONS = {
   'q-remove'(el) { P.upNext.splice(Number(el.dataset.i), 1); saveQueueSoon(); prepareNext(); queueSheet(); },
   'q-clear'() { P.upNext = []; saveQueueSoon(); prepareNext(); queueSheet(); },
   // Ajustes
-  'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); veilWall(); render(); },
+  'motion'(el) {
+    const { v } = el.dataset;
+    if (v === motionNow()) return;
+    S.settings.lite = v === 'min';
+    if (v !== 'min') S.settings.flow = v === 'all';
+    saveSettings();
+    tick(5);
+    applyLite();
+    if (curTrack()) { bgKey = null; setBackdrop(curTrack()); }
+    refresh();
+    if (v === 'all') wash(bitsOf(shown.el), 20); // una muestra
+  },
+  'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); render(); },
   async 'persist'() {
     const ok = await navigator.storage.persist().catch(() => false);
     toast(ok ? 'Protección activada'
@@ -7312,6 +7856,7 @@ function toast(msg, { ms = 2600, action = null, progress = null } = {}) {
     b.addEventListener('click', () => { toastEl.classList.remove('show'); action.fn(); });
     toastEl.append(b);
   }
+  if (!toastEl.classList.contains('show') && !calm()) run(toastEl, sample({ response: 0.42, damping: 0.6 }, (p) => ({ transform: `translate3d(-50%, ${((1 - p) * 34).toFixed(1)}px, 0) scale(${lerp(0.82, 1, p).toFixed(3)})`, opacity: clamp(p * 1.6) })));
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
@@ -7403,7 +7948,9 @@ function startIndex(ev, az) {
   const height = az.lastElementChild.getBoundingClientRect().bottom - top;
   let last = '';
   az.setPointerCapture(ev.pointerId);
+  az.classList.add('held');
   const go = (e) => {
+    if (!calm()) bulge(az, clamp(e.clientY, top, top + height));
     const k = clamp(Math.floor(((e.clientY - top) / height) * marks.length), 0, marks.length - 1);
     const [letter, index] = marks[k];
     if (letter === last) return;
@@ -7416,6 +7963,8 @@ function startIndex(ev, az) {
   };
   const end = () => {
     bubble.classList.remove('show');
+    az.classList.remove('held');
+    bulge(az, null);
     az.removeEventListener('pointermove', go);
     az.removeEventListener('pointerup', end);
     az.removeEventListener('pointercancel', end);
@@ -7463,7 +8012,8 @@ function wireEvents() {
       loadDropbox().then((D) => D.setOptions({ [dbxInput.dataset.dbx]: dbxInput.checked })).then((cfg) => { if (cfg) dbx = cfg; });
       return;
     }
-    if (ev.target.closest('[data-wall]')) { setWall({ soft: ev.target.checked }); return; }
+    const back = ev.target.closest('[data-wall]');
+    if (back) { setWall({ [back.dataset.wall]: back.checked }); return; }
     const sub = ev.target.closest('[data-subs]');
     if (sub) { setSubs({ [sub.dataset.subs]: sub.checked }); return; }
     const part = ev.target.closest('[data-home]');
@@ -7486,8 +8036,6 @@ function wireEvents() {
     if (key === 'folderAuto' && input.checked) checkFolder();
     if (key === 'lyAwake') watchReading(0);
     if (key === 'kinds') { if (input.checked) soonKinds(300); render(); }
-    if (key === 'lite') { applyLite(); if (curTrack()) setBackdrop(curTrack()); refresh(); }
-    if (key === 'flow') applyLite();
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
     if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
     if (key === 'autoAI' && input.checked && curTrack()) maybeAutoAI(curTrack());
@@ -7539,10 +8087,11 @@ function wireEvents() {
     else if (ev.key === 'Escape') { if (sheet) closeSheet(); else if (playerOpen) closePlayer(); }
   });
 
-  startTurns();
+  startSwipes();
   // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
   pressFeedback(document, {
-    selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .kind, .pill, .tag, .tip, .sec-head button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .ly',
+    selector: '.row, .tile, .cell.action, .cell.danger, .sheet-item, .kind, .pill, .tip, .sec-head button, .btn, .icon-btn, .chip, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .w-opt, .ly',
+    tilts: '.kind, .tile, .w-opt, .subs-tile',
     longSelector: MENU_FOR,
     onLongPress: openMenuFor,
   });
@@ -7585,7 +8134,7 @@ function wireEvents() {
     autoImport();
   });
   window.addEventListener('pagehide', () => { saveQueue(); flushSaves(); markAI(''); markVz(''); });
-  darkMQ.addEventListener?.('change', () => { applyColors(currentColor); veilWall(); });
+  darkMQ.addEventListener?.('change', () => { applyColors(currentColor); if (wallOn()) applyWall().catch((e) => console.warn(e)); });
   let resizeTimer = 0;
   let width = window.innerWidth;
   window.addEventListener('resize', () => {
@@ -7595,6 +8144,8 @@ function wireEvents() {
       if (demo.subs) showDemo();
       if (window.innerWidth === width) return;
       width = window.innerWidth;
+      if (wallOn()) applyWall().catch((e) => console.warn(e)); // al girar el móvil, el dibujo se hace a lo ancho
+      placePill(TABS.indexOf(NAV.tab));
       render(); // cambia el número de columnas
     }, 160);
   });
@@ -7750,6 +8301,9 @@ async function init() {
   }
   applyWall().catch((e) => console.warn(e));
   show(topEntry());
+  // Las barras del logo se abren y detrás llega Inicio, pieza a pieza.
+  const logo = $('#splash')?.getAnimations()[0];
+  if (logo && !calm()) ripple(bitsOf(shown.el), { y: 54, s: 0.94, opts: { response: 0.5, damping: 0.74 }, span: 200, wait: Math.max(0, 490 - (logo.currentTime || 0)) });
   // Al recargar en una pantalla interior quedan pasos de más en el historial: se vuelve al principio.
   if (history.state?.onda) { hDepth = history.state.onda; syncHistory(); }
   await painted();

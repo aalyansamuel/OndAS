@@ -20,13 +20,20 @@
 <link rel="modulepreload" href="lyrics.js">
 <link rel="modulepreload" href="names.js">
 <link rel="modulepreload" href="genres.js">
+<link rel="modulepreload" href="walls.js">
 <link rel="modulepreload" href="sync.js">
 <link rel="modulepreload" href="stanzas.js">
 <link rel="modulepreload" href="subs.js">
 <link rel="modulepreload" href="view.js">
 <link rel="modulepreload" href="motion.js">
+<link rel="modulepreload" href="feel.js">
 <script>
-  try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('onda-theme') || '"auto"'); } catch (e) {}
+  // Antes de cargar nada: el tema y, si hay un fondo puesto, sus colores.
+  try {
+    var root = document.documentElement, theme = JSON.parse(localStorage.getItem('onda-theme') || '"auto"'), look = JSON.parse(localStorage.getItem('onda-look') || 'null');
+    root.dataset.theme = theme;
+    if (look && look.dark === (theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches))) { root.style.cssText = look.css; root.classList.add('walled'); }
+  } catch (e) {}
 </script>
 <script defer src="db-schema.js"></script>
 <script type="module" src="app.js"></script>
@@ -97,8 +104,8 @@
 </svg>
 
 <div id="app">
-  <!-- El fondo de Inicio: la foto o los colores y, encima, dos velos para que el texto se lea siempre -->
-  <div id="wall" aria-hidden="true"><div class="w-in"></div><i></i><b></b></div>
+  <!-- El fondo de la app: la foto o el dibujo y, encima, dos velos para que el texto se lea siempre -->
+  <div id="wall" class="wall" aria-hidden="true"><div class="w-move"><div class="w-in"></div></div><i></i><b></b></div>
   <header id="topbar"><div class="tb-bg"></div><div class="tb">
     <button id="back" class="icon-btn" aria-label="Atrás" hidden><svg><use href="#i-back"/></svg></button>
     <div id="topbar-title" aria-hidden="true"><span></span></div>
@@ -140,6 +147,7 @@
 </div>
 
 <nav id="tabs" aria-label="Secciones">
+  <i class="tab-pill" aria-hidden="true"></i>
   <button data-tab="home" aria-label="Inicio"><svg><use href="#i-home"/></svg><span>Inicio</span></button>
   <button data-tab="search" aria-label="Buscar"><svg><use href="#i-search"/></svg><span>Buscar</span></button>
   <button data-tab="library" aria-label="Biblioteca"><svg><use href="#i-library"/></svg><span>Biblioteca</span></button>
@@ -173,7 +181,9 @@
       <button class="icon-btn p-fav" data-act="fav-current" aria-label="Favorita"><svg><use href="#i-heart"/></svg></button>
     </div>
     <div class="p-seek">
-      <div class="sk"><div class="sk-track"><div class="sk-fill"></div></div>
+      <!-- Lo que queda, recto; lo que ya ha sonado, una onda (o una raya, en pausa) -->
+      <div class="sk"><div class="sk-track"><i class="sk-rest"></i><i class="sk-fill"></i></div>
+        <div class="sk-wave" aria-hidden="true"><div class="sk-cut"><div class="sk-hold"><svg class="sk-run"><path/></svg></div></div></div><i class="sk-knob" aria-hidden="true"></i>
         <input type="range" id="seek" min="0" max="1000" value="0" step="5" aria-label="Posición">
       </div>
       <div class="p-times"><span id="t-cur">0:00</span><span id="t-left">-0:00</span></div>

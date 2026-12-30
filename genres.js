@@ -36,18 +36,35 @@ export const GENRES = new Map(LIST.map(([id, name, color, wave, short]) => [id, 
 export const NONE = { id: '', name: 'Por ordenar', short: 'Por ordenar', color: '#515b6c', wave: [16, 16, 16, 16, 16, 16, 16] };
 export const genre = (id) => GENRES.get(id) || NONE;
 
-// La onda como dibujo: siete barras, igual que el logo.
-export const wave = (g, cls = 'wave') => `<svg class="${cls}" viewBox="0 0 58 40" aria-hidden="true"><path d="${g.wave.map((h, i) => `M${3 + i * 8.67} ${(20 - h * 0.17).toFixed(1)}v${(h * 0.34).toFixed(1)}`).join('')}"/></svg>`;
+// Un dibujo en dos capas, para que puedan bailar a destiempo.
+const twin = (a, b, cls = '') => `<span class="wave${cls}" aria-hidden="true"><svg viewBox="0 0 58 40">${a}</svg><svg viewBox="0 0 58 40">${b}</svg></span>`;
+const bars = (hs, step, take, at = 3) => `<path d="${hs.map((h, i) => (take(i) ? `M${(at + i * step).toFixed(2)} ${(20 - h * 0.17).toFixed(1)}v${(h * 0.34).toFixed(1)}` : '')).join('')}"/>`;
+// La onda: siete barras, igual que el logo. En una capa van las impares y en la otra, las pares.
+export const wave = (g) => twin(bars(g.wave, 8.67, (i) => !(i % 2)), bars(g.wave, 8.67, (i) => i % 2));
 
-// Las versiones: no son un tipo de música, pero sirven para encontrarlas.
+// Las versiones: no son un tipo de música, pero sirven para encontrarlas. El último dato es el nombre corto, para su ficha.
 export const VERSIONS = [
-  ['sped', 'Aceleradas y nightcore', /\b(sped up|speed up|spedup|nightcore|speed songs?|acelerad[ao]|fast version)\b/],
+  ['sped', 'Aceleradas y nightcore', /\b(sped up|speed up|spedup|nightcore|speed songs?|acelerad[ao]|fast version)\b/, 'Aceleradas'],
   ['slowed', 'Ralentizadas', /\b(slowed|slowed down|reverb|slow version|ralentizad[ao])\b/],
-  ['remix', 'Remixes y mashups', /\b(remix|rmx|mashup|bootleg|edit audio|vip mix)\b/],
+  ['remix', 'Remixes y mashups', /\b(remix|rmx|mashup|bootleg|edit audio|vip mix)\b/, 'Remixes'],
   ['live', 'En directo', /\b(en vivo|en directo|live (at|in|from|on|session|version|performance)|live$|unplugged|tiny desk|mtv live|concierto)\b/],
-  ['instr', 'Instrumentales', /\b(instrumental|karaoke|backing track|piano (cover|version)|solo piano)\b/],
+  ['instr', 'Instrumentales', /\b(instrumental|karaoke|backing track|piano (cover|version)|solo piano)\b/, 'Instrumental'],
 ];
+// Su color y un dibujo que se comporta como ellas: las aceleradas van apretadas; las ralentizadas, anchas y con eco; en un remix se cruzan dos
+// ondas; un directo llega de lejos, y una instrumental son teclas.
+export const VERSION_LOOK = {
+  sped: ['#cc4310', twin(...[0, 1].map((k) => bars([38, 74, 52, 100, 60, 88, 44, 100, 66, 84, 48, 94, 58], 4.33, (i) => i % 2 === k)), ' thin')],
+  slowed: ['#5a3cc2', twin(bars([52, 100, 74, 90], 14.5, () => true, 5), bars([52, 100, 74, 90], 14.5, () => true, 11.5), ' slow')],
+  remix: ['#b3179a', twin('<path d="M3 20C8 0 14 0 20.3 20S32.7 40 37.7 20 50 0 55 20"/>', '<path d="M3 20C8 40 14 40 20.3 20S32.7 0 37.7 20 50 40 55 20"/>', ' cross')],
+  live: ['#a5560c', twin('<path d="M29 36v.01M19.5 36a9.5 9.5 0 0 1 19 0M2 36a27 27 0 0 1 54 0"/>', '<path d="M10.8 36a18.2 18.2 0 0 1 36.4 0"/>', ' arcs')],
+  instr: ['#41506a', twin(`<path class="k" d="${[0, 1, 2, 3, 4].map((i) => `M${3 + i * 10.6} 4h9.4v30a2.4 2.4 0 0 1-2.4 2.4h-4.6a2.4 2.4 0 0 1-2.4-2.4z`).join('')}"/>`, `<path class="k" d="${[0, 1, 3].map((i) => `M${9.6 + i * 10.6} 4h6.8v17a1.8 1.8 0 0 1-1.8 1.8h-3.2a1.8 1.8 0 0 1-1.8-1.8z`).join('')}"/>`, ' keys')],
+};
 // Las versiones que dice el nombre de una canción.
 export const versionsOf = (t) => { const f = flat(`${t.title} ${t.fileName || ''}`); return VERSIONS.filter(([, , re]) => re.test(f)).map(([id]) => id); };
 
+// Los idiomas: su color y la palabra «canción» en cada uno.
+export const LANG_LOOK = {
+  es: ['#c93a1c', 'canción'], en: ['#2159b8', 'song'], ja: ['#bd2a5b', '歌'], ko: ['#7a3fc4', '노래'], pt: ['#167a4a', 'canção'],
+  ru: ['#3c4fb5', 'песня'], fr: ['#4a5f9e', 'chanson'], it: ['#3d7a26', 'canzone'], de: ['#806400', 'Lied'], ca: ['#a84d08', 'cançó'],
+};
 export const LANGS = { es: 'En español', en: 'En inglés', ja: 'En japonés', ko: 'En coreano', pt: 'En portugués', ru: 'En ruso', fr: 'En francés', it: 'En italiano', de: 'En alemán', ca: 'En catalán' };

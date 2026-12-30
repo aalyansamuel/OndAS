@@ -7,7 +7,7 @@
 const prefersCalm = matchMedia('(prefers-reduced-motion: reduce)');
 let lite = false;
 export const setLite = (v) => { lite = !!v; };
-// «Reducir movimiento» del sistema o «Reducir efectos» de Onda: solo fundidos cortos.
+// «Reducir movimiento» del sistema, o las animaciones mínimas en Ajustes: solo fundidos cortos.
 export const calm = () => lite || prefersCalm.matches;
 
 export const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -60,7 +60,7 @@ const running = new WeakMap();
 // Chrome guarda el estilo de lo que se está moviendo. Si justo entonces cambia algo heredado, como la visibilidad de lo que
 // tapa el reproductor, se queda con el de antes y el elemento no se vuelve a ver. Tocar su estilo le obliga a calcularlo.
 let fresh = 0;
-const renew = (el) => el.style.setProperty('--n', (fresh = (fresh + 1) % 10));
+const renew = (el) => el.style.setProperty('--fresh', (fresh = (fresh + 1) % 10));
 export function renewMoving() {
   for (const a of document.getAnimations?.() || []) if (a.effect?.target?.style && !a.effect.pseudoElement) renew(a.effect.target);
 }
@@ -106,6 +106,20 @@ export function spring(el, { x = [0, 0], y = [0, 0], s = [1, 1], o = null }, opt
 
 export function fade(el, from, to, ms = 180, delay = 0) {
   return run(el, { frames: [{ opacity: from }, { opacity: to }], duration: ms }, { delay, easing: 'ease-out' });
+}
+
+// Una ola que recorre la pantalla de arriba abajo: cada pieza entra un poco después que la que tiene encima. Las que no se ven, ni se tocan.
+// x, y, s, o: de dónde sale cada una. span: lo que tarda la ola en llegar abajo, en milésimas.
+export function ripple(els, { x = 0, y = 0, s = 1, o = 0, opts = SPRING.page, span = 150, wait = 0 } = {}) {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const seen = [];
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width && r.bottom > 0 && r.top < h && r.right > 0 && r.left < w) seen.push([el, wait + (Math.max(0, r.top) / h + (Math.max(0, r.left) / w) * 0.3) * span]);
+  }
+  const k = sample(opts, (p) => ({ transform: tf(x * (1 - p), y * (1 - p), lerp(s, 1, p)), opacity: clamp(lerp(o, 1, p * 1.3)) }));
+  return Promise.all(seen.map(([el, delay]) => run(el, k, { delay })));
 }
 
 // El elemento ya está en su sitio final: se anima desde el hueco que ocupaba antes.
@@ -201,8 +215,10 @@ export function drag(el, { axis = 'y', slop = 7, can, early, start, move, end })
 }
 
 // ───────────────────────── De lado ─────────────────────────
-// Para pasar de apartado deslizando en horizontal. Lo vertical es del navegador desde el primer milímetro (touch-action: pan-y en el CSS):
+// Para pasar de pantalla deslizando en horizontal. Lo vertical es del navegador desde el primer milímetro (touch-action: pan-y en el CSS):
 // deslizar una lista no espera a JavaScript, aquí solo llegan los gestos que van de lado.
+const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+let unpress = () => {}; // suelta lo que estuviera pulsado (pressFeedback)
 export function sideways(el, { can, start, move, end }) {
   let id = null; // el dedo que se sigue
   let on = false;
@@ -217,6 +233,8 @@ export function sideways(el, { can, start, move, end }) {
     if (!on) return;
     on = false;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    window.addEventListener('click', swallow, true); // soltar el dedo aquí no es tocar lo que haya debajo
+    setTimeout(() => window.removeEventListener('click', swallow, true), 60);
     const now = performance.now();
     const a = pts.find((p) => now - p[0] < 110);
     const b = pts[pts.length - 1];
@@ -238,8 +256,9 @@ export function sideways(el, { can, start, move, end }) {
       const ax = Math.abs(cx - sx);
       const ay = Math.abs(ev.clientY - sy);
       if (Math.max(ax, ay) < 10) return;
-      if (ax < ay * 1.4 || start() === false) { id = null; return; }
+      if (ax < ay * 1.4 || start(cx - sx) === false) { id = null; return; }
       on = true;
+      unpress(); // en Android, el aviso de que el dedo se mueve (touchmove) llega más tarde que este, y se abriría el menú de la pulsación larga
       sx = cx; // se cuenta desde aquí para que no dé un salto
     }
     pts.push([performance.now(), cx]);
@@ -253,7 +272,7 @@ export function sideways(el, { can, start, move, end }) {
 // ───────────────────────── Pulsación ─────────────────────────
 // Como en una app nativa: lo que tocas responde al momento, pero no parpadea si solo estabas deslizando la lista.
 
-export function pressFeedback(root, { selector, onLongPress, longSelector }) {
+export function pressFeedback(root, { selector, onLongPress, longSelector, tilts }) {
   let el = null;
   let x = 0;
   let y = 0;
@@ -270,6 +289,7 @@ export function pressFeedback(root, { selector, onLongPress, longSelector }) {
     if (el?.classList.contains('pressed')) letGo(el);
     el = null;
   };
+  unpress = release;
   root.addEventListener('touchstart', (ev) => {
     release();
     long = false;
@@ -280,7 +300,12 @@ export function pressFeedback(root, { selector, onLongPress, longSelector }) {
     x = ev.touches[0].clientX;
     y = ev.touches[0].clientY;
     sy = window.scrollY;
-    const scrolls = target.matches('.row, .tile, .cell, .sheet-item, .kind, .pill, .tag, .sec-head button');
+    const scrolls = target.matches('.row, .tile, .cell, .sheet-item, .kind, .pill, .sec-head button, .w-opt');
+    if (target.matches(tilts)) { // las fichas se hunden por donde se tocan (ver .pressed en el CSS): --tx y --ty van de -1 a 1 desde el centro
+      const r = target.getBoundingClientRect();
+      target.style.setProperty('--tx', (((x - r.left) / r.width) * 2 - 1).toFixed(2));
+      target.style.setProperty('--ty', (((y - r.top) / r.height) * 2 - 1).toFixed(2));
+    }
     showTimer = setTimeout(() => { if (still()) el?.classList.add('pressed'); }, scrolls ? 55 : 0);
     const holder = longSelector && ev.target.closest?.(longSelector);
     if (holder && !ev.target.closest('.more, .reorder')) {

@@ -6,7 +6,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 
 - **Tipos de música**: Onda pone sola cada canción con las de su tipo (reguetón, pop, phonk, rock, anime…). Mira [Tipos de música](#tipos-de-música).
 - **Inicio a tu gusto**: te saluda por tu nombre. Debajo, los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, las escuchadas hace poco y las que más escuchas, **por veces o por minutos**. Los apartados se pliegan, y en **Personalizar Inicio** eliges cuáles se ven y en qué orden.
-- **Con tus fotos**: de portada en cada tipo de música o lista, y de fondo en Inicio. Mira [Hacerla tuya](#hacerla-tuya).
+- **A tu gusto**: un fondo para toda la app, con diez diseños, los colores de la canción que suena o una foto tuya, y los textos, botones y barras a juego. También tus fotos de portada en cada tipo de música o lista. Mira [Hacerla tuya](#hacerla-tuya).
 - **Biblioteca**: tipos, canciones, artistas, álbumes y listas. Los artistas y álbumes con una sola canción van aparte para que no tapen a los demás. Lee automáticamente el título, artista, álbum y carátula de los archivos (MP3, M4A/AAC, FLAC, OGG/Opus, WAV) y quita a las carátulas las franjas negras de los vídeos.
 - **Reproductor tipo Spotify**: cola, reproducir a continuación, aleatorio, repetir, favoritas, lo más escuchado, controles en la pantalla de bloqueo y en los auriculares.
 - **Letras**:
@@ -18,7 +18,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 - **Cinco formatos de letra**: la canción entera por estrofas que se va marcando, karaoke, clásica, foco y elegante. Con tamaño, tipo de letra, color y fondo (portada, negro o blanco) a tu gusto, y a pantalla completa.
 - **También en horizontal**: al girar el móvil, la portada o la letra quedan a la izquierda y los botones a la derecha. La letra a pantalla completa ocupa todo el ancho.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
-- **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Sin escribir nada, lleva a las que no has escuchado, las aceleradas, los remixes o las de cada idioma.
+- **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Sin escribir nada, un tablero de colores con los artistas que más escuchas, las que no has escuchado, las aceleradas, los remixes, cada idioma y todos los tipos.
 - **Copia de seguridad** de listas, favoritas, letras, tu nombre, tus fotos y los tipos que hayas elegido tú, en un archivo JSON.
 - **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
 
@@ -32,14 +32,19 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 | Deslizar el reproductor o un menú hacia abajo | Lo cierra. |
 | Arrastrar por la barra de progreso | Avanza o retrocede. No hace falta acertar en el punto. |
 | Mantener pulsada una canción, un álbum, un artista, un tipo de música o una lista | Abre su menú (en el ordenador, clic derecho). |
+| Deslizar de lado | Pasa de Inicio a Buscar y a Biblioteca. Las dos pantallas van con el dedo. |
 | Deslizar de lado en Biblioteca | Pasa de Tipos a Canciones, Artistas, Álbumes y Listas. |
+| Deslizar hacia la derecha dentro de un tipo, un álbum, un artista, una lista o Ajustes | Vuelve atrás. No hace falta empezar en el borde. |
 | Arrastrar por las letras A–Z de la derecha | Salta en la lista de canciones, si está ordenada por título, artista o álbum. |
 | En una lista: ⋯ › **Ordenar canciones** y arrastrar por ☰ | Cambia el orden. |
 
-Al deslizar, las portadas y los títulos acompañan al dedo. Son movimientos cortos que hace el propio navegador, sin quitarle fuerza a la lista (en iPhone, con iOS 26.4 o posterior). En **Ajustes › Apariencia** hay dos interruptores:
+Las portadas, los títulos y los fondos acompañan al dedo, las ondas de los tipos bailan mientras deslizas y la portada de una canción salta de su fila al reproductor. En **Ajustes › Apariencia › Animaciones** eliges cuánto:
 
-- **Movimiento al deslizar** quita solo eso. Si el móvil va justo, Onda lo quita sola y lo vuelve a probar al cabo de unos días.
-- **Reducir efectos** quita todos los movimientos y los desenfoques. Ayuda en móviles antiguos.
+- **Todas**: lo de arriba. Si el móvil va justo, Onda las baja sola y las vuelve a probar al cabo de unos días.
+- **Suaves**: sin las de deslizar. Las pantallas y los botones se siguen moviendo.
+- **Mínimas**: solo fundidos cortos y sin desenfoques. Es lo mejor para un móvil antiguo.
+
+En las listas largas las filas no llevan efectos propios, a propósito: así van igual de ligeras con 700 canciones. En iPhone, lo que se mueve al compás del dedo necesita iOS 26.4 o posterior; en los anteriores aparece con un movimiento corto.
 
 Onda también respeta los ajustes de reducir movimiento y transparencia del sistema.
 
@@ -52,7 +57,16 @@ En los iPhone con pantalla de 120 Hz, iOS suele limitar las apps web a unos 60 f
 | **Tu nombre** en el saludo de Inicio | Onda lo pregunta la primera vez. Se cambia en **Personalizar Inicio** o en **Ajustes › Apariencia › Tu nombre**. Si lo dejas vacío, saluda sin nombre. |
 | **Una foto en un tipo de música** | Mantén pulsado el tipo y elige **Poner una foto**, o ábrelo y toca el icono de la foto, arriba. Sin foto se queda con su color y su onda. |
 | **Una foto en una lista** | Ábrela y toca **⋯ › Poner una foto**. |
-| **El fondo de Inicio** | **Personalizar Inicio › Fondo**: una foto tuya o **Tus colores**, los de los tipos de música que más tienes. Eliges cuánto se ve y si la foto va desenfocada. |
+| **El fondo de toda la app** | **Ajustes › Apariencia › Fondo de la app**, o **Personalizar Inicio › Fondo**. |
+
+El fondo puede ser:
+
+- **Un diseño**: Aurora, Atardecer, Océano, Neón, Lava, Bosque, Medianoche, Caramelo, Miel o Grafito. Los dibuja Onda, cada uno con su versión clara y oscura.
+- **La canción**: la portada de lo que suena, y cambia con ella.
+- **Tus colores**: los de los tipos de música que más tienes.
+- **Una foto tuya**, desenfocada o no.
+
+En **Cuánto se ve** hay tres niveles: Poco, Normal y Mucho. Los textos, los botones, las barras y los menús cogen el tono del fondo y siguen siendo legibles, también con apariencia Clara. **También en el reproductor** lo lleva a la pantalla de la canción; si no, esa va con los colores de la portada.
 
 Al elegir una foto puedes arrastrarla para encuadrarla. Se guarda una copia reducida dentro de Onda; la original no se toca. Las fotos y el nombre no salen del dispositivo, salvo en la copia de seguridad que exportes tú.
 
