@@ -4987,7 +4987,7 @@ const recapColor = memo(() => {
   all.delete('');
   return genre([...all].sort((x, y) => y[1] - x[1])[0]?.[0]).color;
 });
-const hourText = (h) => (h < 6 ? `de madrugada, sobre las ${h || 12}` : h < 13 ? `por la mañana, sobre las ${h}` : h < 21 ? `por la tarde, sobre las ${h}` : `por la noche, sobre las ${h}`);
+const hourText = (h) => `${h < 6 ? 'De madrugada' : h < 12 ? 'Por la mañana' : h < 13 ? 'A mediodía' : h < 21 ? 'Por la tarde' : 'Por la noche'}<small>${h === 0 ? 'hacia medianoche' : h === 1 ? 'sobre la 1' : `sobre las ${h}`}</small>`;
 
 VIEWS.recap = (e) => {
   if (!RC.all) return { title: 'Tu resumen', html: '<h1 class="large-title">Tu resumen</h1><p class="lead">Contando lo que has escuchado…</p>' };
@@ -5022,7 +5022,10 @@ VIEWS.recap = (e) => {
   const kinds = r.kinds.filter((x) => x.secs / known > 0.03).slice(0, 5);
   const rest = 1 - kinds.reduce((n, x) => n + x.secs, 0) / known;
   const parts = [...kinds.map((x) => [genre(x.k).name, genre(x.k).color, x.secs / known]), ...(rest > 0.005 ? [['Lo demás', NONE.color, rest]] : [])];
-  const pct = (v) => `${Math.max(1, Math.round(v * 100))} %`;
+  // En tantos por ciento enteros que sumen cien: lo que se pierde al quitar decimales va a los que más cerca estaban del siguiente.
+  const pct = parts.map((x) => Math.floor(x[2] * 100));
+  const near = parts.map((x, i) => [x[2] * 100 - pct[i], i]).sort((a, b) => b[0] - a[0]);
+  for (let i = 100 - pct.reduce((a, b) => a + b, 0); i > 0; i--) pct[near[i - 1]?.[1] ?? 0]++;
   return {
     title: 'Tu resumen',
     html: `<div class="kind-hero recap" style="--c:${g.color}">
@@ -5035,7 +5038,7 @@ VIEWS.recap = (e) => {
     ${late ? `<p class="note rc-late">Onda apunta lo de cada día desde el ${from[2]} de ${name}. De antes solo sabe cuándo sonó cada canción por última vez, así que esos días se quedan cortos; los totales, no.</p>` : ''}
     <div class="group rc-facts">
       ${fact('Canciones distintas', nf.format(r.n))}${fact('Artistas', nf.format(r.artists.length))}
-      ${hour >= 0 ? fact('Cuándo escuchas más', `${hourText(hour).split(', ')[0].replace(/^./, (c) => c.toUpperCase())}<small>${hourText(hour).split(', ')[1]} h</small>`) : ''}
+      ${hour >= 0 ? fact('Cuándo escuchas más', hourText(hour)) : ''}
       ${run > 1 ? fact('Días seguidos con música', nf.format(run)) : ''}
       ${Math.abs(diff) > 300 ? fact(`Comparado con ${monthName(all[all.indexOf(now) + 1])}`, `${fmtHeard(Math.abs(diff))} ${diff > 0 ? 'más' : 'menos'}`) : ''}
     </div>
@@ -5045,7 +5048,7 @@ VIEWS.recap = (e) => {
     ${r.artists.length ? `<section data-k="rc-who"><div class="section-head"><h2>Tus artistas</h2></div><div class="list slim">${r.artists.slice(0, 5).map((x, i) => { const w = S.artists.get(x.k); return `<div class="row artist" data-act="open-artist" data-key="${esc(x.k)}"><span class="rank">${i + 1}</span>${artHTML(w, 'round', w.name)}<div class="meta"><div class="t1"><span>${esc(w.name)}</span></div></div>${stat(fmtHeard(x.secs), times(x.n), true)}</div>`; }).join('')}</div></section>` : ''}
     <section data-k="rc-kinds"><div class="section-head"><h2>Tus tipos de música</h2></div>
       <div class="rc-mix" aria-hidden="true">${parts.map(([, c, v]) => `<i style="--c:${c};flex-grow:${v.toFixed(3)}"></i>`).join('')}</div>
-      <div class="rc-key">${parts.map(([what, c, v]) => `<div><i style="--c:${c}"></i><span class="grow">${esc(what)}</span><b>${pct(v)}</b></div>`).join('')}</div></section>
+      <div class="rc-key">${parts.map(([what, c], i) => `<div><i style="--c:${c}"></i><span class="grow">${esc(what)}</span><b>${pct[i] || 'menos de 1'} %</b></div>`).join('')}</div></section>
     <p class="list-foot">Se cuenta lo que suena de verdad: saltar trozos no suma. Nada de esto sale de tu móvil.</p>`,
   };
 };
