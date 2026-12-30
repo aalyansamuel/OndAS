@@ -34,7 +34,8 @@ export class Diary {
     this.db = db;
     this.key = '';
     this.rec = blank();
-    this.ready = null; // cuando ya se ha leído lo que había de este mes
+    this.ready = null; // cuando acabe de leerse lo que había de este mes
+    this.here = false; // y si se ha podido
     this.dirty = false;
     this.saved = 0;
   }
@@ -45,10 +46,13 @@ export class Diary {
     if (key !== this.key) {
       if (this.key) this.flush();
       const rec = blank();
-      Object.assign(this, { key, rec, dirty: false });
-      this.ready = this.db.get('kv', KEY(key)).then((old) => { if (old) add(rec, old); }).catch(() => { this.key = ''; });
+      Object.assign(this, { key, rec, dirty: false, here: false });
+      this.#read(key, rec);
     }
     return this.rec;
+  }
+  #read(key, rec) {
+    this.ready = this.db.get('kv', KEY(key)).then((old) => { if (old) add(rec, old); if (this.rec === rec) this.here = true; return true; }, () => false);
   }
   hear(id, secs, date = new Date()) {
     const r = this.now(date);
@@ -62,12 +66,16 @@ export class Diary {
     (this.now(date).s[id] ||= [0, 0])[1]++;
     this.dirty = true;
   }
-  flush() {
+  // now: la app se está yendo (ver db.js).
+  flush(now = false) {
     if (!this.dirty) return Promise.resolve();
-    const { key, rec, ready } = this;
+    const { key, rec } = this;
+    const save = () => this.db.batch(['kv'], (s) => s('kv').put(round(rec), KEY(key)), { now });
+    // Sin haber leído lo que había no se puede guardar, porque lo borraría: se vuelve a leer y se deja para la próxima vez.
+    const late = (ok) => { if (ok) return save(); if (this.rec === rec) this.#read(key, rec); throw new Error('sin leer'); };
     this.dirty = false;
     this.saved = Date.now();
-    return ready.then(() => (this.key === '' ? null : this.db.put('kv', round(rec), KEY(key)))).catch(() => { this.dirty = true; });
+    return (this.here ? save() : this.ready.then(late)).catch(() => { if (this.rec === rec) this.dirty = true; });
   }
 
   // Los meses que hay, del más nuevo al más viejo: { '2026-12': {…} }

@@ -1,4 +1,4 @@
-// bg-worker.js — Trabajo en segundo plano: importar canciones, leer las letras para buscar en ellas y preparar carátulas.
+// bg-worker.js — Trabajo en segundo plano: importar canciones, leer las letras para buscar en ellas, preparar carátulas e igualar el volumen.
 // Así la app sigue respondiendo aunque se estén añadiendo mil canciones.
 import './db-schema.js';
 import * as DB from './db.js';
@@ -84,6 +84,8 @@ const HANDLERS = {
   },
   // De qué tipo de música es cada canción (ver sorter.js).
   async sort(id, { items, mine }) { return { list: await (await import('./sorter.js')).sortSongs(DB, items, mine) }; },
+  // Lo fuerte que suena cada canción (ver level.js).
+  async level(id, { job, ...data }) { return (await import('./level.js')).JOBS[job](data); },
   async 'art-colors'() {
     const colors = {};
     for (const [a, rec] of await DB.entries('art')) if (rec.color) colors[a] = rec.color;
@@ -93,8 +95,10 @@ const HANDLERS = {
 
 self.onmessage = async ({ data }) => {
   const { id, type } = data;
+  if (type === 'bye') { await DB.shut(); self.close(); return; } // antes de cerrarse suelta la base de datos (ver db.js)
   try {
-    post(id, { result: (await HANDLERS[type](id, data)) || {} });
+    const { give = [], ...result } = (await HANDLERS[type](id, data)) || {}; // give: lo que se entrega en vez de copiarlo
+    self.postMessage({ id, result }, give);
   } catch (e) {
     post(id, { error: String(e?.message || e) });
   }

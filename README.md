@@ -5,12 +5,13 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 ## Qué hace
 
 - **Tipos de música**: Onda pone sola cada canción con las de su tipo (reguetón, pop, phonk, rock, anime…). Mira [Tipos de música](#tipos-de-música).
-- **Inicio a tu gusto**: te saluda por tu nombre. Debajo, los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, tus mezclas del día, las escuchadas hace poco y las que más escuchas, **por veces o por minutos**. Los apartados se pliegan, y en **Personalizar Inicio** eliges cuáles se ven y en qué orden.
+- **Inicio a tu gusto**: te saluda por tu nombre, con el saludo, la letra y el color que elijas. Debajo, los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, tus mezclas del día, las escuchadas hace poco y las que más escuchas, **por veces o por minutos**. Los apartados se pliegan, y en **Personalizar Inicio** eliges cuáles se ven y en qué orden.
 - **Mezclas para ti**: listas que Onda hace cada día con tus canciones: movidas, tranquilas, las que aún no has escuchado… Mira [Mezclas para ti](#mezclas-para-ti).
 - **Tu resumen**: tus minutos, canciones, artistas y tipos de música de cada mes y de cada año. Mira [Tu resumen](#tu-resumen).
 - **A tu gusto**: un fondo para toda la app, con nueve degradados a los que puedes cambiar los colores, los de tu música o una foto tuya, y los textos, botones y barras a juego. También tus fotos de portada en cada tipo de música o lista. Mira [Hacerla tuya](#hacerla-tuya).
 - **Biblioteca**: tipos, canciones, artistas, álbumes y listas. Los artistas y álbumes con una sola canción van aparte para que no tapen a los demás. Lee automáticamente el título, artista, álbum y carátula de los archivos (MP3, M4A/AAC, FLAC, OGG/Opus, WAV) y quita a las carátulas las franjas negras de los vídeos.
 - **Reproductor tipo Spotify**: cola, reproducir a continuación, aleatorio, repetir, favoritas, lo más escuchado, controles en la pantalla de bloqueo y en los auriculares.
+- **El mismo volumen en todas**: cada disco se graba más fuerte o más flojo, y Onda los iguala para que no tengas que ir tocando el volumen. Mira [El mismo volumen](#el-mismo-volumen).
 - **Letras**:
   1. Si el archivo ya trae la letra, se usa esa.
   2. Si no, se busca sola en internet, en [LRCLIB](https://lrclib.net) (letras sincronizadas gratuitas) y lyrics.ovh. Entiende títulos como «The Anthem - Pitbull feat, Lil Jon (Official Video)», aunque el artista del archivo sea el nombre de un canal.
@@ -21,6 +22,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 - **También en horizontal**: al girar el móvil, la portada o la letra quedan a la izquierda y los botones a la derecha. La letra a pantalla completa ocupa todo el ancho.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Encuentra lo que buscas **aunque lo escribas mal** («vad buny», «dadi yanki») y recuerda tus últimas búsquedas. Sin escribir nada, un tablero de colores con los artistas que más escuchas, las que no has escuchado, las aceleradas, los remixes, cada idioma y todos los tipos.
+- **Buscar dentro de un álbum**, de un artista, de una lista, de un tipo de música o de una mezcla: con la lupa de arriba. Al tocar una canción suena desde ahí y siguen las demás.
 - **Canciones repetidas**: encuentra las que tienes guardadas más de una vez, aunque se llamen distinto, y te deja quitar las copias sin perder lo escuchado. Mira [Canciones repetidas](#canciones-repetidas).
 - **Copia de seguridad** de listas, favoritas, letras, tu nombre, tus fotos, tu resumen y los tipos que hayas elegido tú, en un archivo JSON.
 - **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
@@ -63,7 +65,7 @@ En los iPhone con pantalla de 120 Hz, iOS suele limitar las apps web a unos 60 f
 
 | Qué | Dónde |
 |---|---|
-| **Tu nombre** en el saludo de Inicio | Onda lo pregunta la primera vez. Se cambia en **Personalizar Inicio** o en **Ajustes › Apariencia › Tu nombre**. Si lo dejas vacío, saluda sin nombre. |
+| **Tu nombre** y cómo te saluda Onda | Onda lo pregunta la primera vez. Después, toca el saludo de **Inicio**, o entra en **Ajustes** (es lo primero) o en **Personalizar Inicio**. Eliges el saludo (según la hora, Hola, ¿Qué tal?, solo el nombre o uno tuyo), la letra y el color del nombre. Se ve al momento. Si lo dejas vacío, saluda sin nombre. |
 | **Una foto en un tipo de música** | Mantén pulsado el tipo y elige **Poner una foto**, o ábrelo y toca el icono de la foto, arriba. Sin foto se queda con su color y su onda. |
 | **Una foto en una lista** | Ábrela y toca **⋯ › Poner una foto**. |
 | **El fondo de toda la app** | **Ajustes › Apariencia › Fondo de la app**, o **Personalizar Inicio › Fondo**. |
@@ -159,6 +161,15 @@ Probado con 108 canciones, con la lista de artistas hecha conociéndolas: 106 bi
 ### El tiempo escuchado
 
 Junto a cada canción, el tiempo con auriculares es lo que ha sonado de verdad: saltar hacia delante no cuenta. **Las que más escuchas** se pueden ver **por veces** (cuántas has reproducido cada una) o **por minutos** (cuánto tiempo han sonado), que no siempre son las mismas. Hasta la versión 2.6 solo se apuntaban las veces, así que lo anterior se calcula con lo que dura la canción.
+
+## El mismo volumen
+
+Onda mide lo fuerte que suena cada canción, como hacen la radio y Spotify, y las pone todas a la misma altura. Está en **Ajustes › Sonido › Igualar el volumen**, con tres niveles: **Suave**, **Normal** (el de Spotify) y **Alto**.
+
+- La primera vez las mide todas en segundo plano, empezando por las que van a sonar. Son unos minutos, se hace una sola vez y en el propio dispositivo.
+- Tus archivos no cambian. En Android y en el ordenador se baja el volumen del reproductor. En el iPhone una web no puede hacerlo, así que suena una copia ya corregida: es la misma canción, sin volver a comprimirla.
+- Una canción grabada muy floja se sube solo hasta donde no distorsiona, así que puede quedarse un poco por debajo de las demás.
+- En el iPhone valen los MP3 y los M4A/AAC normales. Los FLAC, WAV, Apple Lossless y HE-AAC suenan como están. Ajustes dice cuántas son.
 
 ## Mezclas para ti
 
@@ -333,7 +344,7 @@ En **Ajustes › Qué IA usar** hay tres:
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-3.0.2`; por ejemplo, pásalo a `onda-3.0.3`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-3.1.0`; por ejemplo, pásalo a `onda-3.1.1`).
 
 ### Qué hay en cada archivo
 
@@ -346,6 +357,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `lyrics.js`, `names.js` | Buscan la letra en internet a partir del nombre de la canción. |
 | `genres.js` | Los tipos de música: nombres, colores y ondas. |
 | `walls.js` | Los fondos: la paleta de cada uno y el dibujo que la reparte. |
+| `level.js` | Mide lo fuerte que suena cada canción y la pone a la altura de las demás. |
 | `mixes.js` | Hace las mezclas del día. |
 | `log.js` | El diario de lo que se escucha, para Tu resumen. |
 | `twins.js`, `find.js` | Encuentran las canciones repetidas y lo que se busca aunque esté mal escrito. |
@@ -368,6 +380,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 - En iPhone, la reproducción con la pantalla bloqueada funciona, pero es menos fiable que en una app nativa.
 - En iPhone, si añadiste Onda a la pantalla de inicio antes de la 2.3.1, tocarla en el Centro de control puede abrir otra app web. [Se arregla con un icono nuevo](#si-al-tocar-la-canción-en-el-centro-de-control-se-abre-otra-app).
 - El fundido entre canciones no está incluido porque iOS no permite cambiar el volumen desde una web.
+- En iPhone, a veces el sistema deja colgados los datos de una web: no se pueden leer o guardar hasta volver a abrirla. Onda lo nota, sigue sonando y enseña un botón para reiniciarse. Si al abrirla dice que está tardando, ciérrala del todo y vuelve a entrar: la música sigue guardada.
 - Algunos formatos dependen del dispositivo (por ejemplo, OGG en versiones antiguas de iOS).
 - Si borras los datos de Safari o Chrome, se borra también la música de la app. Usa la copia de seguridad para conservar listas y letras.
 
@@ -376,6 +389,8 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 Letras de [LRCLIB](https://lrclib.net) y [lyrics.ovh](https://lyrics.ovh). Transcripción con Whisper (OpenAI) mediante [Transformers.js](https://github.com/huggingface/transformers.js) de Hugging Face.
 
 Para ajustar la letra a la voz: [Spleeter](https://github.com/deezer/spleeter) (Deezer, MIT) separa la voz y [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) (Jiawen Huang, MIT) reconoce los sonidos; los ejecuta [ONNX Runtime Web](https://onnxruntime.ai) (Microsoft, MIT). La pronunciación del inglés sale del [CMU Pronouncing Dictionary](http://www.speech.cs.cmu.edu/cgi-bin/cmudict). Para saber cuánto fiarse de lo que oye se ha medido con [JamendoLyrics](https://github.com/f90/jamendolyrics).
+
+El volumen se mide según la norma ITU-R BS.1770. Las tablas para leer por dentro los archivos AAC se han sacado de [JAAD](https://github.com/DV8FromTheWorld/JAADec) (dominio público).
 
 Los géneros de las canciones salen de [Deezer](https://www.deezer.com) y del buscador de iTunes. Al escuchar, los reconoce una red de [EfficientAT](https://github.com/fschmid56/EfficientAT) (Florian Schmid, MIT) entrenada con AudioSet y reducida para Onda.
 

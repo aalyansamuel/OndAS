@@ -127,11 +127,17 @@
     <script>
       (function () {
         var h = new Date().getHours(), b = document.querySelector('.boot');
-        var t = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches', n = '';
-        try { n = localStorage.getItem('onda-name'); } catch (e) {}
-        if (n) t += ', ' + n;
-        b.firstElementChild.textContent = t;
-        b.firstElementChild.style.setProperty('--n', t.length);
+        var t = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches', n = '', o = {}, h1 = b.firstElementChild, me;
+        // Igual que helloHTML, en app.js
+        try { n = localStorage.getItem('onda-name') || ''; o = JSON.parse(localStorage.getItem('onda-hi') || '{}') || {}; } catch (e) {}
+        if (o.how === 'hola') t = 'Hola'; else if (o.how === 'tal') t = '¿Qué tal'; else if (o.how === 'own' && o.own) t = o.own; else if (o.how === 'name' && n) t = '';
+        if (t && n) t += ', ';
+        var end = o.how === 'tal' ? '?' : '', mine = (o.wide || n.length) + end.length, two = t && t.length + mine > 26;
+        h1.append(t);
+        if (two) h1.append(document.createElement('br'));
+        if (n) { me = document.createElement('span'); me.className = o.ink ? 'me ink' : 'me'; me.style.cssText = o.css || ''; me.textContent = n; h1.append(me); }
+        h1.append(end);
+        h1.style.setProperty('--n', two ? Math.max(t.length, mine) : t.length + mine);
         try { if (!Number(localStorage.getItem('onda-n'))) b.classList.add('new'); } catch (e) { b.classList.add('new'); }
       })();
     </script>

@@ -80,6 +80,7 @@ html.deep, html.deep body { overscroll-behavior-x: auto; }
 input, textarea, code, .ly-plain, .help { -webkit-user-select: text; user-select: text; }
 body.lock { overflow: hidden; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+[data-act] { cursor: pointer; } /* no es por el ratón: en el iPhone, lo que no es un botón ni lleva esto no se entera de los toques */
 input, select, textarea { font: inherit; color: inherit; }
 svg { width: 24px; height: 24px; flex: none; }
 [hidden] { display: none !important; }
@@ -203,6 +204,27 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 }
 /* Con el nombre, el saludo es más largo: se encoge lo justo para caber en una línea (--n: cuántas letras tiene) */
 .large-title.hello { font-size: clamp(25px, calc((min(100vw, 760px) - 34px) / (var(--n, 13) * 0.555)), 34px); overflow-wrap: anywhere; text-wrap: balance; }
+/* El nombre, con su letra (--nf, --nk: cuánto más grande, --nw) y su color para cada tema (--nl, --nd) */
+.me, .face { font-family: var(--nf, inherit); font-weight: var(--nw, inherit); font-synthesis: none; }
+.me { font-size: calc(1em * var(--nk, 1)); line-height: 0.8; margin-right: var(--ng, 0); }
+.me.ink, .face.ink { color: var(--nl); }
+:root[data-theme="dark"] .me.ink, :root[data-theme="dark"] .face.ink, .sheet-wrap.dark .me.ink { color: var(--nd); }
+@media (prefers-color-scheme: dark) { :root[data-theme="auto"] .me.ink, :root[data-theme="auto"] .face.ink { color: var(--nd); } }
+.hello-box { flex: none; display: grid; align-items: center; min-height: 92px; margin: 14px 16px 2px; padding: 12px 16px; border-radius: 16px; background: var(--bg); box-shadow: 0 0 0 0.5px var(--sep); overflow: hidden; }
+.hello-box .large-title { margin: 0; font-size: clamp(22px, calc((min(100vw, 560px) - 72px) / (var(--n, 13) * 0.555)), 32px); }
+.hello-body { padding-top: 10px; }
+.hello-body .pad { padding: 0 16px; }
+.hello-body .chips + .pad { padding-top: 2px; padding-bottom: 2px; }
+.hello-body .group-title { margin: 18px 20px 8px; }
+.hello-body .chips { padding-bottom: 4px; }
+.hello-body .chips.dots { padding-bottom: 8px; }
+.hello-body .chip { font-size: var(--fs, 15px); }
+.hello-body .chip.on { color: var(--bg-elev); }
+.face { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: var(--fill-2); font-weight: var(--nw, 700); color: var(--text); }
+.face i { font-style: normal; font-size: calc(21px * var(--nk, 1)); line-height: 1; }
+.face svg { width: 24px; height: 24px; color: var(--text-2); }
+.me-cell { min-height: 70px; font-size: 18px; font-weight: 600; }
+.me-cell small { font-weight: 400; }
 .hello-demo { margin: 4px 0 14px; font-size: 24px; line-height: 1.2; font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; min-height: 1.2em; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 26px 16px 10px; }
 .section-head h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
@@ -213,9 +235,10 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 /* ───────── Al pulsar ─────────
    Todo lo que se toca se encoge un poco al momento y, al soltarlo, un muelle lo devuelve a su tamaño (pressFeedback, en motion.js, pone y quita
    .pressed). Las filas no se encogen: se iluminan. */
-.btn, .icon-btn, .pill, .chip, .find, .kind, .tile, .mix, .mix-play, .tip, .quiet, .w-opt, .swatch, .subs-tile, .p-play, .mini-open, #tabs button { transition: transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1), opacity 0.2s, background-color 0.2s, color 0.2s; }
-.btn.pressed, .pill.pressed, .chip.pressed, .find.pressed, .kind.pressed, .tile.pressed, .mix.pressed, .mix-play.pressed, .tip.pressed, .quiet.pressed, .w-opt.pressed, .swatch.pressed, .subs-tile.pressed, .p-play.pressed, .mini-open.pressed, #tabs button.pressed { transform: scale(0.96); }
+.btn, .icon-btn, .pill, .chip, .find, .kind, .tile, h1.hello, .mix, .mix-play, .tip, .quiet, .w-opt, .swatch, .subs-tile, .p-play, .mini-open, #tabs button { transition: transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1), opacity 0.2s, background-color 0.2s, color 0.2s; }
+.btn.pressed, .pill.pressed, .chip.pressed, .find.pressed, .kind.pressed, .tile.pressed, h1.hello.pressed, .mix.pressed, .mix-play.pressed, .tip.pressed, .quiet.pressed, .w-opt.pressed, .swatch.pressed, .subs-tile.pressed, .p-play.pressed, .mini-open.pressed, #tabs button.pressed { transform: scale(0.96); }
 .icon-btn.pressed { transform: scale(0.92); }
+h1.hello { transform-origin: 0 50%; }
 .sec-head button, .sec-foot button, .toolbar button, .section-head button { transition: opacity 0.3s; }
 .sec-head button.pressed, .sec-foot button.pressed, .toolbar button.pressed, .section-head button.pressed { opacity: 0.5; transition-duration: 0.05s; }
 
@@ -646,6 +669,7 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 .find > button:first-child { max-width: 200px; height: 38px; padding: 0 2px 0 15px; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .find .x { display: grid; place-items: center; width: 34px; height: 38px; color: var(--text-2); }
 .find .x svg { width: 13px; height: 13px; }
+.found-n { margin: 6px 16px 4px; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .near { margin: 12px 16px 4px; font-size: 14px; line-height: 1.4; color: var(--text-2); }
 .near b { color: var(--text); font-weight: 600; }
 .shelf.faces { grid-auto-columns: 70px; gap: 12px; padding-top: 12px; scroll-snap-type: none; }
