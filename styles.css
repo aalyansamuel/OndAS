@@ -192,6 +192,8 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 .tb { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 44px; max-width: 760px; margin: 0 auto; padding: 0 6px; }
 .tb button { pointer-events: auto; }
 #back { justify-self: start; color: var(--accent-ink); }
+.bar-btn { height: 44px; padding: 0 10px; font-size: 17px; font-weight: 600; color: var(--accent-ink); }
+#bar-all { grid-area: 1 / 1; justify-self: start; font-weight: 400; }
 #topbar-title { grid-column: 2; max-width: 56vw; overflow: hidden; opacity: 0; transition: opacity 0.18s; }
 #topbar-title span { display: block; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topbar.titled #topbar-title { opacity: 1; }
@@ -203,7 +205,12 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
   margin: 2px 16px 14px;
 }
 /* Con el nombre, el saludo es más largo: se encoge lo justo para caber en una línea (--n: cuántas letras tiene) */
-.large-title.hello { font-size: clamp(25px, calc((min(100vw, 760px) - 34px) / (var(--n, 13) * 0.555)), 34px); overflow-wrap: anywhere; text-wrap: balance; }
+.large-title.hello { font-size: clamp(25px, calc((min(100vw, 760px) - 34px - var(--fw, 0px)) / (var(--n, 13) * 0.555)), 34px); overflow-wrap: anywhere; text-wrap: balance; }
+/* Con tu foto delante. --fw: lo que ocupa, con su hueco; en dos líneas es más grande */
+.large-title.hello.faced { --face: 44px; --fw: 56px; display: flex; align-items: center; gap: 12px; }
+.large-title.hello.high { --face: 60px; --fw: 74px; gap: 14px; }
+.hi { flex: 1; min-width: 0; }
+.my-face { flex: none; width: var(--face, 26px); height: var(--face, 26px); border-radius: 50%; object-fit: cover; background: var(--fill-2); box-shadow: 0 0 0 0.5px var(--sep); }
 /* El nombre, con su letra (--nf, --nk: cuánto más grande, --nw) y su color para cada tema (--nl, --nd) */
 .me, .face { font-family: var(--nf, inherit); font-weight: var(--nw, inherit); font-synthesis: none; }
 .me { font-size: calc(1em * var(--nk, 1)); line-height: 0.8; margin-right: var(--ng, 0); }
@@ -211,7 +218,7 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 :root[data-theme="dark"] .me.ink, :root[data-theme="dark"] .face.ink, .sheet-wrap.dark .me.ink { color: var(--nd); }
 @media (prefers-color-scheme: dark) { :root[data-theme="auto"] .me.ink, :root[data-theme="auto"] .face.ink { color: var(--nd); } }
 .hello-box { flex: none; display: grid; align-items: center; min-height: 92px; margin: 14px 16px 2px; padding: 12px 16px; border-radius: 16px; background: var(--bg); box-shadow: 0 0 0 0.5px var(--sep); overflow: hidden; }
-.hello-box .large-title { margin: 0; font-size: clamp(22px, calc((min(100vw, 560px) - 72px) / (var(--n, 13) * 0.555)), 32px); }
+.hello-box .large-title { margin: 0; font-size: clamp(22px, calc((min(100vw, 560px) - 72px - var(--fw, 0px)) / (var(--n, 13) * 0.555)), 32px); }
 .hello-body { padding-top: 10px; }
 .hello-body .pad { padding: 0 16px; }
 .hello-body .chips + .pad { padding-top: 2px; padding-bottom: 2px; }
@@ -223,6 +230,15 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 .face { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: var(--fill-2); font-weight: var(--nw, 700); color: var(--text); }
 .face i { font-style: normal; font-size: calc(21px * var(--nk, 1)); line-height: 1; }
 .face svg { width: 24px; height: 24px; color: var(--text-2); }
+.face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+/* En la hoja del nombre: tu foto, para ponerla o cambiarla, junto a la casilla */
+.me-row { display: flex; align-items: center; gap: 16px; padding: 4px 16px 0; }
+.me-row form.pad { flex: 1; min-width: 0; padding: 0; }
+.me-pic { position: relative; flex: none; width: 56px; height: 56px; border-radius: 50%; }
+.me-pic .face { width: 100%; height: 100%; }
+.me-pic .face i { font-size: calc(25px * var(--nk, 1)); }
+.me-pic b { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: 0 0 0 2.5px var(--bg-elev); }
+.me-pic b svg { width: 14px; height: 14px; }
 .me-cell { min-height: 70px; font-size: 18px; font-weight: 600; }
 .me-cell small { font-weight: 400; }
 .hello-demo { margin: 4px 0 14px; font-size: 24px; line-height: 1.2; font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; min-height: 1.2em; }
@@ -235,8 +251,8 @@ body.has-mini .page { padding-bottom: calc(var(--tabs-h) + var(--safe-bottom) + 
 /* ───────── Al pulsar ─────────
    Todo lo que se toca se encoge un poco al momento y, al soltarlo, un muelle lo devuelve a su tamaño (pressFeedback, en motion.js, pone y quita
    .pressed). Las filas no se encogen: se iluminan. */
-.btn, .icon-btn, .pill, .chip, .find, .kind, .tile, h1.hello, .mix, .mix-play, .tip, .quiet, .w-opt, .swatch, .subs-tile, .p-play, .mini-open, #tabs button { transition: transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1), opacity 0.2s, background-color 0.2s, color 0.2s; }
-.btn.pressed, .pill.pressed, .chip.pressed, .find.pressed, .kind.pressed, .tile.pressed, h1.hello.pressed, .mix.pressed, .mix-play.pressed, .tip.pressed, .quiet.pressed, .w-opt.pressed, .swatch.pressed, .subs-tile.pressed, .p-play.pressed, .mini-open.pressed, #tabs button.pressed { transform: scale(0.96); }
+.btn, .icon-btn, .pill, .chip, .find, .kind, .tile, h1.hello, .me-pic, .mix, .mix-play, .tip, .quiet, .w-opt, .swatch, .subs-tile, .p-play, .rv-btn, .mini-open, #tabs button { transition: transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1), opacity 0.2s, background-color 0.2s, color 0.2s; }
+.btn.pressed, .pill.pressed, .chip.pressed, .find.pressed, .kind.pressed, .tile.pressed, h1.hello.pressed, .me-pic.pressed, .mix.pressed, .mix-play.pressed, .tip.pressed, .quiet.pressed, .w-opt.pressed, .swatch.pressed, .subs-tile.pressed, .p-play.pressed, .rv-btn.pressed, .mini-open.pressed, #tabs button.pressed { transform: scale(0.96); }
 .icon-btn.pressed { transform: scale(0.92); }
 h1.hello { transform-origin: 0 50%; }
 .sec-head button, .sec-foot button, .toolbar button, .section-head button { transition: opacity 0.3s; }
@@ -560,6 +576,9 @@ body.paused .kind.on .wave > svg { animation-play-state: paused; }
 
 /* ───────── Tu resumen ───────── */
 .kind-hero.recap { padding-top: calc(var(--bar-h) + 6px); padding-bottom: 14px; }
+.kind-hero .rc-who { display: flex; align-items: center; gap: 9px; margin: 0 0 7px; font-size: 16px; font-weight: 600; opacity: 1; }
+.rc-who .my-face { --face: 30px; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85); }
+.rc-who > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 0; }
 .rc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rc-nav { flex: none; display: flex; margin-right: -8px; }
 .rc-nav .next svg { transform: scaleX(-1); }
@@ -805,6 +824,29 @@ body:not(.paused) .pp .b { opacity: 1; transform: none; }
   transform: translateX(calc((var(--t, 0) - 1) * var(--col)));
 }
 
+/* Eligiendo canciones: lo que se puede hacer con ellas va en el sitio de las pestañas, y lo que no son canciones se aparta */
+#picks {
+  position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; height: calc(var(--tabs-h) + var(--safe-bottom)); padding: 0 calc(var(--safe-right) + 4px) var(--safe-bottom) calc(var(--safe-left) + 4px);
+  display: grid; grid-template-columns: repeat(5, minmax(0, 120px)); justify-content: center;
+  background: var(--material); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: 0 -0.5px 0 var(--sep);
+}
+#picks button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--accent-ink); font-size: 11px; font-weight: 500; transition: opacity 0.2s, transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1); }
+#picks button.pressed { transform: scale(0.96); }
+#picks button:last-child { color: var(--danger); }
+#picks button[disabled] { opacity: 0.35; pointer-events: none; }
+html.picking #tabs { visibility: hidden; }
+html.picking .page :is(.btn-row, .toolbar, .chips, .shelf, .sec-head, .sec-foot, .seg, .tip, .group, .kind-hero > .rc-nav, .rc-wave, .rc-key, .list > .row:not(.track)) { opacity: 0.35; pointer-events: none; }
+html.picking .az { visibility: hidden; }
+html.picking .row.track .tick { margin: 0 4px 0 -4px; width: 48px; height: 48px; border: 0; background: none; touch-action: none; }
+html.picking .row.track .tick::before { content: ''; grid-area: 1 / 1; width: 24px; height: 24px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--text-3); transition: background-color 0.16s, box-shadow 0.16s; }
+html.picking .row.track .tick svg { grid-area: 1 / 1; opacity: 0; transform: scale(0.6); transition: opacity 0.14s, transform 0.3s var(--out); }
+html.picking .row.track.on .tick::before { background: var(--accent); box-shadow: none; }
+html.picking .row.track.on .tick svg { opacity: 1; transform: none; }
+html.picking .row.track.on { background-color: var(--fill); }
+.toolbar .tools { display: flex; gap: 18px; white-space: nowrap; }
+.toolbar .tools button { margin: -12px -9px; padding: 12px 9px; } /* se acierta mejor con el dedo, sin ocupar más */
+.pl-move { margin-bottom: 4px; }
+
 /* ───────── Reproductor a pantalla completa ───────── */
 #player {
   position: fixed; inset: 0; z-index: 50; color: rgb(var(--pi)); overflow: hidden; touch-action: none;
@@ -820,7 +862,7 @@ body:not(.paused) .pp .b { opacity: 1; transform: none; }
 #player.moving { border-radius: 24px 24px 0 0; }
 #player.moving .p-win { overflow: hidden; border-radius: 0 0 24px 24px; }
 /* Con el reproductor delante, lo de detrás no se dibuja */
-body.player-full #app, body.player-full #mini, body.player-full #tabs { visibility: hidden; }
+body.player-full #app, body.player-full #mini, body.player-full #tabs, body.player-full #picks { visibility: hidden; }
 .p-bg { position: absolute; inset: 0; overflow: hidden; isolation: isolate; background: linear-gradient(180deg, var(--p1), var(--p2) 78%); }
 .p-bg::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.05) 35%, rgba(0, 0, 0, 0.42)); }
 .bg-slot { position: absolute; inset: 0; background: var(--p2); }
@@ -896,6 +938,20 @@ body.player-full #app, body.player-full #mini, body.player-full #tabs { visibili
 .p-compact-artist { font-size: 15px; color: rgb(var(--pi) / 0.74); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lyrics-mode .p-art, .lyrics-mode .p-info { display: none; }
 .p-inner:not(.lyrics-mode) .p-only { display: none; }
+/* Repaso de letras: donde van los botones del reproductor sale la pregunta */
+.p-inner:not(.review) .p-pause, .p-inner:not(.review) .p-review, .review .p-compact .p-fav, .review .p-controls, .review .p-foot { display: none; }
+.told .p-compact, .told .p-seek { visibility: hidden; }
+.p-review { min-height: 146px; margin-top: 6px; }
+.rv-ask { margin: 0 0 10px; text-align: center; font-size: 17px; line-height: 1.3; font-weight: 700; }
+.rv-ask small { display: block; min-height: 1.35em; font-size: 13px; line-height: 1.35; font-weight: 500; color: rgb(var(--pi) / 0.72); }
+.rv-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.rv-row.one { grid-template-columns: 1fr; }
+.rv-btn { display: flex; align-items: center; justify-content: center; gap: 7px; height: 50px; min-width: 0; padding: 0 8px; border-radius: 14px; font-size: 16px; font-weight: 600; white-space: nowrap; background: rgb(var(--pi) / 0.16); color: rgb(var(--pi)); }
+.rv-btn svg { width: 20px; height: 20px; }
+.rv-btn.yes { background: rgb(var(--pi)); color: var(--po); }
+.rv-more { display: flex; justify-content: space-between; margin: 4px -10px 0; }
+.rv-more button { min-width: 72px; height: 44px; padding: 0 10px; font-size: 14px; font-weight: 600; color: rgb(var(--pi) / 0.8); }
+.rv-more button[disabled] { opacity: 0.35; }
 /* Letra a pantalla completa: solo quedan la canción y su letra */
 .ly-full .p-head, .ly-full .p-seek, .ly-full .p-controls, .ly-full .p-foot, .ly-full .p-compact .p-fav { display: none; }
 .ly-full .p-compact { margin-top: 14px; }
@@ -1159,6 +1215,24 @@ a.btn[aria-disabled="true"] { opacity: 0.45; }
 .f-kind .wave { position: absolute; right: -8px; bottom: 10px; width: 56%; height: auto; opacity: 0.3; }
 .f-kind b { position: absolute; left: 16px; bottom: 14px; font-size: 26px; font-weight: 800; letter-spacing: -0.02em; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35); pointer-events: none; }
 .f-list { width: 230px; height: 230px; }
+/* Tu foto: entera, y más oscuro lo que se queda fuera del círculo */
+.f-me { width: 100%; height: min(290px, 46vh, 100vh - 242px); display: grid; place-items: center; background: #000; border-radius: 16px; }
+.f-me .cut { position: relative; width: min(250px, 40vh, 100vh - 266px); aspect-ratio: 1; }
+.f-me .art { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; background-size: 100% 100%; will-change: transform; }
+.f-me .cut::before, .f-me .cut::after { content: ''; position: absolute; z-index: 1; inset: 0; border-radius: 50%; }
+.f-me .cut::before { box-shadow: 0 0 0 600px rgba(0, 0, 0, 0.62); transition: opacity 0.25s; }
+.f-me .cut::after { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.8); }
+.f-me.held .cut::before { opacity: 0.6; }
+.fit.f-me::before { content: none; }
+.fit-zoom { display: flex; align-items: center; gap: 12px; padding: 4px 22px 8px; color: var(--text-2); }
+.fit-zoom svg { flex: none; width: 20px; height: 20px; }
+/* Una barra para elegir entre dos extremos. --v: por dónde va, de 0 a 1 */
+.range { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 44px; margin: 0; padding: 0; background: none; outline: 0; cursor: pointer; --to: calc(13px + (100% - 26px) * var(--v, 0)); }
+.range::-webkit-slider-runnable-track { height: 5px; border-radius: 2.5px; background: linear-gradient(90deg, var(--accent) var(--to), var(--fill-2) var(--to)); }
+.range::-moz-range-track { height: 5px; border-radius: 2.5px; background: linear-gradient(90deg, var(--accent) var(--to), var(--fill-2) var(--to)); }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -10.5px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.08); }
+.range::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.08); }
+.range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--accent-ink); }
 .f-wall { height: 46vh; aspect-ratio: var(--w) / var(--h); max-width: 100%; }
 
 /* El fondo: la hoja deja ver cómo va quedando la app */
@@ -1256,6 +1330,7 @@ body { padding-left: var(--safe-left); padding-right: var(--safe-right); }
   .mini-art, .mini-art .art { width: 34px; height: 34px; }
   .mini-title { font-size: 14px; }
   .mini-artist { font-size: 12px; }
+  html.picking #mini { visibility: hidden; }
   .shelf { grid-auto-columns: 18%; }
   .large-title { font-size: 28px; margin-bottom: 10px; }
   .hero .cover { width: min(40vh, 170px); margin: 2px auto 12px; }
@@ -1276,6 +1351,9 @@ body { padding-left: var(--safe-left); padding-right: var(--safe-right); }
   .p-controls .icon-btn { width: 48px; height: 48px; }
   .p-play { width: 62px; height: 62px; }
   .p-foot { grid-area: 6 / 2; margin-top: 0; }
+  .p-review { grid-area: 4 / 2 / 7 / 3; min-height: 0; margin-top: 0; }
+  .rv-btn { height: 44px; }
+  .rv-ask { margin-bottom: 6px; font-size: 15px; }
   .p-inner.ly-full { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); --hi: 44px; }
   .ly-full .p-compact { grid-area: 1 / 1; margin: 0 0 2px; }
   .ly-full .p-compact-art, .ly-full .p-compact .art { width: 38px; height: 38px; }
@@ -1319,12 +1397,12 @@ body.has-mini { --under: calc(var(--tabs-h) + var(--safe-bottom) + var(--mini-h)
 
 /* ───────── Menos efectos ───────── */
 /* «Mínimas» en Ajustes › Animaciones, o el ajuste del sistema para reducir la transparencia */
-html.lite .tb-bg, html.lite .cap, html.lite .search-back, html.lite #mini, html.lite #tabs { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.lite .tb-bg, html.lite .cap, html.lite .search-back, html.lite #mini, html.lite #tabs, html.lite #picks { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
 html.lite .eq i { animation: none; transform: scaleY(0.6); }
 html.lite .kind.on .wave > svg { animation: none; }
 html.lite .folder-state.busy i { animation: none; }
 @media (prefers-reduced-transparency: reduce) {
-  .tb-bg, .cap, .search-back, #mini, #tabs { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .tb-bg, .cap, .search-back, #mini, #tabs, #picks { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation: none !important; }

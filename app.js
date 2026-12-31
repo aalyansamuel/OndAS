@@ -88,8 +88,8 @@ function helloParts() {
   const { name, hi } = S.settings;
   const { how, own } = hi || {};
   const h = new Date().getHours();
-  const hour = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
-  const a = how === 'hola' ? 'Hola' : how === 'tal' ? '¿Qué tal' : how === 'own' && own ? own : how === 'name' && name ? '' : hour;
+  const hour = h < 6 ? 'Buenas\u00a0noches' : h < 13 ? 'Buenos\u00a0días' : h < 21 ? 'Buenas\u00a0tardes' : 'Buenas\u00a0noches'; // si no cabe todo, que se parta por el nombre
+  const a = how === 'hola' ? 'Hola' : how === 'tal' ? '¿Qué\u00a0tal' : how === 'own' && own ? own : how === 'name' && name ? '' : hour;
   return [a && name ? `${a}, ` : a, name || '', how === 'tal' ? '?' : ''];
 }
 const hello = () => helloParts().join('');
@@ -125,7 +125,7 @@ const S = {
   artists: new Map(),
   genres: new Map(),      // por tipo de música
   recent: [],
-  pics: {},               // fotos puestas a mano: de un tipo de música, de una lista o el fondo de la app
+  pics: {},               // fotos puestas a mano: de un tipo de música, de una lista, el fondo de la app o la tuya
   folder: null,           // carpeta vinculada
   ver: 0,                 // sube cuando cambia la biblioteca, para no recalcular lo que sigue igual
   lib: 0,                 // lo mismo, pero solo cuando entran, salen o cambian de nombre canciones (no al escucharlas)
@@ -161,6 +161,8 @@ const S = {
     folderAuto: true,                     // revisarla sola al abrir la app
     even: true,                           // que todas las canciones suenen igual de fuerte
     level: 'mid',                         // a qué volumen se ponen (ver LEVELS)
+    soft: true,                           // paso suave entre canciones: sin silencios, bajando una y subiendo la otra
+    softLen: 'mid',                       // cuánto tarda (ver SOFT)
   },
 };
 const artColors = new Map();   // id de carátula → color dominante
@@ -219,7 +221,8 @@ function canRestart() {
 async function restart() {
   try {
     sessionStorage.setItem('onda-again', Date.now());
-    if (P.cur) sessionStorage.setItem('onda-back', JSON.stringify(queueNow()));
+    const q = RV.on ? RV.back.queue : P.cur && queueNow();
+    if (q) sessionStorage.setItem('onda-back', JSON.stringify(q));
   } catch { /* sin sessionStorage */ }
   await DB.quiet(500);
   location.reload();
@@ -307,6 +310,7 @@ const sortedAlbums = memo(() => [...S.albums.values()].sort((a, b) => collator.c
 const sortedArtists = memo(() => [...S.artists.values()].sort((a, b) => collator.compare(a.name, b.name)));
 const sortedKinds = memo(() => [...S.genres.values()].sort((a, b) => (!a.key) - (!b.key) || b.ids.length - a.ids.length || collator.compare(a.name, b.name))); // las que faltan por ordenar, al final
 const SORTS = { added: 'Añadidas recientemente', title: 'Título', artist: 'Artista', album: 'Álbum', plays: 'Más veces escuchadas', heard: 'Más minutos escuchadas' };
+const sortName = () => ({ added: 'Recientes', plays: 'Más veces', heard: 'Más minutos' }[S.settings.songSort] || SORTS[S.settings.songSort]); // encima de las canciones, en corto
 
 // ═════════════════════════ Trabajo en segundo plano ═════════════════════════
 // Importar canciones, leer todas las letras o encoger portadas se hace en otro hilo para que la app no se pare.
@@ -771,8 +775,9 @@ function applyLite() {
 }
 
 // ═════════════════════════ Fotos puestas a mano ═════════════════════════
-// Portadas de los tipos de música («kind:reggaeton») y de las listas («list:…»), y el fondo de la app («wall»). La imagen se guarda con
-// las carátulas. En S.pics solo está cuál es la de cada uno y por dónde se encuadra (x, y: de 0 a 100).
+// Portadas de los tipos de música («kind:reggaeton») y de las listas («list:…»), el fondo de la app («wall») y tu foto («me»). La imagen se
+// guarda con las carátulas. En S.pics solo está cuál es la de cada uno y por dónde se encuadra (x, y: de 0 a 100). La tuya además se puede
+// acercar (z: de 1 a 4) y lleva su forma (r: ancho entre alto) y lo que se ve de ella, ya recortado (s: ver saveFace).
 
 const picAt = (p) => `${p.x}% ${p.y}%`;
 // La foto de un tipo, para poner detrás de su onda y su nombre. Su color la cubre por un lado (ver .k-pic).
@@ -786,14 +791,15 @@ function pickPhoto(key) { picFor = key; $('#photo-input').click(); }
 
 async function photoChosen(file) {
   const key = picFor;
-  if (!key || !(await setPhoto(key, file))) return;
+  if (!key || !(await setPhoto(key, file, key === 'me' ? { y: 35 } : {}))) return; // en un retrato, la cara está de la mitad para arriba
   if (key === 'wall') { setWall({ kind: 'photo' }); return; }
+  if (key === 'me') { fitSheet('me'); await saveFace(); return; }
   staleAll();
   if (shown && !playerOpen) refresh();
   fitSheet(key);
 }
 
-async function setPhoto(key, file, { x = 50, y = 50 } = {}) {
+async function setPhoto(key, file, { x = 50, y = 50, z = 1 } = {}) {
   const late = setTimeout(() => toast('Preparando la foto…', { ms: 30000 }), 450);
   let pic;
   try { pic = await (await loadMedia()).makePhoto(file, key === 'wall'); } catch (e) {
@@ -801,10 +807,10 @@ async function setPhoto(key, file, { x = 50, y = 50 } = {}) {
     toast('No se ha podido leer esa foto. Prueba con otra', { ms: 3500 });
     return false;
   } finally { clearTimeout(late); }
-  const { thumb, ...rec } = pic;
+  const { thumb, ratio, ...rec } = pic;
   const id = `pic-${uid()}`;
   const old = S.pics[key];
-  const pics = { ...S.pics, [key]: { a: id, x, y } };
+  const pics = { ...S.pics, [key]: { a: id, x, y, ...(key === 'me' ? { z, r: ratio, s: old?.s } : {}) } }; // hasta que esté recortada la nueva se ve la de antes
   try {
     await DB.batch(['art', 'kv'], (s) => {
       s('art').put(rec, id);
@@ -838,53 +844,143 @@ async function dropPhoto(key) {
 // Pone el encuadre nuevo en todos los sitios donde se ve esa foto, sin repintar nada más.
 function paintPic(key) {
   const p = S.pics[key];
+  if (key === 'me') { paintCut(); return; }
   for (const img of $$(`img[data-art="${p.a}"]`)) img.style.objectPosition = img.style.backgroundPosition = picAt(p);
   if (key === 'wall' && wall.in.lastElementChild?.tagName === 'IMG') wall.in.lastElementChild.style.objectPosition = picAt(p);
 }
 
-const picName = (key) => (key === 'wall' ? 'Fondo de la app' : key.startsWith('list:') ? S.playlists.get(key.slice(5))?.name || 'Lista' : genre(key.slice(5)).name);
+const picName = (key) => (key === 'wall' ? 'Fondo de la app' : key === 'me' ? 'Tu foto' : key.startsWith('list:') ? S.playlists.get(key.slice(5))?.name || 'Lista' : genre(key.slice(5)).name);
 
-// Encuadrar: la foto se arrastra dentro de una muestra de cómo va a quedar.
+// Encuadrar: la foto se arrastra dentro de una muestra de cómo va a quedar. La tuya va en redondo: alrededor se ve, más oscuro, lo que se
+// queda fuera, y se acerca con dos dedos o con la barra de abajo.
+const FACE_ZOOM = 4;
 function fitSheet(key) {
   const p = S.pics[key];
   if (!p) return;
+  const mine = key === 'me';
   const g = key.startsWith('kind:') ? genre(key.slice(5)) : null;
   const img = artHTML({ artId: p.a, at: picAt(p) }, 'big');
   const box = g ? `<div class="fit f-kind" data-pic="${esc(key)}" style="--c:${g.color}"><span class="k-pic">${img}</span>${wave(g)}<b>${esc(g.name)}</b></div>`
-    : `<div class="fit ${key === 'wall' ? 'f-wall' : 'f-list'}" data-pic="${esc(key)}" style="--w:${window.innerWidth};--h:${window.innerHeight}">${img}</div>`;
-  openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(picName(key))}</h3><p>Arrastra la foto para encuadrarla</p></div><button class="btn small" data-act="${key === 'wall' ? 'wall-open' : 'sheet-cancel'}">Listo</button></div>
-    <div class="fit-box">${box}</div>
+    : mine ? `<div class="fit f-me" data-pic="me"><span class="cut">${img}</span></div>`
+      : `<div class="fit ${key === 'wall' ? 'f-wall' : 'f-list'}" data-pic="${esc(key)}" style="--w:${window.innerWidth};--h:${window.innerHeight}">${img}</div>`;
+  const zoom = mine ? `<label class="fit-zoom">${icon('minus')}<input type="range" class="range" id="face-zoom" min="0" max="100" step="1" aria-label="Acercar la foto">${icon('plus')}</label>` : '';
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(picName(key))}</h3><p>${mine ? 'Muévela y acércala' : 'Arrastra la foto para encuadrarla'}</p></div><button class="btn small" data-act="${mine ? 'me-done' : key === 'wall' ? 'wall-open' : 'sheet-cancel'}">Listo</button></div>
+    <div class="fit-box">${box}</div>${zoom}
     <div class="actions"><button class="btn" data-act="pic-pick" data-key="${esc(key)}">Otra foto</button><button class="btn danger" data-act="pic-drop" data-key="${esc(key)}">Quitarla</button></div>`, { kind: `fit-${key}` });
+  if (mine) paintCut();
 }
 
-function startFit(ev, box) {
-  const key = box.dataset.pic;
-  const p = S.pics[key];
+// Lo que mide la muestra (side), la foto entera sin acercar (all) y dónde está la muestra en la pantalla.
+function fitBox(box) {
+  const p = S.pics[box.dataset.pic];
+  const hole = $('.cut', box) || box;
   const img = $('img', box);
-  if (!p || !img?.naturalWidth) return;
-  const k = Math.max(box.clientWidth / img.naturalWidth, box.clientHeight / img.naturalHeight);
-  const over = [img.naturalWidth * k - box.clientWidth, img.naturalHeight * k - box.clientHeight]; // lo que sobra de la foto por cada lado
-  const from = [p.x, p.y, ev.clientX, ev.clientY];
+  const r = p?.r || (img?.naturalWidth ? img.naturalWidth / img.naturalHeight : 0);
+  if (!p || !r) return null;
+  const side = [hole.clientWidth, hole.clientHeight];
+  const h = Math.max(side[1], side[0] / r);
+  const at = hole.getBoundingClientRect();
+  return { p, side, all: [h * r, h], at: [at.left, at.top] };
+}
+// Qué punto de la foto (de 0 a 1, a lo ancho y a lo alto) hay en el punto c de la muestra. Y al revés: el encuadre que deja ahí ese punto.
+const fitPoint = ({ p, side, all }, c) => all.map((a, i) => (c[i] + ((a * (p.z || 1) - side[i]) * (i ? p.y : p.x)) / 100) / (a * (p.z || 1)));
+function fitTo({ p, side, all }, u, c) {
+  const [x, y] = all.map((a, i) => { const over = a * (p.z || 1) - side[i]; return over > 1 ? Math.round(clamp((u[i] * a * (p.z || 1) - c[i]) / over) * 1e4) / 100 : null; });
+  p.x = x ?? p.x;
+  p.y = y ?? p.y;
+}
+
+// Con un dedo se mueve. En la tuya, con dos se acerca. Cada vez que se pone o se quita un dedo se toma otra vez la medida, para que no salte.
+let fitting = null;
+function startFit(ev, box) {
+  if (fitting?.box === box) { fitting.down(ev); return; }
+  const key = box.dataset.pic;
+  const f = fitBox(box);
+  if (!f) return;
+  const { p } = f;
+  const fingers = new Map();
+  let from = null;
   let raf = 0;
-  box.setPointerCapture(ev.pointerId);
-  box.classList.add('held');
-  const onMove = (e) => {
-    if (over[0] > 1) p.x = Math.round(clamp(from[0] - ((e.clientX - from[2]) / over[0]) * 100, 0, 100) * 10) / 10;
-    if (over[1] > 1) p.y = Math.round(clamp(from[1] - ((e.clientY - from[3]) / over[1]) * 100, 0, 100) * 10) / 10;
-    raf ||= requestAnimationFrame(() => { raf = 0; paintPic(key); });
+  const hand = () => {
+    const l = [...fingers.values()].slice(0, key === 'me' ? 2 : 1);
+    const [a, b = a] = l;
+    return { c: [(a[0] + b[0]) / 2 - f.at[0], (a[1] + b[1]) / 2 - f.at[1]], d: Math.hypot(a[0] - b[0], a[1] - b[1]) };
   };
-  const onEnd = () => {
+  const grab = () => { const { c, d } = hand(); from = { u: fitPoint(f, c), d, z: p.z || 1 }; };
+  const down = (e) => { fingers.set(e.pointerId, [e.clientX, e.clientY]); box.setPointerCapture(e.pointerId); grab(); };
+  const onMove = (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    fingers.set(e.pointerId, [e.clientX, e.clientY]);
+    const { c, d } = hand();
+    if (from.d > 20 && d) p.z = clamp((from.z * d) / from.d, 1, FACE_ZOOM);
+    fitTo(f, from.u, c);
+    raf ||= requestAnimationFrame(() => { raf = 0; if (S.pics[key] === p) paintPic(key); });
+  };
+  const onEnd = (e) => {
+    if (!fingers.delete(e.pointerId)) return;
+    if (fingers.size) { grab(); return; }
+    fitting = null;
     box.classList.remove('held');
     box.removeEventListener('pointermove', onMove);
     box.removeEventListener('pointerup', onEnd);
     box.removeEventListener('pointercancel', onEnd);
+    if (key === 'me') { saveFace(); return; }
     staleAll(); // las pantallas guardadas aún tienen el encuadre de antes
     if (key === 'wall') { delete p.light; applyWall(); }
     DB.put('kv', S.pics, 'pics').catch(() => {});
   };
+  fitting = { box, down };
+  box.classList.add('held');
   box.addEventListener('pointermove', onMove);
   box.addEventListener('pointerup', onEnd);
   box.addEventListener('pointercancel', onEnd);
+  down(ev);
+}
+
+// ─── Tu foto ───
+
+// La foto, a su tamaño y en su sitio, dentro del editor; y la barra, donde toca. La barra va por veces: cada tramo acerca lo mismo a la vista.
+function paintCut() {
+  const box = $('.fit.f-me');
+  const f = box && fitBox(box);
+  if (!f) return;
+  const { p, side, all } = f;
+  const z = p.z || 1;
+  Object.assign($('img', box).style, { width: `${all[0]}px`, height: `${all[1]}px`, transform: tf(-((all[0] * z - side[0]) * p.x) / 100, -((all[1] * z - side[1]) * p.y) / 100, z) });
+  const bar = $('#face-zoom');
+  const v = Math.log(z) / Math.log(FACE_ZOOM);
+  if (bar !== document.activeElement || Math.abs(bar.value - v * 100) > 1) bar.value = Math.round(v * 100);
+  bar.style.setProperty('--v', v.toFixed(3));
+}
+function zoomFace(v) {
+  const f = $('.fit.f-me') && fitBox($('.fit.f-me'));
+  if (!f) return;
+  const middle = f.side.map((x) => x / 2);
+  const u = fitPoint(f, middle);
+  f.p.z = FACE_ZOOM ** clamp(v / 100);
+  fitTo(f, u, middle);
+  paintCut();
+}
+// Lo que se ve de la foto se guarda ya recortado y pequeño, dentro de los ajustes: así sale con el saludo desde el primer instante, antes de
+// haber leído nada (index.html hace lo mismo).
+async function saveFace() {
+  const p = S.pics.me;
+  if (!p) return;
+  const at = () => [p.x, p.y, p.z].join();
+  const was = at();
+  try {
+    const rec = await DB.get('art', p.a);
+    const cut = await (await loadMedia()).cutFace(rec.full, p);
+    if (S.pics.me !== p || at() !== was) return; // mientras tanto se ha movido o se ha cambiado: ya lo guarda la siguiente
+    p.s = cut;
+  } catch (e) { console.warn('Tu foto:', e); }
+  await DB.put('kv', S.pics, 'pics').catch((e) => console.warn(e));
+  showFace();
+}
+function showFace() {
+  keepHello();
+  paintHello();
+  if (shown && shown.v !== 'home' && !playerOpen) whenFree(refresh);
 }
 
 // ─── Fondo de la app ───
@@ -2033,6 +2129,9 @@ let unlocked = false;
 let loadToken = 0;
 let switching = false;   // ya se ve la canción nueva, pero su audio aún se está leyendo
 let going = false;       // y al llegar tiene que sonar
+// El repaso de letras (más abajo) usa el reproductor. ids: las que hay que mirar; i: por cuál va; at: desde qué segundo suena; done: lo que se ha
+// dicho de cada una; tried: la letra que se está probando; back: lo que sonaba antes, para volver a ponerlo.
+const RV = { on: false, end: false, ids: [], i: 0, at: 0, done: new Map(), tried: null, back: null, turn: 0 };
 
 // En iPhone, la primera reproducción tiene que empezar dentro del toque del usuario.
 function unlockAudio() {
@@ -2057,9 +2156,11 @@ const curTime = () => (switching ? pendingSeek : pendingSeek || audio.currentTim
 const doubled = (t) => t?.secs > 0 && audio.duration > t.secs * 1.5;
 function curDuration() {
   const t = curTrack();
-  if (!switching && Number.isFinite(audio.duration) && audio.duration > 0) return doubled(t) ? t.secs : audio.duration;
-  return t?.duration || 0;
+  const all = !switching && Number.isFinite(audio.duration) && audio.duration > 0 ? (doubled(t) ? t.secs : audio.duration) : t?.duration || 0;
+  return Math.min(all, tipsOf(t)?.b || all); // con el paso suave, la canción acaba donde acaba la música
 }
+// En qué segundo se pasa a la siguiente sin esperar a que se acabe el archivo: lo que queda es silencio.
+const endOf = (t) => tipsOf(t)?.b || (doubled(t) ? t.secs - 0.05 : Infinity);
 
 function pushRecent(ref, name) {
   if (!ref || !ref.type) return;
@@ -2112,7 +2213,7 @@ function peekPrev() {
 // (level.js) y la pone a la altura de las demás. Si solo hay que bajarla, se baja el reproductor. En el iPhone una web no puede, y para subir una floja
 // no sirve: entonces suena una copia ya corregida. El archivo guardado no cambia.
 
-const LV = 1;          // si cambia la manera de medir, se miden otra vez
+const LV = 2;          // si cambia la manera de medir, se miden otra vez
 const LV_STEP = 1.505; // un archivo se sube o se baja a saltos de estos decibelios
 const LEVELS = { low: [-18, 'Suave'], mid: [-14, 'Normal'], high: [-11, 'Alto'] }; // a cuánto se ponen todas (LUFS): el normal es el de Spotify
 // Si se puede bajar el reproductor. En el iPhone no vale con probar: hace como que lo acepta y al momento lo deja otra vez como estaba.
@@ -2122,7 +2223,8 @@ const inBack = (job, data, give) => background().call('level', { job, ...data },
   return (await import('./level.js')).JOBS[job](data); // sin hilos, aquí mismo
 });
 
-// En cada canción se apunta lv: { v, n: tamaño del archivo medido, l: lo fuerte que suena, p: su pico }, o no: 1 si no se puede medir o cambiar.
+// En cada canción se apunta lv: { v, n: tamaño del archivo medido, l: lo fuerte que suena, p: su pico, a y b: en qué segundo empieza y acaba de
+// verdad (ver «Paso suave») }, no: 1 si no se ha podido medir y raw: 1 si se ha medido pero el archivo no se puede cambiar.
 const lvDue = (t) => t.lv?.v !== LV || t.lv.n !== (t.size || 0);
 const lvFails = new Map(); // las veces que la copia corregida de una canción no ha sonado en esta visita: a la segunda, se queda como está
 // Los decibelios que hay que subirla o bajarla. Una floja se sube hasta donde llega sin distorsionar, y 6 como mucho.
@@ -2143,12 +2245,19 @@ async function gaugeNow(t, file) {
   const lv = { v: LV, n: t.size || 0 };
   let got = null;
   if (file.size < 80e6) { // una mezcla de dos horas no cabe en la memoria de un móvil: se queda como está
-    const { can, sample } = await inBack('parts', { blob: file });
+    const { can, seek, sample, ends } = await inBack('parts', { blob: file });
     if (can || CAN_TURN) {
-      if (sample) got = await hearLevel(sample.data, sample.hz, { ...sample, data: null });
+      const spec = ({ data, ...x }) => x;
+      // Lo que se midió con la 3.1 vale: solo falta ver dónde empieza y dónde acaba.
+      const was = t.lv?.v === 1 && t.lv.n === lv.n && !t.lv.no;
+      const loud = was ? { l: t.lv.l, p: t.lv.p } : sample && (await hearPart(sample.data, sample.hz, 'loud', { sample: spec(sample) }, sample.secs))?.lv;
+      const ed = loud && ends && (await hearPart(ends.data, ends.hz, 'edges', { l: loud.l, ends: spec(ends) }, ends.secs))?.ed;
+      if (ed) got = { ...loud, ...ed };
       // Entera, si es corta o no se ha podido por trozos. Las largas, a la mitad de calidad: ocupan la mitad y casi no cambia.
       const secs = t.secs || t.duration || 0;
-      if (!got && secs < 420) got = await hearLevel(await file.arrayBuffer(), secs < 90 ? 44100 : 24000);
+      if (!got && secs < 420) got = (await hearPart(await file.arrayBuffer(), secs < 90 ? 44100 : 24000, 'loud'))?.lv;
+      got ||= loud;
+      if (got?.a && !seek) got = { ...got, a: 0 };
     }
   }
   if (S.tracks.get(t.id) !== t) return;
@@ -2160,35 +2269,57 @@ function decoderAt(hz) {
   if (!decoders.has(hz)) { let c; try { c = new OfflineAudioContext(1, 1, hz); } catch { c = new OfflineAudioContext(1, 1, 44100); } decoders.set(hz, c); }
   return decoders.get(hz);
 }
-async function hearLevel(data, hz, sample = null) {
+// Descifra un trozo de sonido y se lo pasa a level.js. secs: lo que tiene que durar; si no, es que no lo ha entendido.
+async function hearPart(data, hz, job, more = {}, secs = 0) {
   const buf = await decoderAt(hz).decodeAudioData(data).catch(() => null);
-  if (!buf || (sample && Math.abs(buf.duration - sample.secs) > 0.3)) return null; // no la ha entendido, o no entera
+  if (!buf || (secs && Math.abs(buf.duration - secs) > 0.3)) return null;
   const chans = Array.from({ length: Math.min(2, buf.numberOfChannels) }, (_, c) => buf.getChannelData(c).slice());
-  return (await inBack('loud', { chans, hz: buf.sampleRate, sample }, chans.map((c) => c.buffer))).lv;
+  return inBack(job, { chans, hz: buf.sampleRate, ...more }, chans.map((c) => c.buffer));
 }
 
-// La canción, lista para sonar a su volumen: { blob, vol: a cuánto va el reproductor, steps: cuánto se ha cambiado el archivo }.
-// patience: si tarda más, suena tal cual.
-function atLevel(t, blob, patience) {
-  const plain = { blob, vol: 1, steps: 0 };
-  if (!S.settings.even) return plain;
+// ─── Paso suave entre canciones ───
+// La música baja poco a poco al final de cada canción y sube al empezar la siguiente, sin esperar en silencio: se empieza y se acaba donde de
+// verdad hay música (lv.a y lv.b). Como el volumen no se puede mover en el iPhone, la subida y la bajada van dentro de la copia que suena.
+
+const SOFT = { low: [2, 0.7, 'Corto'], mid: [4, 1.1, 'Normal'], high: [8, 2, 'Largo'] }; // los segundos que tarda en bajar y en subir
+// Un disco puesto en su orden suena tal cual: muchos enlazan una canción con otra.
+const softOn = () => !!S.settings.soft && !RV.on && !(P.ctxRef?.type === 'album' && !P.shuffle && !P.fromQueue && !P.upNext.length);
+const tipsOf = (t) => (softOn() && t?.lv?.v === LV && t.lv.b ? t.lv : null);
+const startOf = (t) => tipsOf(t)?.a || 0;
+// La bajada y la subida que le tocan. fresh: entra detrás de otra, así que sube.
+function softOf(t, fresh) {
+  const x = tipsOf(t);
+  if (!x || x.raw) return {};
+  const most = (x.b - x.a) * 0.12; // en una muy corta, menos
+  const [down, up] = (SOFT[S.settings.softLen] || SOFT.mid).slice(0, 2).map((v) => Math.min(v, most));
+  // Las dos puntas de la curva casi no se oyen: se quedan fuera, para que no parezca un silencio.
+  return { down: [x.b - down * 0.9, x.b + down * 0.1], up: fresh ? [x.a - up * 0.1, x.a + up * 0.9] : null };
+}
+
+// La canción, lista para sonar a su volumen y con su entrada y su salida: { blob, vol: a cuánto va el reproductor, mark: qué se le ha cambiado al
+// archivo; '' si es el original }. patience: si tarda más, suena tal cual. fresh: va detrás de otra.
+function atLevel(t, blob, patience, fresh = false) {
+  const plain = { blob, vol: 1, mark: '' };
+  if (!S.settings.even && !softOn()) return plain;
   const work = async () => {
     if (lvDue(t)) await gauge(t, blob);
+    if (lvFails.get(t.id) > 1) return plain;
     const db = gainOf(t);
-    if (CAN_TURN && db <= 0) return { ...plain, vol: 10 ** (db / 20) };
-    const steps = db > 0 ? Math.floor(db / LV_STEP) : Math.round(db / LV_STEP);
-    if (!steps) return plain;
-    const { data } = await inBack('turn', { blob, steps });
-    if (data) return { blob: new Blob([data], { type: blob.type }), vol: 1, steps };
-    t.lv = { ...t.lv, no: 1 }; // por dentro es de un tipo que no se puede cambiar
+    const vol = CAN_TURN && db < 0 ? 10 ** (db / 20) : 1;
+    const steps = t.lv.raw || vol < 1 ? 0 : db > 0 ? Math.floor(db / LV_STEP) : Math.round(db / LV_STEP);
+    const { up, down } = softOf(t, fresh);
+    if (!steps && !down) return { ...plain, vol };
+    const { data } = await inBack('turn', { blob, steps, up, down });
+    if (data) return { blob: new Blob([data], { type: blob.type }), vol, mark: [steps, ...(down || [])].join() };
+    t.lv = { ...t.lv, raw: 1 }; // por dentro es de un tipo que no se puede cambiar
     saveSoon(t);
-    return plain;
+    return { ...plain, vol };
   };
   return Promise.race([work().catch((e) => { console.warn('Volumen:', t.title, e); return plain; }), sleep(patience).then(() => plain)]);
 }
 
 // Al cambiar el ajuste, se nota al momento en la que suena.
-let curSteps = 0;
+let curMark = '';
 let relevels = 0;
 async function relevel() {
   const turn = ++relevels;
@@ -2202,11 +2333,11 @@ async function relevel() {
   if (!blob) return;
   const out = await atLevel(t, blob, 6000);
   if (turn !== relevels || token !== loadToken) return; // se ha vuelto a cambiar, o ya suena otra
-  if (out.steps !== curSteps) {
+  if (out.mark !== curMark) {
     const old = curURL;
     const paused = audio.paused;
     pendingSeek = audio.currentTime;
-    curSteps = out.steps;
+    curMark = out.mark;
     curURL = URL.createObjectURL(out.blob);
     audio.src = curURL;
     if (paused) audio.load(); else audio.play().catch(() => {});
@@ -2220,7 +2351,7 @@ const LVQ = { run: false, left: 0, all: 0, bad: new Set() }; // bad: las que no 
 let lvTimer = 0;
 function soonLevels(ms = 4000) { clearTimeout(lvTimer); lvTimer = setTimeout(() => pumpLevels().catch((e) => console.warn(e)), ms); }
 async function pumpLevels() {
-  const can = () => S.settings.even && !document.hidden && !importing && !aiBusy() && !DB.stuck();
+  const can = () => (S.settings.even || S.settings.soft) && !document.hidden && !importing && !aiBusy() && !DB.stuck();
   if (LVQ.run || !can()) return;
   LVQ.run = true;
   try {
@@ -2247,14 +2378,16 @@ async function pumpLevels() {
   }
 }
 function lvCell() {
-  if (!S.settings.even) return '';
+  if (!S.settings.even && !S.settings.soft) return '';
   if (LVQ.run && LVQ.all > 2) return `<div class="cell"><span class="grow">Midiendo tus canciones<span class="meter"><i style="transform:scaleX(${(1 - LVQ.left / LVQ.all).toFixed(3)})"></i></span><small>${nf.format(LVQ.all - LVQ.left)} de ${nf.format(LVQ.all)}. Puedes seguir usando Onda.</small></span></div>`;
-  const no = allTracks().filter((t) => t.lv?.no).length;
+  const no = allTracks().filter((t) => t.lv?.no || t.lv?.raw).length;
   return no && !CAN_TURN ? `<div class="cell"><span class="grow">Se quedan como están<small>Su formato (FLAC, HE-AAC…) no deja cambiar el volumen.</small></span><span class="val">${nf.format(no)}</span></div>` : '';
 }
 function paintLevels() { const box = $('.lv-job'); if (box) morph(box, lvCell()); }
 
 let prepareTimer = 0;
+// ¿Está lista? Lo está mientras le toque el mismo paso que cuando se preparó (un disco en su orden no lo lleva) o se siga escuchando lo mismo.
+const isReady = (id) => prepared?.id === id && (prepared.soft === softOn() || (prepared.ctx === P.ctx && prepared.mixed === P.shuffle));
 function prepareNext() {
   clearTimeout(prepareTimer);
   prepareTimer = setTimeout(async () => {
@@ -2263,13 +2396,14 @@ function prepareNext() {
     const t = S.tracks.get(id);
     if (t?.artId) loadArt(t.artId, 'full').then((a) => a && warmCover(a)); // carátula ya descodificada para el cambio
     if (t && lyricsMode && !noLyrics(t)) getLyricsRec(id).catch(() => {}); // y su letra, a mano
-    if (!t || (prepared && prepared.id === id)) return;
+    if (!t || isReady(id)) return;
     const blob = await audioOf(t).catch(() => null);
     const turn = relevels;
-    const out = blob && await atLevel(t, blob, 20000);
+    const way = { soft: softOn(), ctx: P.ctx, mixed: P.shuffle };
+    const out = blob && await atLevel(t, blob, 20000, true);
     if (!out || peekNext() !== id || turn !== relevels) return;
     if (prepared) URL.revokeObjectURL(prepared.url);
-    prepared = { id, url: URL.createObjectURL(out.blob), vol: out.vol, steps: out.steps };
+    prepared = { id, url: URL.createObjectURL(out.blob), vol: out.vol, mark: out.mark, ...way };
   }, 1500);
 }
 
@@ -2281,10 +2415,10 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1, plain = false
   P.cur = id;
   counted = false;
   listened = 0;
-  pendingSeek = at > 1 ? at : 0;
+  pendingSeek = at > 1 ? at : startOf(t);
   switching = true;
   going = autoplay;
-  if (autoplay) {
+  if (autoplay && !RV.on) {
     t.lastPlayedAt = Date.now();
     staleAll(); // cambian «Sin escuchar» y las listas de lo último: lo que ya está pintado, al volver a verse
     saveSoon(t);
@@ -2294,11 +2428,12 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1, plain = false
   onTrackChange(t, dir); // primero lo que se ve; el audio llega unos milisegundos después
   let url;
   let out;
-  if (prepared && prepared.id === id) {
+  if (isReady(id)) {
     out = prepared;
     url = prepared.url;
     prepared = null;
   } else {
+    if (prepared?.id === id) { URL.revokeObjectURL(prepared.url); prepared = null; } // estaba lista para otra cosa
     let blob = null;
     let why = null;
     // Si tarda, la de antes no puede seguir sonando con el nombre de esta. Con la app detrás sí: en silencio, el iPhone la pararía del todo.
@@ -2308,14 +2443,14 @@ async function loadAndPlay(id, { autoplay = true, at = 0, dir = 1, plain = false
     if (token !== loadToken || !blob) slow.forEach(clearTimeout);
     if (token !== loadToken) return; // ya se ha pedido otra
     if (!blob) { cantPlay(t, why, going); return; }
-    out = plain ? { blob, vol: 1, steps: 0 } : await atLevel(t, blob, document.hidden ? 300 : 900); // con la app detrás, un silencio largo la pararía
+    out = plain ? { blob, vol: 1, mark: '' } : await atLevel(t, blob, document.hidden ? 300 : 900); // con la app detrás, un silencio largo la pararía
     slow.forEach(clearTimeout);
     if (token !== loadToken) return;
     url = URL.createObjectURL(out.blob);
   }
   const old = curURL;
   curURL = url;
-  curSteps = out.steps;
+  curMark = out.mark;
   audio.src = url;
   audio.volume = out.vol;
   switching = false;
@@ -2347,10 +2482,11 @@ function cantPlay(t, e, autoplay) {
 }
 
 function next(auto = false) {
+  if (RV.on) { if (auto) { seekTo(RV.at); sound(true); } else skipReview(); return; }
   if (auto && P.repeat === 'one' && P.cur) {
     counted = false; // vuelve a empezar: es otra escucha
     listened = 0;
-    audio.currentTime = 0;
+    audio.currentTime = startOf(curTrack());
     audio.play().catch(() => {});
     return;
   }
@@ -2369,11 +2505,12 @@ function next(auto = false) {
 // skip: va directa a la anterior; si no, primero vuelve al principio de la canción.
 function prev({ skip = false } = {}) {
   if (!P.cur) return;
-  if (!skip && curTime() > 3) { seekTo(0); return; }
+  if (RV.on) { if (RV.end) reviewGo(RV.i, -1); else if (RV.i && (skip || curTime() < RV.at + 3)) reviewGo(RV.i - 1, -1); else seekTo(RV.at); return; }
+  if (!skip && curTime() > startOf(curTrack()) + 3) { seekTo(startOf(curTrack())); return; }
   if (P.fromQueue && P.idx >= 0) { P.fromQueue = false; loadAndPlay(P.ctx[P.idx], { dir: -1 }); return; }
   if (P.idx > 0) { P.idx--; loadAndPlay(P.ctx[P.idx], { dir: -1 }); return; }
   if (P.repeat === 'all' && P.ctx.length) { P.idx = P.ctx.length - 1; loadAndPlay(P.ctx[P.idx], { dir: -1 }); return; }
-  seekTo(0);
+  seekTo(startOf(curTrack()));
 }
 
 function seekTo(t) {
@@ -2495,6 +2632,7 @@ const queueNow = () => ({
 const POS = 'onda-pos';
 function savePos() { try { if (P.cur) localStorage.setItem(POS, JSON.stringify({ id: P.cur, at: curTime(), n: counted ? 1 : 0 })); } catch { /* sin localStorage */ } }
 function saveQueue(now = false) {
+  if (RV.on) return; // la que vale es la de antes del repaso
   savePos();
   if (!queueDirty) return;
   queueDirty = false;
@@ -2648,6 +2786,16 @@ audio.addEventListener('loadedmetadata', () => {
   updateProgress();
 });
 audio.addEventListener('seeked', () => { updatePositionState(); if (lyricsMode) syncLyrics(true); lyricsTick(); });
+// ¿Ha llegado ya a donde acaba la música? El navegador solo avisa de por dónde va cuatro veces por segundo: el último trecho, con un temporizador.
+let overTimer = 0;
+function overNow() {
+  clearTimeout(overTimer);
+  if (audio.paused || switching) return false;
+  const left = endOf(curTrack()) - audio.currentTime;
+  if (left < 0.03) { songOver(); return true; }
+  if (left < 0.4) overTimer = setTimeout(overNow, (left * 1000) / (audio.playbackRate || 1));
+  return false;
+}
 let overAt = 0;
 function songOver() {
   if (Date.now() - overAt < 1500) return; // el final puede llegar por dos sitios
@@ -2662,7 +2810,7 @@ audio.addEventListener('ended', () => { if (audio.src.startsWith('blob:') && !sw
 audio.addEventListener('error', () => {
   if (!P.cur || switching || !audio.src.startsWith('blob:')) return;
   const t = curTrack();
-  if (t && curSteps) { // si lo que no suena es la copia con el volumen cambiado, suena la original
+  if (t && curMark) { // si lo que no suena es la copia con el volumen cambiado, suena la original
     lvFails.set(t.id, (lvFails.get(t.id) || 0) + 1);
     const heard = [counted, listened];
     loadAndPlay(t.id, { at: curTime(), autoplay: !audio.paused, dir: 0, plain: true });
@@ -2676,7 +2824,7 @@ audio.addEventListener('error', () => {
 // Una canción cuenta como escuchada cuando ha sonado medio minuto, o la mitad si es corta. Saltar cerca del final, o seguir por donde se quedó, no.
 function countPlay() {
   const t = curTrack();
-  if (!t || counted || listened < Math.min(30, (curDuration() || 60) * 0.5)) return;
+  if (!t || counted || RV.on || listened < Math.min(30, (curDuration() || 60) * 0.5)) return;
   counted = true;
   t.playCount = (t.playCount || 0) + 1;
   diary.play(t.id);
@@ -2720,6 +2868,7 @@ const heardOf = (t) => t.heard ?? (t.playCount || 0) * (t.duration || 0);
 const ears = { t: null, at: 0, pos: 0, saved: 0 };
 const diary = new Diary(DB); // y también se apunta en el diario, para «Tu resumen»
 function listenTick() {
+  if (RV.on) { ears.t = null; return; }
   const t = curTrack();
   const now = performance.now();
   const pos = audio.currentTime;
@@ -2740,7 +2889,7 @@ audio.addEventListener('timeupdate', () => {
   if (switching || !audio.src.startsWith('blob:')) return;
   listenTick();
   if (!document.hidden) updateProgress();
-  if (doubled(curTrack()) && audio.currentTime >= curTrack().secs - 0.05 && !audio.paused) { songOver(); return; } // lo que queda es silencio
+  if (overNow()) return;
   if (!counted) countPlay();
   if (Date.now() - lastQueueSave > 5000) { lastQueueSave = Date.now(); saveQueue(); }
   if (!lyTimer) lyricsTick();
@@ -2802,6 +2951,8 @@ async function setLyricsRec(id, rec) {
     t.lyrics = 'none';
   }
   if (rec?.source === 'ai') t.lyAI = rec.v ? 'new' : 'old'; else delete t.lyAI;
+  if (rec?.ok) t.lyOk = true; else delete t.lyOk;
+  if (RV.tried?.id === id) RV.tried = null;
   if (rec?.words) t.voz = { v: SYNC_V, ok: true, s: rec.fit?.[0] }; else delete t.voz; // letra nueva: hay que volver a ajustarla
   delete t.odd;
   delete t.lang; // puede estar en otro idioma
@@ -2811,6 +2962,19 @@ async function setLyricsRec(id, rec) {
   emitLyrics(id);
   if (rec && !rec.words) soonVz();
   soonKinds(6000);
+}
+
+// Alguien ha dicho que la letra está bien: Onda deja de dudar de ella, y ya no la cambia por otra.
+async function trustLyrics(id) {
+  const t = S.tracks.get(id);
+  const rec = await getLyricsRec(id);
+  if (!t || !rec) return;
+  const sure = { ...rec, ok: true };
+  for (const k of ['odd', 'guess']) delete sure[k];
+  lyricsMem.set(id, sure);
+  t.lyOk = true;
+  delete t.odd;
+  await DB.batch(['lyrics', 'tracks'], (s) => { s('lyrics').put(sure, id); s('tracks').put(t); });
 }
 
 // Con la letra encontrada se sabe cómo se llama de verdad la canción y de quién es (para «Arreglar títulos y artistas»).
@@ -2836,6 +3000,7 @@ async function dropLyrics(id) {
 
 function emitLyrics(id) {
   if (P.cur === id && playerOpen && lyricsMode) renderLyrics();
+  if (RV.on) paintReview();
   if (lyricSheetId === id && sheet) openLyricsSheet(id).catch(() => {});
 }
 
@@ -3233,10 +3398,10 @@ function cancelAI() {
 const aligner = new Aligner();
 const VZ = { run: false, now: null, phase: '', pct: 0, bad: new Set(), off: '', asked: null, awake: false, avg: 0 };
 // off: por qué está parado. asked: la que se ha pedido a mano. awake: terminar todas ahora, con la pantalla encendida. avg: lo que tarda cada una.
-const vzDue = (t) => !!t && (t.lyrics === 'found' ? t.voz?.v !== SYNC_V || ((t.voz.more || Date.now() - t.voz.at > LY_AGAIN) && navigator.onLine !== false) : vzGuess(t)) && !(t.duration > SYNC_MAX) && !VZ.bad.has(t.id)
+const vzDue = (t) => !!t && (t.lyrics === 'found' ? t.voz?.v !== SYNC_V || (!t.lyOk && (t.voz.more || Date.now() - t.voz.at > LY_AGAIN) && navigator.onLine !== false) : vzGuess(t)) && !(t.duration > SYNC_MAX) && !VZ.bad.has(t.id)
   && !(t.src === 'dir' && F.state === 'locked');
-// Ajustadas, pero sin estar segura: o la letra no casa del todo, o la voz se entiende muy poco.
-const vzDoubt = (t) => t.lyrics === 'found' && t.voz?.v === SYNC_V && t.voz.why !== 'script' && (t.voz.ok ? t.voz.s < SURE : true);
+// Ajustadas, pero sin estar segura: o la letra no casa del todo, o la voz se entiende muy poco. Si alguien ha dicho que está bien (lyOk), lo está.
+const vzDoubt = (t) => t.lyrics === 'found' && !t.lyOk && t.voz?.v === SYNC_V && t.voz.why !== 'script' && (t.voz.ok ? t.voz.s < SURE : true);
 const vzWhy = (t) => (t.voz.why === 'mute' ? 'No se distingue la voz' : t.voz.why === 'short' ? 'La letra es demasiado corta' : t.voz.ok ? 'La voz se entiende poco: puede fallar' : t.odd ? 'No coincide con lo que se canta' : 'No se ha podido comprobar');
 // Las que no aparecen en internet por su nombre: se prueban letras de canciones que se llaman parecido, por si alguna encaja.
 const vzGuess = (t) => t.lyrics === 'notfound' && t.vozNo !== SYNC_V && !t.lyMute && S.settings.autoLyrics && navigator.onLine !== false && t.lyAt !== Infinity;
@@ -3252,6 +3417,7 @@ const vzNext = () => (vzDue(S.tracks.get(VZ.asked)) && S.tracks.get(VZ.asked)) |
 
 // Arriba del reproductor: de dónde sale la música o, mirando la letra, cómo va su ajuste.
 function paintContext() {
+  if (RV.on) { $('.p-context').textContent = RV.end ? 'Repaso de letras' : `Repaso: ${nf.format(RV.i + 1)} de ${nf.format(RV.ids.length)}`; return; }
   const busy = lyricsMode && VZ.now && VZ.now === P.cur;
   $('.p-context').textContent = !busy ? (P.fromQueue ? 'Tu cola' : P.ctxName || '')
     : VZ.phase === 'download' ? `Descargando lo necesario: ${VZ.pct} %`
@@ -3269,7 +3435,7 @@ function vzTurn() {
 }
 
 // Con la app detrás, la memoria que gasta podría cortar la música; y la IA y las importaciones necesitan el móvil para ellas.
-const vzFree = () => !document.hidden && !aiBusy() && !importing && S.settings.voice;
+const vzFree = () => !document.hidden && !aiBusy() && !importing && S.settings.voice && !RV.on;
 // Con dos hilos se tarda casi la mitad. Hacen falta núcleos y memoria de sobra (los iPhone siempre dicen que tienen cuatro).
 const vzPair = () => !S.settings.voiceSolo && (navigator.hardwareConcurrency || 2) >= 4 && (navigator.deviceMemory || 8) >= 4;
 
@@ -3404,7 +3570,7 @@ async function fitSong(t) {
   let recs = [rec];   // de qué letras salen las líneas
   let list = [own];
   let later = false;  // no ha habido conexión para mirar las de otras versiones
-  if (!['manual', 'embedded', 'ai'].includes(rec.source) && !rec.picked) {
+  if (!['manual', 'embedded', 'ai'].includes(rec.source) && !rec.picked && !rec.ok) {
     // Se cantan partes que no están en esta letra, o no parece la suya: a ver qué dicen las de otras versiones de la misma canción.
     if (!own.times || verdict(r) < 2 || r.holes > Math.max(8, r.voiced * (own.home ? 0.35 : 0.15))) {
       const more = await versions(t, { skip: t.lyNo || [], have: [rec], rank: VZ.asked === id ? 2 : P.cur === id ? 1 : 0 }).catch((e) => { later = !!e.transient; return []; });
@@ -3441,7 +3607,7 @@ async function fitSong(t) {
     return main === rec || alone ? 'Letra ajustada a la voz' : 'Esa letra no era la de la canción: se ha cambiado por otra que sí encaja';
   }
   // Ni esta ni otras: si era la de otra versión o ya había dudas, se avisa.
-  const doubt = !later && (rec.guess || rec.from || Math.abs(gapOf(rec, t)) > 3 || rec.source === 'ovh');
+  const doubt = !later && !rec.ok && (rec.guess || rec.from || Math.abs(gapOf(rec, t)) > 3 || rec.source === 'ovh');
   if (doubt) {
     const next = { ...rec, odd: true };
     delete next.words;
@@ -3724,6 +3890,7 @@ const topEntry = () => NAV.stacks[NAV.tab][NAV.stacks[NAV.tab].length - 1];
 const view = $('#view');
 const shade = $('#shade');
 let shown = null;      // pantalla visible
+let pick = null;       // se están eligiendo canciones (ver «Elegir varias canciones»): { e: en qué pantalla, ids: cuáles }
 let trans = null;      // transición en marcha
 let lastTouch = 0;
 
@@ -3735,7 +3902,7 @@ let hDepth = 0;
 let hBusy = false;
 let hQueued = false;
 let hTimer = 0;
-const layers = () => NAV.stacks[NAV.tab].length - 1 + (playerOpen ? 1 : 0) + (sheet ? 1 : 0);
+const layers = () => NAV.stacks[NAV.tab].length - 1 + (pick ? 1 : 0) + (playerOpen ? 1 : 0) + (sheet ? 1 : 0);
 
 function syncHistory() {
   if (hQueued) return;
@@ -3761,6 +3928,7 @@ window.addEventListener('popstate', (ev) => {
   for (let extra = layers() - n; extra > 0; extra--) {
     if (sheet) dismissSheet({ native });
     else if (playerOpen) dismissPlayer({ native });
+    else if (pick) endPick();
     else if (!popView({ native })) break;
   }
   syncHistory();
@@ -3901,7 +4069,7 @@ let sidesTimer = 0;
 function paintSides() {
   clearTimeout(sidesTimer);
   sidesTimer = setTimeout(() => whenIdle(() => {
-    if (document.hidden || playerOpen || sheet || hand.on || !S.tracks.size || performance.now() - slide.at < 400) return;
+    if (document.hidden || playerOpen || sheet || pick || hand.on || !S.tracks.size || performance.now() - slide.at < 400) return;
     const i = TABS.indexOf(NAV.tab);
     const e = [i + 1, i - 1].map((k) => NAV.stacks[TABS[k]]?.at(-1)).find((x) => x && x !== shown && (!x.el || x.stale));
     if (!e) return;
@@ -3955,6 +4123,7 @@ function putPage(e) {
 
 // Al tocar otra cosa antes de que acabe, la transición nueva empieza donde estuviera la anterior (mid): nada espera ni da saltos.
 function show(e, { kind = 'none', from = shown, dir = 0 } = {}) {
+  if (pick && pick.e !== e) dropPick(); // se ha ido a otra pantalla
   const mid = trans?.mid?.();
   trans?.end();
   const a = from && from !== e && from.el?.isConnected ? from : null;
@@ -4111,7 +4280,7 @@ const hand = { on: false, mode: '', way: 0, x: 0, w: 0, a: null, e: null, el: nu
 
 function startSwipes() {
   sideways(view, {
-    can: (ev) => !!shown && !sheet && !playerOpen && !playerMoving && ev.clientX > 24 && !ev.target.closest('.shelf, .pills, .chips, .finds, .az, .grip, input, select, textarea'),
+    can: (ev) => !!shown && !sheet && !pick && !playerOpen && !playerMoving && ev.clientX > 24 && !ev.target.closest('.shelf, .pills, .chips, .finds, .az, .grip, input, select, textarea'),
     start(dx) {
       if (sheet || playerOpen || playerMoving) return false; // la pulsación larga ya ha abierto un menú
       trans?.end(); // si aún estaba llegando la anterior, ya ha llegado
@@ -4298,6 +4467,7 @@ const SEEK = new Set(['search', 'find']); // pantallas con un buscador arriba, q
 // Dónde cambia la barra en cada pantalla (at, from): el título pequeño aparece justo cuando el grande se esconde debajo. Si la cabecera es de
 // color (tint), el fondo de la barra también espera hasta ahí.
 function barSpec(e) {
+  if (pick?.e === e) return { at: -1e4, tint: false, from: -1e4 }; // eligiendo canciones: cuántas van, siempre a la vista
   if (e.v === 'find') return { at: -1e4, tint: false, from: 2 }; // dónde se está buscando, siempre a la vista
   const h = e.el.querySelector('.hero h1, .kind-hero h1, .large-title');
   const at = h ? Math.max(20, h.getBoundingClientRect().bottom + window.scrollY - bar.el.offsetHeight - 6) : 36;
@@ -4306,17 +4476,20 @@ function barSpec(e) {
 }
 
 function updateBar(e, kind = 'none') {
-  const deep = NAV.stacks[NAV.tab].length > 1;
+  const picking = pick?.e === e;
+  const deep = !picking && NAV.stacks[NAV.tab].length > 1;
+  $('#bar-all').hidden = !picking;
   const moving = kind === 'push' || kind === 'pop';
   if (bar.back.hidden === deep) {
     bar.back.hidden = !deep;
     if (deep && moving) spring(bar.back, { x: [10, 0], o: [0, 1] }, SPRING.page);
   }
-  if (bar.title.textContent !== e.title) {
-    bar.title.textContent = e.title;
+  const title = picking ? pickTitle() : e.title;
+  if (bar.title.textContent !== title) {
+    bar.title.textContent = title;
     if (moving) spring(bar.title, { x: [kind === 'push' ? 14 : -14, 0], o: [0, 1] }, SPRING.page);
   }
-  const html = (e.actions || []).map((a) => {
+  const html = picking ? '<button class="bar-btn" data-act="sel-end">Listo</button>' : (e.actions || []).map((a) => {
     const [name, arg] = Array.isArray(a) ? a : [a, ''];
     return `<button class="icon-btn" data-act="${BAR_ACT[name] || name}" data-key="${esc(arg)}" data-id="${esc(arg)}" aria-label="${BAR_LABEL[name] || 'Más opciones'}">${icon(BAR_ICON[name])}</button>`;
   }).join('');
@@ -4405,11 +4578,13 @@ const comeIn = FLOWS ? null : arrivals(() => isFlow() && !trans && slide.v > 30 
 const ROW = 60;         // alto de una fila de canción
 const ROW_ARTIST = 64;
 const EQ = '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>';
+const TICK = `<span class="tick">${icon('check')}</span>`;
 
 function trackRow(t, i, list, { number = null, sub = null, extra = '', lead = null, share = 0, find = '' } = {}) {
   const playing = P.cur === t.id;
   const second = sub ?? artistOf(t);
-  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${playing ? EQ : ''}<span>${lit(t.title, find)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${lit(second, find)}</span></div></div>${extra || `<button class="icon-btn more dots" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}"></button>`}</div>`;
+  if (pick) extra = TICK;
+  return `<div class="row track${playing ? ' playing' : ''}${number != null ? ' no-art' : ''}${share ? ' ranked' : ''}${pick ? ` check${pick.ids.has(t.id) ? ' on' : ''}` : ''}" data-act="play" data-list="${list}" data-i="${i}" data-id="${t.id}"${share ? ` style="--share:${share.toFixed(3)};--c:${genre(kindOf(t)).color}"` : ''}>${lead ?? (number != null ? `<span class="num">${number}</span>` : artHTML(t))}<div class="meta"><div class="t1">${playing ? EQ : ''}<span>${lit(t.title, find)}</span></div><div class="t2">${t.favorite ? icon('heart-fill') : ''}<span>${lit(second, find)}</span></div></div>${extra || `<button class="icon-btn more dots" data-act="track-menu" data-id="${t.id}" data-list="${list}" aria-label="Opciones de ${esc(t.title)}"></button>`}</div>`;
 }
 
 // Lo que se ha buscado, de color dentro del texto. Se compara sin tildes ni mayúsculas, letra a letra para saber dónde cae.
@@ -4529,6 +4704,8 @@ const kindLeft = () => (KD.all && KD.left > 2 ? `Quedan ${nf.format(KD.left)} po
 // Apartados que se pliegan, se cambian de orden y se quitan. En los ajustes (home) se guarda cómo los ha dejado cada uno.
 
 const HOME = { kinds: 'Tipos de música', mixes: 'Mezclas para ti', recent: 'Escuchadas hace poco', top: 'Las que más escuchas', added: 'Añadidas hace poco', lists: 'Tus listas', artists: 'Tus artistas', albums: 'Álbumes' };
+// Las mezclas llevan tu nombre, con su letra y su color. plain: solo el texto.
+const homeTitle = (k, plain = false) => (k === 'mixes' && S.settings.name ? `Mezclas para ${plain ? esc(S.settings.name) : nameHTML(S.settings.name)}` : HOME[k]);
 function homeState() {
   const { order = [], off = ['lists', 'artists', 'albums'], shut = playedLast().length > 3 ? ['added'] : [] } = S.settings.home || {}; // al principio, las recién añadidas son lo único que hay
   const list = order.filter((k) => HOME[k]);
@@ -4595,7 +4772,7 @@ function homeSection(key, e, shut) {
   if (!part) return '';
   const peek = shut && part.arts ? `<span class="peek">${part.arts.filter((x) => x.artId).slice(0, 4).map((x) => artHTML(x)).join('')}</span>` : part.note ? `<span class="sec-note">${part.note}</span>` : '';
   return `<section class="sec${shut ? ' shut' : ''}" data-k="h-${key}">
-    <h2 class="sec-head"><button data-act="home-fold" data-key="${key}" aria-expanded="${!shut}"><span class="sec-name">${HOME[key]}</span>${peek}${icon('down', 'sec-chev')}</button></h2>
+    <h2 class="sec-head"><button data-act="home-fold" data-key="${key}" aria-expanded="${!shut}"><span class="sec-name">${homeTitle(key)}</span>${peek}${icon('down', 'sec-chev')}</button></h2>
     ${shut ? '' : `<div class="sec-body"><div class="sec-in">${part.body}</div></div>${part.foot ? `<div class="sec-foot">${part.foot}</div>` : ''}`}
   </section>`;
 }
@@ -4626,9 +4803,9 @@ function homeSheet() {
   const { order, off } = homeState();
   const cell = (act, ic, label, val) => `<button class="cell action" data-act="${act}">${icon(ic)}<span class="grow">${label}</span><span class="val">${esc(val)}</span>${icon('back', 'chev')}</button>`;
   openSheet(`<div class="sheet-head"><div class="grow"><h3>Personalizar Inicio</h3></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
-    <div class="sheet-body">${cell('wall-open', 'photo', 'Fondo', wallName())}${cell('name-open', 'person', 'Tu nombre', S.settings.name || 'Añadir')}
-    <div class="group-title">Apartados</div><div class="list editing home-order">${order.map((k, i) => `<div class="row" data-k="o-${k}"><label class="switch"><input type="checkbox" switch data-home="${k}"${off.includes(k) ? '' : ' checked'} aria-label="${HOME[k]}"><span></span></label><div class="meta"><div class="t1"><span>${HOME[k]}</span></div></div>
-      <span class="reorder"><button class="sr" data-act="home-move" data-d="-1" data-i="${i}" aria-label="Subir ${HOME[k]}"${i ? '' : ' disabled'}></button><button class="sr" data-act="home-move" data-d="1" data-i="${i}" aria-label="Bajar ${HOME[k]}"${i < order.length - 1 ? '' : ' disabled'}></button><span class="grip">${icon('grip')}</span></span></div>`).join('')}</div></div>`, { kind: 'home' });
+    <div class="sheet-body">${cell('wall-open', 'photo', 'Fondo', wallName())}${cell('name-open', 'person', 'Tu nombre y tu foto', S.settings.name || 'Añadir')}
+    <div class="group-title">Apartados</div><div class="list editing home-order">${order.map((k, i) => `<div class="row" data-k="o-${k}"><label class="switch"><input type="checkbox" switch data-home="${k}"${off.includes(k) ? '' : ' checked'} aria-label="${homeTitle(k, true)}"><span></span></label><div class="meta"><div class="t1"><span>${homeTitle(k, true)}</span></div></div>
+      <span class="reorder"><button class="sr" data-act="home-move" data-d="-1" data-i="${i}" aria-label="Subir ${homeTitle(k, true)}"${i ? '' : ' disabled'}></button><button class="sr" data-act="home-move" data-d="1" data-i="${i}" aria-label="Bajar ${homeTitle(k, true)}"${i < order.length - 1 ? '' : ' disabled'}></button><span class="grip">${icon('grip')}</span></span></div>`).join('')}</div></div>`, { kind: 'home' });
 }
 function moveHome(from, to) {
   const { order } = homeState();
@@ -4800,6 +4977,7 @@ function paintSearch(e) {
   morph(box, searchResults(e));
   mountLists(box, hydrateNow);
   hydrateNow(box);
+  if (pick) paintPicks();
 }
 async function searchLyricsText(e) {
   const q = e.q || '';
@@ -4847,6 +5025,7 @@ function foundIn(e) {
       note = `<p class="near" data-k="f-near">No hay nada con «${esc(e.q.trim())}». Lo más parecido:</p>`;
     }
   }
+  e.hits = hits.map(([t]) => t.id);
   const row = (k) => { const [t, i] = hits[k]; return trackRow(t, i, 'v', { find: words.length ? q : '', sub: ref?.type === 'artist' ? [t.album, t.duration ? fmtTime(t.duration) : ''].filter(Boolean).join(' · ') : null }); };
   return `${note || `<p class="found-n" data-k="f-n">${words.length ? `${nf.format(hits.length)} de ${plural(all.length, 'canción', 'canciones')}` : plural(all.length, 'canción', 'canciones')}</p>`}
     ${hits.length > 30 ? longList({ count: hits.length, h: ROW, row }) : `<div class="list">${hits.map((_, k) => row(k)).join('')}</div>`}`;
@@ -4857,6 +5036,7 @@ function paintFound(e) {
   morph(box, foundIn(e));
   mountLists(box, hydrateNow);
   hydrateNow(box);
+  if (pick) paintPicks();
 }
 
 function playlistArt(p, cls) {
@@ -4913,7 +5093,7 @@ VIEWS.library = (e) => {
     const names = betterNames().length;
     const tip = names > 4 ? `<button class="tip" data-act="open-names">${icon('edit')}<span class="grow">Arreglar títulos y artistas<small>Onda ha reconocido ${plural(names, 'canción', 'canciones')} con el nombre del vídeo o del canal.</small></span>${icon('back', 'chev')}</button>`
       : twinCount() > S.settings.twinsSeen ? `<button class="tip" data-act="open-twins">${icon('disc')}<span class="grow">${twinCount() === 1 ? 'Tienes una canción repetida' : `Tienes ${nf.format(twinCount())} canciones repetidas`}<small>Quita las copias sin perder lo que has escuchado ni tus listas.</small></span>${icon('back', 'chev')}</button>` : '';
-    body = `${songIndex(songs)}${playButtons('lib')}${tip}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>`
+    body = `${songIndex(songs)}${playButtons('lib')}${tip}<div class="toolbar"><span>${plural(songs.length, 'canción', 'canciones')}</span><span class="tools"><button data-act="pick-here">Elegir</button><button data-act="sort-songs">${sortName()}${icon('down')}</button></span></div>`
       + trackList(songs, 'lib', 'Canciones', { type: 'songs' }, S.settings.songSort === 'plays' ? (t) => ({ extra: TOP.n.right(t) }) : S.settings.songSort === 'heard' ? (t) => ({ extra: TOP.t.right(t) }) : {});
   } else if (seg === 'albums') {
     const albums = realAlbums();
@@ -5140,7 +5320,7 @@ VIEWS.genre = (e) => {
       <p>${plural(g.ids.length, 'canción', 'canciones')} · ${fmtTotal(g.secs)}${heard >= 60 ? `<br>${fmtHeard(heard)} escuchadas` : ''}</p>
     </div>
     ${songIndex(tracks)}${playButtons('v')}${g.key ? '' : `<p class="note" style="margin-bottom:12px">${kindLeft() ? `${kindLeft()}.` : 'Onda aún no sabe de qué tipo son.'} Mantén pulsada una canción y elige «Tipo de música» para ponerla en su sitio.</p>`}${chips}
-    <div class="toolbar"><span>${cut ? plural(tracks.length, 'canción', 'canciones') : 'Canciones'}</span><button data-act="sort-songs">${esc(SORTS[S.settings.songSort])}${icon('down')}</button></div>
+    <div class="toolbar"><span>${cut ? plural(tracks.length, 'canción', 'canciones') : 'Canciones'}</span><span class="tools"><button data-act="pick-here">Elegir</button><button data-act="sort-songs">${sortName()}${icon('down')}</button></span></div>
     ${trackList(tracks, 'v', cut ? `${g.name}, ${cut[1].toLowerCase()}` : g.name, { type: 'genre', key: g.key }, S.settings.songSort === 'plays' ? (t) => ({ extra: TOP.n.right(t) }) : S.settings.songSort === 'heard' ? (t) => ({ extra: TOP.t.right(t) }) : {})}`;
   return { title: g.name, html, actions: [...findHere(tracks), ...(g.key ? [['kind-photo', g.key]] : []), ['kind-menu', g.key]] };
 };
@@ -5168,7 +5348,7 @@ VIEWS.list = (e) => {
   const tracks = def.get();
   let extra = '';
   if (e.key === 'nolyrics' && tracks.length) extra = `<div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
-  if (e.key === 'check' && tracks.length) extra = `<p class="note" style="margin:0 16px 12px">Onda ha escuchado estas canciones y no está segura de su letra. Con la canción puesta, abre la letra, toca los tres puntos y elige «Buscar otra letra» o «Generar con IA».</p><div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
+  if (e.key === 'check' && tracks.length) extra = `<p class="note" style="margin:0 16px 12px">Onda ha escuchado estas canciones y no está segura de que su letra sea la suya.</p><div class="group" style="margin-bottom:14px"><div class="cell"><span class="grow">Repaso rápido<small>Suena un trozo de cada una y dices si la letra está bien. Si no, Onda busca otra.</small></span><button class="btn small primary" data-act="rv-start">Empezar</button></div></div><div class="group ly-job" style="margin-bottom:14px">${lyCells()}</div>`;
   const empty = tracks.length ? '' : `<p class="note">${e.key === 'nolyrics' ? 'Todas tus canciones tienen letra.' : e.key === 'check' ? 'Ninguna. Las letras revisadas coinciden con lo que se canta.' : 'No hay canciones aquí todavía.'}</p>`;
   const { color, art } = listLook(SMART[e.key] || /^[vl]:/.test(e.key) ? e.key : 'added', tracks.map((t) => t.id), 'mid');
   const secs = tracks.reduce((n, t) => n + (t.duration || 0), 0);
@@ -5351,10 +5531,12 @@ VIEWS.recap = (e) => {
   const pct = parts.map((x) => Math.floor(x[2] * 100));
   const near = parts.map((x, i) => [x[2] * 100 - pct[i], i]).sort((a, b) => b[0] - a[0]);
   for (let i = 100 - pct.reduce((a, b) => a + b, 0); i > 0; i--) pct[near[i - 1]?.[1] ?? 0]++;
+  const who = S.settings.name;
   return {
-    title: 'Tu resumen',
+    title: who ? `El resumen de ${who}` : 'Tu resumen',
     html: `<div class="kind-hero recap" style="--c:${g.color}">
-      <div class="rc-top"><h1>Tu ${name}</h1>${list.length > 1 ? `<span class="rc-nav"><button class="icon-btn" data-act="recap-go" data-v="${list[at + 1] || ''}" aria-label="Anterior"${list[at + 1] ? '' : ' disabled'}>${icon('back')}</button><button class="icon-btn next" data-act="recap-go" data-v="${list[at - 1] || ''}" aria-label="Siguiente"${at ? '' : ' disabled'}>${icon('back')}</button></span>` : ''}</div>
+      ${who || S.pics.me?.s ? `<p class="rc-who">${faceImg('my-face')}<span>${who ? `El resumen de ${nameHTML(who, false)}` : 'Tu resumen'}</span></p>` : ''}
+      <div class="rc-top"><h1>${who || S.pics.me?.s ? name[0].toUpperCase() + name.slice(1) : `Tu ${name}`}</h1>${list.length > 1 ? `<span class="rc-nav"><button class="icon-btn" data-act="recap-go" data-v="${list[at + 1] || ''}" aria-label="Anterior"${list[at + 1] ? '' : ' disabled'}>${icon('back')}</button><button class="icon-btn next" data-act="recap-go" data-v="${list[at - 1] || ''}" aria-label="Siguiente"${at ? '' : ' disabled'}>${icon('back')}</button></span>` : ''}</div>
       <p class="rc-sum">${fmtHeard(r.secs)} de música</p>
       <div class="rc-wave" data-k="rw-${now}" style="--n:${bars.length}">${bars.map((v, i) => `<button data-act="recap-day" data-i="${i}"${v ? '' : ' disabled'} class="${i === (pick >= 0 ? pick : best) && v ? 'on' : ''}" aria-label="${label(i)}: ${v ? fmtHeard(v) : 'nada'}"><i style="height:${(v ? Math.max(9, Math.sqrt(v / max) * 100) : 5).toFixed(1)}%"></i></button>`).join('')}</div>
       <p class="rc-cap">${caption}</p>
@@ -5777,7 +5959,7 @@ VIEWS.settings = () => {
     ? `<button class="cell action" data-act="open-folder">${icon('folder')}<span class="grow">Carpeta «${esc(S.folder.name)}»<small>${folderStatus()}</small></span>${icon('back', 'chev')}</button>`
     : `<button class="cell action" data-act="link-folder">${icon('folder')}<span class="grow">Vincular una carpeta<small>Onda la revisa sola cada vez que la abres y añade lo nuevo.</small></span></button>`;
   const html = `<h1 class="large-title">Ajustes</h1>
-    <div class="group"><button class="cell me-cell" data-act="name-open">${faceHTML()}<span class="grow">${esc(st.name || 'Tu nombre')}<small>${st.name ? 'Tu nombre y cómo te saluda Onda' : 'Para que Onda te salude en Inicio'}</small></span>${icon('back', 'chev')}</button></div>
+    <div class="group"><button class="cell me-cell" data-act="name-open">${faceHTML()}<span class="grow">${esc(st.name || 'Tu nombre y tu foto')}<small>${st.name ? 'Tu nombre, tu foto y cómo te saluda Onda' : 'Para que Onda te salude en Inicio'}</small></span>${icon('back', 'chev')}</button></div>
     <div class="group-title">Música</div>
     <div class="group">
       <button class="cell action" data-act="pick-files">${icon('plus')}<span class="grow">Elegir canciones</span></button>
@@ -5807,6 +5989,8 @@ VIEWS.settings = () => {
     <div class="group">
       ${sw('even', 'Igualar el volumen', 'Todas las canciones suenan igual de fuerte. Los archivos no cambian.')}
       ${st.even ? `<div class="cell">${segment('level', Object.entries(LEVELS).map(([k, [, name]]) => [k, name]), st.level, 'grow')}</div>` : ''}
+      ${sw('soft', 'Paso suave entre canciones', 'Sin silencios: una baja poco a poco y la siguiente sube. Los discos en su orden suenan tal cual.')}
+      ${st.soft ? `<div class="cell">${segment('soft-len', Object.entries(SOFT).map(([k, x]) => [k, x[2]]), st.softLen, 'grow')}</div>` : ''}
       <div class="ly-job lv-job">${lvCell()}</div>
     </div>
 
@@ -5863,7 +6047,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 3.1. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 3.2. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -6455,6 +6639,7 @@ function dismissPlayer({ velocity = null, native = false } = {}) {
     pl.style.opacity = 0;
     fade(pl, 1, 0, 140).then(() => { if (!playerOpen) playerRest(0); pl.style.opacity = ''; });
   } else movePlayer(0, velocity);
+  if (RV.on) whenFree(leaveReview);
 }
 function closePlayer(opts) {
   dismissPlayer(opts);
@@ -6731,6 +6916,7 @@ function lyricNote(rec, t) {
     if (!rec.v) return note('sparkle', 'Hecha con la IA antigua, que fallaba mucho', 'ly-ai', 'Rehacer');
     return note('sparkle', rec.weak ? 'La IA no la ha oído bien: puede fallar bastante' : 'Generada con IA, puede tener errores');
   }
+  if (rec.ok && (rec.lrc || rec.words)) return ''; // alguien ha dicho que está bien
   if (rec.words && !rec.odd) return rec.fit?.[0] < SURE && t.voz?.v === SYNC_V ? note('voice', 'La voz se entiende poco: puede fallar', 'ly-search', 'Buscar otra') : ''; // comprobada escuchando la canción
   if (rec.odd) return note('search', 'No coincide con lo que se canta', 'ly-search', 'Buscar otra');
   const gap = rec.lrc && !rec.tuned && !rec.offset ? gapOf(rec, t) : 0;
@@ -6766,6 +6952,8 @@ async function renderLyrics() {
   const mine = () => token === lyRenderToken && P.cur === id;
   blankLyrics(id);
   const t = S.tracks.get(id);
+  const tried = RV.on && RV.tried?.id === id ? RV.tried : null; // en el repaso, otra letra que se está probando
+  if (RV.end || (tried && !tried.rec)) { stopLyrics(); subs.clear(); noteLyrics(reviewNote(tried)); return; }
   const queued = AIQ.list.findIndex((x) => x.id === id);
   const job = jobs.get(id) || (queued >= 0 && noLyrics(t) ? { kind: 'ai', phase: 'queue', n: queued } : null);
   const o = subsFor();
@@ -6776,7 +6964,7 @@ async function renderLyrics() {
       setTimeout(() => { if (mine() && !lyBox.firstChild) noteLyrics('<div class="ly-empty"><div class="progress-ring"></div><p>Abriendo la letra…</p></div>'); }, 400),
       setTimeout(() => lostLyrics(t, mine), Date.now() - lyHungAt < 60000 ? 900 : 4000),
     ];
-    try { rec = await getLyricsRec(id); } catch (e) {
+    try { rec = tried?.rec || await getLyricsRec(id); } catch (e) {
       console.warn('Letra:', e);
       if (mine()) lostLyrics(t, mine);
       return;
@@ -6784,7 +6972,7 @@ async function renderLyrics() {
     if (rec) await Promise.race([faceReady(o), sleep(500)]);
     if (!mine()) return;
   }
-  try { drawLyrics(t, rec, { job, o }); } catch (e) { // una letra mal guardada no puede dejar la pantalla a medias
+  try { drawLyrics(t, rec, { job, o, trial: !!tried }); } catch (e) { // una letra mal guardada no puede dejar la pantalla a medias
     console.warn('Letra:', e);
     stopLyrics();
     subs.clear();
@@ -6810,8 +6998,8 @@ async function lostLyrics(t, mine) {
   noteLyrics(`<div class="ly-empty"><h3>La letra no llega</h3><p>Está guardada, pero ahora mismo no se puede leer. Se arregla volviendo a abrir Onda.</p><button class="btn primary" data-act="restart">Reiniciar Onda</button></div>`);
 }
 
-// lent: la letra es de internet porque la guardada no se puede leer.
-function drawLyrics(t, rec, { job = null, o = subsFor(), lent = false } = {}) {
+// lent: la letra es de internet porque la guardada no se puede leer. trial: es otra que se está probando en el repaso.
+function drawLyrics(t, rec, { job = null, o = subsFor(), lent = false, trial = false } = {}) {
   const fresh = !lyBox.firstChild; // acaba de cambiar la canción
   const parsed = !job && rec && !rec.instrumental ? parseLRC(rec.lrc || rec.plain) : null;
   const read = parsed && lyBox.classList.contains('free') ? lyBox.scrollTop : null; // la está leyendo: que no se le mueva
@@ -6827,7 +7015,7 @@ function drawLyrics(t, rec, { job = null, o = subsFor(), lent = false } = {}) {
   }
   lyBox.classList.remove('is-empty');
   watchReading();
-  const head = lent ? '<div class="ly-tag"><span>De internet: la tuya no se puede leer ahora</span><button data-act="restart">Reiniciar</button></div>' : lyricNote(rec, t);
+  const head = lent ? '<div class="ly-tag"><span>De internet: la tuya no se puede leer ahora</span><button data-act="restart">Reiniciar</button></div>' : trial || RV.on ? '' : lyricNote(rec, t);
   const foot = `<div class="ly-source">${esc(sourceText(rec))}${rec.words ? `. Ajustada a la voz${rec.mix ? ', con partes de otras versiones de la canción' : ''}` : ''}${rec.offset ? `. Ajuste: ${rec.offset > 0 ? '+' : ''}${nf1.format(rec.offset)} s` : ''}</div>`;
   const lines = linesOf(rec, curDuration());
   if (lines) {
@@ -6842,6 +7030,179 @@ function drawLyrics(t, rec, { job = null, o = subsFor(), lent = false } = {}) {
     lyBox.scrollTop = read ?? 0;
   }
   if (fresh && playerOpen && !playerMoving && !calm() && !document.hidden) fade(lyBox, 0, 1, 240);
+}
+
+// ═════════════════════════ Repaso rápido de letras ═════════════════════════
+// Las letras de las que Onda no está segura (vzDoubt), una detrás de otra: suena la canción desde donde se canta y se dice si es la suya. Si no lo es,
+// se prueban otras parecidas. Se hace en el propio reproductor: donde van los botones sale la pregunta. Lo que suena aquí no cuenta como escuchado y,
+// al cerrar, vuelve lo que hubiera puesto.
+
+async function startReview() {
+  const ids = smartOf('check').get().sort((a, b) => (a.voz.skip || 0) - (b.voz.skip || 0)).map((t) => t.id); // las que se saltaron otro día, al final
+  if (!ids.length || RV.on) return;
+  unlockAudio();
+  saveQueue();
+  if (VZ.now) aligner.stop(); // que no estorbe a lo que haya que escuchar ahora
+  Object.assign(RV, { on: true, end: false, ids, done: new Map(), tried: null, back: { queue: P.cur ? queueNow() : null, lyrics: lyricsMode, counted } });
+  Object.assign(P, { ctx: ids.slice(), orig: ids.slice(), upNext: [], idx: 0, fromQueue: false, ctxName: '', ctxRef: null, shuffle: false, repeat: 'off' });
+  $('.p-inner').classList.add('review');
+  setFullLyrics(false);
+  setLyricsMode(true);
+  await reviewGo(0);
+  openPlayer();
+}
+
+async function reviewGo(i, dir = 1) {
+  const turn = ++RV.turn;
+  while (RV.ids[i] && !S.tracks.has(RV.ids[i])) i += dir;
+  if (i < 0) return;
+  if (i >= RV.ids.length) { endReview(); return; }
+  const at = await songPart(RV.ids[i]);
+  if (turn !== RV.turn || !RV.on) return;
+  Object.assign(RV, { i, at, tried: null, end: false });
+  P.idx = i;
+  loadAndPlay(RV.ids[i], { at, dir });
+  paintReview();
+}
+// Desde dónde se oye bien si la letra es la suya: el primer sitio con tres líneas seguidas. Sin tiempos no se sabe: a un tercio de la canción.
+async function songPart(id) {
+  const long = S.tracks.get(id)?.duration || 0;
+  const rec = await lyricsSoon(id, 1500).catch(() => null);
+  const sung = ((rec && !rec.instrumental && linesOf(rec, long)) || []).filter((l) => l.text && (!long || l.t < long - 10));
+  const first = sung.find((l, k) => sung[k + 2]?.t - l.t < 15) || sung[0];
+  return first ? Math.max(0, first.t - 1) : long * 0.33;
+}
+
+const reviewed = () => S.tracks.get(RV.ids[RV.i]);
+function reviewDone(said) {
+  RV.done.set(RV.ids[RV.i], said);
+  tick(10);
+  reviewGo(RV.i + 1);
+}
+function skipReview() {
+  const t = reviewed();
+  if (RV.end || !t) return;
+  if (t.voz && !RV.done.has(t.id)) { t.voz.skip = Date.now(); saveSoon(t); }
+  reviewGo(RV.i + 1);
+}
+// La letra que se ve es la buena.
+function reviewYes() {
+  const t = reviewed();
+  const { rec } = RV.tried || {};
+  if (RV.end || !t) return;
+  const save = async () => {
+    if (!rec) { await trustLyrics(t.id); return; }
+    const old = await getLyricsRec(t.id).catch(() => null);
+    if (old?.ref?.id && old.ref.id !== rec.ref?.id) t.lyNo = [...new Set([...(t.lyNo || []), old.ref.id])];
+    knowReal(t, rec);
+    await setLyricsRec(t.id, { ...rec, v: SEARCH_V, picked: true, ok: true });
+  };
+  save().catch(failed);
+  reviewDone(rec ? 'new' : 'yes');
+}
+function reviewNone() {
+  const t = reviewed();
+  if (RV.end || !t) return;
+  setLyricsRec(t.id, { instrumental: true, source: 'manual' }).catch(failed);
+  reviewDone('none');
+}
+// Otra letra: la siguiente de las parecidas. La primera vez hay que buscarlas.
+async function reviewOther() {
+  const t = reviewed();
+  if (RV.end || !t) return;
+  let x = RV.tried;
+  if (x) {
+    if (x.busy || !x.rec) return;
+    x.k++;
+    x.rec = x.list[x.k];
+    showTried();
+    return;
+  }
+  if (navigator.onLine === false) { toast('Sin conexión: ahora no se pueden buscar otras letras'); return; }
+  x = RV.tried = { id: t.id, busy: true, list: [], k: 0, rec: null };
+  showTried();
+  const list = await likeLyrics(t).catch((e) => { console.warn('Letra:', e); return null; });
+  if (RV.tried !== x) return; // ya se está con otra
+  if (!list) { RV.tried = null; toast('No se ha podido buscar. Inténtalo otra vez'); showTried(); return; }
+  Object.assign(x, { busy: false, list, rec: list[0] || null });
+  showTried();
+}
+function showTried() {
+  lyBox.dataset.id = ''; // que se dibuje de nuevo, desde arriba
+  renderLyrics();
+  paintReview();
+}
+
+// Letras de canciones que se llaman parecido, primero las que mejor encajan con lo que se canta (si Onda ya ha escuchado la canción).
+async function likeLyrics(t) {
+  const now = await getLyricsRec(t.id).catch(() => null);
+  const skip = [...(t.lyNo || []), now?.ref?.id].filter(Boolean);
+  const list = await otherLyrics(t, { skip, have: now ? [plainOf(now)] : [], max: 8, loose: true, rank: 2 });
+  const kept = list.length > 1 ? await DB.get('kv', earKey(t.id)).catch(() => null) : null;
+  if (!kept || kept.ver !== EAR_V || Math.abs(kept.len - earLen(t)) > 1) return list;
+  const sure = new Map();
+  const listen = async () => { for (const rec of list) { const q = queryOf(rec, t.duration); if (q) { const r = await aligner.again(t.id, [q], kept); sure.set(rec, r.rows?.length ? r.sure : -9); } } };
+  await Promise.race([listen().catch(() => {}), sleep(2500)]);
+  return list.slice().sort((a, b) => (sure.get(b) ?? -5) - (sure.get(a) ?? -5));
+}
+
+// Lo que sale en el sitio de la letra mientras se busca, si no hay más o al terminar.
+function reviewNote(x) {
+  if (!RV.end) {
+    return x.busy ? '<div class="ly-empty"><div class="progress-ring"></div><p>Buscando otra letra…</p></div>'
+      : `<div class="ly-empty"><h3>${x.list.length ? 'No hay más' : 'No aparece otra'}</h3><p>Puedes buscarla con otro nombre, dejar la que tenía o, si nadie canta, decir que no tiene letra.</p></div>`;
+  }
+  const n = { yes: 0, new: 0, none: 0 };
+  for (const v of RV.done.values()) n[v]++;
+  const said = [n.yes && plural(n.yes, 'estaba bien', 'estaban bien'), n.new && plural(n.new, 'cambiada', 'cambiadas'), n.none && `${nf.format(n.none)} sin letra`].filter(Boolean).join(' · ');
+  const left = RV.ids.length - RV.done.size;
+  return `<div class="ly-empty"><h3>${RV.done.size ? 'Repaso terminado' : 'No quedan más'}</h3><p>${said ? `${said}.` : ''}${left ? ` ${left === 1 ? 'La que has saltado sigue' : `Las ${nf.format(left)} que has saltado siguen`} en «Letras por repasar».` : ''}</p><button class="btn primary" data-act="close-player">Listo</button></div>`;
+}
+
+// La pregunta y sus botones.
+function paintReview() {
+  if (!RV.on) return;
+  paintContext();
+  $('.p-inner').classList.toggle('told', RV.end);
+  const t = reviewed();
+  const x = RV.tried;
+  const said = t && RV.done.get(t.id);
+  const btn = (act, label, ic = '', cls = '', off = false) => `<button class="${cls}" data-act="${act}" data-id="${esc(t.id)}"${off ? ' disabled' : ''}>${ic ? icon(ic) : ''}${label}</button>`;
+  const [ask, why] = x?.busy ? ['Un momento…', ''] : x?.rec ? ['¿Y esta?', x.list.length > 1 ? `${x.k + 1} de ${x.list.length} parecidas` : 'La única parecida']
+    : x ? ['¿Qué hacemos con esta?', ''] : ['¿Es esta la letra?', said ? { yes: 'Has dicho que sí', new: 'La has cambiado', none: 'Has dicho que no tiene' }[said] : t?.voz ? vzWhy(t) : ''];
+  const main = x?.busy ? [btn('rv-old', 'Cancelar', '', 'rv-btn')]
+    : x?.rec ? [btn('rv-yes', 'Esta sí', 'check', 'rv-btn yes'), btn('rv-other', 'Otra', 'search', 'rv-btn')]
+      : x ? [btn('ly-search', 'Con otro nombre', 'search', 'rv-btn'), btn('rv-old', 'Dejar la de antes', '', 'rv-btn')]
+        : [btn('rv-yes', 'Está bien', 'check', 'rv-btn yes'), btn('rv-other', 'Buscar otra', 'search', 'rv-btn')];
+  morph($('.p-review'), RV.end || !t ? '' : `<p class="rv-ask" aria-live="polite">${ask}<small>${esc(why)}</small></p><div class="rv-row${main.length < 2 ? ' one' : ''}">${main.join('')}</div>
+    <div class="rv-more">${x?.rec ? btn('rv-old', 'Dejar la de antes') : btn('rv-back', 'Anterior', '', '', !RV.i)}${btn('rv-none', 'No tiene letra')}${btn('rv-skip', 'Saltar')}</div>`);
+}
+
+function endReview() {
+  RV.end = true;
+  RV.tried = null;
+  audio.pause();
+  tick(10);
+  lyBox.dataset.id = '';
+  renderLyrics();
+  paintReview();
+}
+// Al cerrar el reproductor vuelve lo que hubiera antes, en pausa y por donde iba.
+function leaveReview() {
+  if (!RV.on || playerOpen) return;
+  const { back, done, end } = RV;
+  RV.turn++;
+  Object.assign(RV, { tried: null, end: false });
+  $('.p-inner').classList.remove('review', 'told');
+  $('.p-review').replaceChildren();
+  setLyricsMode(back.lyrics);
+  const last = restoreQueue(back.queue, null);
+  RV.on = false;
+  if (last) { loadAndPlay(last.id, { autoplay: false, at: last.at, dir: 0 }); ({ counted } = back); } else stopPlayer();
+  updateControls();
+  if (done.size && !end) { const n = smartOf('check').get().length; toast(`${plural(done.size, 'letra repasada', 'letras repasadas')}${n ? `. ${n === 1 ? 'Queda 1' : `Quedan ${nf.format(n)}`}` : ''}`, { ms: 3500 }); }
+  render();
+  soonVz();
 }
 
 // Una letra especial que llega tarde cambia las medidas.
@@ -7186,28 +7547,39 @@ function openTrackMenu(id, listKey) {
     sheetItem('lyrics', 'Ver la letra', 'tm-lyrics', { id }),
     sheetItem('wave', 'Tipo de música', 'tm-kind', { id }, '', genre(kindOf(t)).name),
     sheetItem('edit', 'Editar información', 'tm-edit', { id }),
+    e.lists?.get(listKey)?.ids.length > 1 && listKey !== 'dir' ? sheetItem('select', 'Elegir varias', 'tm-pick', { id, list: listKey }) : '',
     inPlaylist ? sheetItem('close', 'Quitar de esta lista', 'tm-remove-pl', { i: (e.lists?.get('v')?.ids || []).indexOf(id) }) : '',
     sheetItem('trash', 'Eliminar de la biblioteca', 'tm-delete', { id }, 'danger'),
   ];
   openSheet(sheetHead(t) + `<div class="sheet-body">${items.join('')}</div>`, { pop: 'menu' });
 }
 
-function openPlaylistPicker(ids) {
-  const lists = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+function openPlaylistPicker(ids, from = null) {
+  const lists = [...S.playlists.values()].filter((p) => p !== from).sort((a, b) => b.updatedAt - a.updatedAt);
   pickerIds = ids;
+  pickerFrom = from;
   openSheet(`<div class="sheet-head"><div class="grow"><h3>Añadir a una lista</h3><p>${plural(ids.length, 'canción', 'canciones')}</p></div></div>
     <div class="sheet-body">
+      ${from ? `<label class="cell pl-move"><span class="grow">Quitarlas de «${esc(from.name)}»<small>Para moverlas de una lista a otra.</small></span><span class="switch"><input type="checkbox" switch id="pl-move"><span></span></span></label>` : ''}
       ${sheetItem('plus', 'Nueva lista', 'pl-new-with')}
       ${lists.map((p) => sheetItem('list-plus', p.name, 'add-to-pl', { pl: p.id })).join('')}
     </div>`);
 }
 let pickerIds = [];
+let pickerDone = () => {};
+let pickerFrom = null; // la lista de la que salen, si se pueden mover
+// Si se ha pedido moverlas, se quitan de la lista en la que estaban. Hay que preguntarlo antes de que se cierre la hoja.
+function pickerMove() {
+  const from = $('#pl-move')?.checked ? pickerFrom : null;
+  const gone = new Set(pickerIds);
+  return () => { if (from) { from.ids = from.ids.filter((id) => !gone.has(id)); from.updatedAt = Date.now(); DB.put('playlists', from).catch(failed); render(); } if (pick) endPick(); };
+}
 
 async function addToPlaylist(pid, ids) {
   const p = S.playlists.get(pid);
   if (!p) return;
   const fresh = ids.filter((id) => !p.ids.includes(id));
-  if (!fresh.length) { toast(`Ya estaba en «${p.name}»`); return; }
+  if (!fresh.length) { toast(`${ids.length === 1 ? 'Ya estaba' : 'Ya estaban todas'} en «${p.name}»`); return; }
   p.ids.push(...fresh);
   p.updatedAt = Date.now();
   render();
@@ -7239,28 +7611,35 @@ function nameStyle({ font = '', color = '' } = S.settings.hi || {}) {
   const [id, , k, , gap] = NAME_FONTS.find((f) => f[0] === font) || NAME_FONTS[0];
   return [id && `--nf:${nameFace(id)};--nk:${k};--nw:${id === 'round' ? 700 : 400}${gap ? `;--ng:${gap}em` : ''}`, color && `--nl:${nameInk(color, false)};--nd:${nameInk(color, true)}`].filter(Boolean).join(';');
 }
-// El saludo encoge lo justo para caber en una línea (--n: lo que ocupa, en letras normales). Si ni así cabe, el nombre va debajo, entero.
+// El saludo encoge lo justo para caber en una línea (--n: lo que ocupa, en letras normales). Si ni así cabe, el nombre va debajo, entero. Con tu
+// foto delante cabe menos.
 const nameWide = () => glyphs(S.settings.name || '').length * (NAME_FONTS.find((f) => f[0] === (S.settings.hi?.font || ''))?.[3] || 1);
 const TWO_LINES = 26;
+const TWO_FACED = 22;
+// El nombre, con su letra y su color. ink: false, sin el color, para donde ya hay uno.
+const nameHTML = (n, ink = true) => { const { font, color } = S.settings.hi || {}; const css = nameStyle({ font, color: ink ? color : '' }); return `<span class="me${ink && color ? ' ink' : ''}"${css ? ` style="${esc(css)}"` : ''}>${esc(n)}</span>`; };
+const faceImg = (cls) => (S.pics.me?.s ? `<img class="${cls}" src="${esc(S.pics.me.s)}" alt="" decoding="sync">` : '');
 function helloHTML(tag, more = '') {
   const [a, n, b] = helloParts();
-  const css = nameStyle();
+  const face = faceImg('my-face');
   const mine = nameWide() + b.length;
-  const two = !!a && a.length + mine > TWO_LINES;
-  return `<${tag} class="large-title hello"${tag === 'h1' ? ' data-act="name-open"' : ''} style="--n:${(two ? Math.max(a.length, mine) : a.length + mine).toFixed(1)}"${more}>${esc(a)}${two ? '<br>' : ''}${n ? `<span class="me${S.settings.hi?.color ? ' ink' : ''}"${css ? ` style="${esc(css)}"` : ''}>${esc(n)}</span>` : ''}${esc(b)}</${tag}>`;
+  const two = !!a && a.length + mine > (face ? TWO_FACED : TWO_LINES);
+  const text = `${esc(a)}${two ? '<br>' : ''}${n ? nameHTML(n) : ''}${esc(b)}`;
+  return `<${tag} class="large-title hello${face ? ` faced${two ? ' high' : ''}` : ''}"${tag === 'h1' ? ' data-act="name-open"' : ''} style="--n:${(two ? Math.max(a.length, mine) : a.length + mine).toFixed(1)}"${more}>${face ? `${face}<span class="hi">${text}</span>` : text}</${tag}>`;
 }
-// La cara de quien la usa: su inicial, con su letra y su color.
-const faceHTML = () => { const n = S.settings.name; return `<span class="face${S.settings.hi?.color ? ' ink' : ''}" style="${esc(nameStyle())}" aria-hidden="true">${n ? `<i>${esc(glyphs(n)[0].toUpperCase())}</i>` : icon('person')}</span>`; };
+// La cara de quien la usa: su foto o, si no la ha puesto, su inicial con su letra y su color.
+const faceHTML = () => { const n = S.settings.name; const pic = faceImg(''); return pic ? `<span class="face" aria-hidden="true">${pic}</span>` : `<span class="face${S.settings.hi?.color ? ' ink' : ''}" style="${esc(nameStyle())}" aria-hidden="true">${n ? `<i>${esc(glyphs(n)[0].toUpperCase())}</i>` : icon('person')}</span>`; };
 
 function helloSheet({ first = false } = {}) {
   if (first) { firstName(); return; }
   const { name, hi } = S.settings;
   const { how = '', own = '', font = '', color = '' } = hi || {};
   const chips = (k, list, on, extra = () => '') => `<div class="chips" data-k="${k}">${list.map(([v, label]) => `<button class="chip${on === v ? ' on' : ''}" data-act="hi-set" data-k="${k}-${v}" data-v="${v}" aria-pressed="${on === v}"${extra(v)}>${label}</button>`).join('')}</div>`;
-  openSheet(`<div class="sheet-head"><div class="grow"><h3>Tu nombre</h3><p>Así te saluda Onda en Inicio</p></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
+  openSheet(`<div class="sheet-head"><div class="grow"><h3>Tu nombre y tu foto</h3><p>${S.pics.me ? 'Así te saluda Onda en Inicio' : 'Toca el círculo para poner tu foto'}</p></div><button class="btn small" data-act="sheet-cancel">Listo</button></div>
     <div class="hello-box">${helloHTML('p', ' aria-live="polite"')}</div>
     <div class="sheet-body hello-body">
-      <form data-form="hello" class="pad"><label class="search-field">${icon('person')}<input name="name" value="${esc(name || '')}" maxlength="60" placeholder="Tu nombre" aria-label="Tu nombre" autocomplete="given-name" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done"><button type="button" class="icon-btn clear" data-act="clear-search" aria-label="Borrar el nombre"${name ? '' : ' hidden'}>${icon('close')}</button></label></form>
+      <div class="me-row"><button class="me-pic" data-act="me-photo" aria-label="${S.pics.me ? 'Cambiar tu foto' : 'Poner tu foto'}">${faceHTML()}<b>${icon(S.pics.me ? 'edit' : 'plus')}</b></button>
+      <form data-form="hello" class="pad"><label class="search-field"><input name="name" value="${esc(name || '')}" maxlength="60" placeholder="Tu nombre" aria-label="Tu nombre" autocomplete="given-name" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done"><button type="button" class="icon-btn clear" data-act="clear-search" aria-label="Borrar el nombre"${name ? '' : ' hidden'}>${icon('close')}</button></label></form></div>
       <div class="group-title">Saludo</div>
       ${chips('how', HELLO, how)}
       ${how === 'own' ? `<form data-form="hello" class="pad" data-k="own"><label class="search-field"><input name="own" value="${esc(own)}" maxlength="40" placeholder="Por ejemplo: A darle" aria-label="Tu saludo" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done"><button type="button" class="icon-btn clear" data-act="clear-search" aria-label="Borrar el saludo"${own ? '' : ' hidden'}>${icon('close')}</button></label></form>` : ''}
@@ -7281,11 +7660,24 @@ function flushHello() {
   keepHello();
 }
 function paintHello() {
-  const p = $('.hello-box .hello');
-  if (p) p.outerHTML = helloHTML('p', ' aria-live="polite"');
-  for (const st of Object.values(NAV.stacks)) for (const e of st) if (e.v === 'home' || e.v === 'settings') e.stale = true;
-  const h1 = shown?.v === 'home' && $('h1.hello', shown.el);
-  if (h1) h1.outerHTML = helloHTML('h1');
+  // La foto que ya se ve se queda: al ponerla otra vez parpadearía.
+  const swap = (el, html) => {
+    if (!el) return;
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    const now = t.content.firstElementChild;
+    const [a, b] = [$('.my-face', el), $('.my-face', now)];
+    if (a && b && a.src === b.src) b.replaceWith(a);
+    el.replaceWith(now);
+  };
+  swap($('.hello-box .hello'), helloHTML('p', ' aria-live="polite"'));
+  const mine = $('.me-pic .face');
+  if (mine && !S.pics.me) mine.outerHTML = faceHTML(); // la inicial
+  for (const st of Object.values(NAV.stacks)) for (const e of st) if (e.v === 'home' || e.v === 'settings' || e.v === 'recap') e.stale = true;
+  if (shown?.v !== 'home') return;
+  swap($('h1.hello', shown.el), helloHTML('h1'));
+  const mixes = $('[data-k="h-mixes"] .sec-name', shown.el);
+  if (mixes) mixes.innerHTML = homeTitle('mixes');
 }
 function typeHello(input) {
   const v = tidyName(input.value, input.name === 'own' ? 28 : 24);
@@ -7301,6 +7693,7 @@ function keepHello() {
   try {
     localStorage.setItem('onda-name', name || '');
     localStorage.setItem('onda-hi', JSON.stringify({ how: hi?.how, own: hi?.own, css: nameStyle(), ink: hi?.color ? 1 : 0, wide: nameWide() }));
+    if ((localStorage.getItem('onda-face') || '') !== (S.pics.me?.s || '')) localStorage.setItem('onda-face', S.pics.me?.s || '');
   } catch { /* sin localStorage */ }
 }
 
@@ -7449,6 +7842,7 @@ async function lyricsOptions(id = P.cur) {
   const t = S.tracks.get(id);
   const heard = !!rec?.words;
   openSheet(`${sheetHead(t)}<div class="sheet-body">
+    ${vzDoubt(t) && !RV.on ? sheetItem('check', 'La letra está bien', 'ly-trust', { id }, '', `${vzWhy(t)}. Si es la suya, Onda deja de dudar`) : ''}
     ${sheetItem('aa', 'Estilo de la letra', 'subs-open', {}, '', 'Formato, tamaño, color y fondo')}
     ${rec && !rec.instrumental ? sheetItem('voice', heard ? 'Volver a ajustar a la voz' : 'Ajustar a la voz', 'ly-fit', { id }, '', heard ? 'Ya está ajustada, palabra por palabra' : 'Onda escucha la canción y pone cada palabra en su momento') : ''}
     ${synced ? sheetItem('clock', 'Cuadrar con la música', 'ly-sync', { id }, '', 'Toca la línea que esté sonando y se ajusta toda la letra') : ''}
@@ -7617,6 +8011,7 @@ function collectionMenu(kind, key) {
     ${sheetItem('play-next', 'Reproducir a continuación', 'col-next')}
     ${sheetItem('queue', 'Añadir a la cola', 'col-queue')}
     ${sheetItem('list-plus', 'Añadir a una lista', 'col-playlist')}
+    ${ids.length > 1 ? sheetItem('select', 'Elegir canciones', 'col-pick', { v: kind === 'kind' ? 'genre' : kind, key }) : ''}
     ${kind === 'artist' ? sheetItem('wave', 'Tipo de música', 'col-kind', {}, '', kindsOf(ids)) : ''}
     ${kind === 'kind' && key ? photoItems(`kind:${key}`) : ''}
     ${kind === 'album' ? sheetItem('trash', 'Eliminar el álbum de la biblioteca', 'col-delete', {}, 'danger') : ''}
@@ -7653,6 +8048,7 @@ function playlistMenu(id) {
   openSheet(`<div class="sheet-head"><div class="grow"><h3>${esc(p.name)}</h3><p>${plural(p.ids.length, 'canción', 'canciones')}</p></div></div><div class="sheet-body">
     ${sheetItem('plus', 'Añadir canciones', 'pl-add', { id })}
     ${p.ids.length > 1 ? sheetItem('text', 'Ordenar canciones', 'pl-edit', { id }) : ''}
+    ${p.ids.length > 1 ? sheetItem('select', 'Elegir canciones', 'col-pick', { v: 'playlist', key: id }) : ''}
     ${p.ids.length ? sheetItem('play-next', 'Reproducir a continuación', 'pl-next', { id }) : ''}
     ${photoItems(`list:${id}`)}
     ${sheetItem('edit', 'Cambiar el nombre', 'pl-rename', { id })}
@@ -7689,6 +8085,128 @@ function songPicker(pid) {
     body.scrollTop = 0;
     mountLists(box, hydrateNow, body);
   });
+}
+
+// ═════════════════════════ Elegir varias canciones ═════════════════════════
+// Se entra desde el menú de una canción, de un álbum o de una lista, o con «Elegir» encima de las canciones. Al tocarlas ya no suenan: se marcan, y
+// arrastrando el dedo por los círculos se marcan muchas. Abajo, en el sitio de las pestañas, sale lo que se puede hacer con todas. Es cosa de la
+// pantalla en la que se empieza: al salir de ella, se acaba.
+
+const picksEl = $('#picks');
+
+// Las que marca «Todas»: las que hay en la pantalla.
+function pickable() {
+  const { e } = pick;
+  if (e.v === 'search') return [...new Set([...e.lists.values()].flatMap((l) => l.ids))];
+  if (e.v === 'find') return e.hits || [];
+  const L = ['v', 'lib', 'alone'].map((k) => e.lists.get(k)).find(Boolean);
+  return L ? L.ids : [...new Set($$('.row.track', e.el).map((r) => r.dataset.id))];
+}
+const pickTitle = () => (pick.ids.size ? plural(pick.ids.size, 'elegida', 'elegidas') : 'Elige canciones');
+const picked = () => [...pick.ids].filter((id) => S.tracks.has(id));
+
+// e: en qué pantalla; si no es la que se ve, se abre. id: la primera.
+function startPick(e, id = null) {
+  if (pick || !e) return;
+  pick = { e, ids: new Set(id ? [id] : []) };
+  document.documentElement.classList.add('picking');
+  picksEl.hidden = false;
+  paintPicks();
+  if (shown === e) refresh(); else go(e);
+  syncHistory();
+  tick(8);
+  if (calm()) fade(picksEl, 0, 1, 140); else spring(picksEl, { y: [14, 0], o: [0, 1] }, SPRING.menu);
+}
+function dropPick() {
+  const { e } = pick;
+  pick = null;
+  e.stale = true;
+  document.documentElement.classList.remove('picking');
+  picksEl.hidden = true;
+  if (!calm()) fade($('#tabs'), 0.3, 1, 180);
+}
+function endPick() {
+  if (!pick) return;
+  dropPick();
+  if (shown?.stale) refresh();
+  syncHistory();
+}
+
+function flipPick(id) {
+  if (pick.ids.has(id)) pick.ids.delete(id); else pick.ids.add(id);
+  tick(6);
+  markPicks();
+}
+// Pone al día los círculos que se ven, cuántas van y los botones de abajo.
+function markPicks() {
+  for (const r of $$('.row.track', pick.e.el)) r.classList.toggle('on', pick.ids.has(r.dataset.id));
+  bar.title.textContent = pickTitle();
+  paintPicks();
+}
+function paintPicks() {
+  const ids = picked();
+  const none = !ids.length;
+  const favs = !none && ids.every((id) => S.tracks.get(id).favorite);
+  const list = [['sel-list', 'list-plus', 'Lista'], ['sel-queue', 'queue', 'Cola'], ['sel-fav', favs ? 'heart-fill' : 'heart', 'Favoritas'], ['sel-kind', 'wave', 'Tipo'], ['sel-drop', 'trash', pick.e.v === 'playlist' ? 'Quitar' : 'Borrar']];
+  morph(picksEl, list.map(([act, ic, label]) => `<button data-act="${act}" data-k="${act}"${none ? ' disabled' : ''}>${icon(ic)}<span>${label}</span></button>`).join(''));
+  const all = pick.e.lists ? pickable() : [];
+  $('#bar-all').textContent = all.length && all.every((id) => pick.ids.has(id)) ? 'Ninguna' : 'Todas';
+}
+
+async function favMany(ids) {
+  const list = ids.map((id) => S.tracks.get(id)).filter(Boolean);
+  const on = list.some((t) => !t.favorite);
+  const some = list.filter((t) => !!t.favorite !== on);
+  for (const t of some) Object.assign(t, { favorite: on, favAt: on ? Date.now() : 0 });
+  if (some.some((t) => t.id === P.cur)) updateFav(true);
+  toast(on ? `${plural(some.length, 'canción', 'canciones')} más en Favoritas` : `${some.length === 1 ? 'Quitada' : `${nf.format(some.length)} quitadas`} de Favoritas`, { ms: 2200 });
+  await DB.batch(['tracks'], (s) => some.forEach((t) => s('tracks').put(t)));
+}
+
+// Arrastrando por los círculos se marcan (o se quitan) todas las que quedan entre medias. Cerca del borde, la lista avanza sola.
+function dragPicks() {
+  let g = null;
+  const rowAt = (x, y) => { const r = document.elementFromPoint(x, y)?.closest?.('.row.track'); return r && g && r.dataset.list === g.list ? r : null; };
+  const reach = () => {
+    const r = rowAt(g.x, g.y);
+    const to = r ? g.order.indexOf(r.dataset.id) : -1;
+    if (to < 0 || to === g.to) return;
+    g.to = to;
+    const ids = new Set(g.before);
+    for (let k = Math.min(g.from, to); k <= Math.max(g.from, to); k++) if (g.add) ids.add(g.order[k]); else ids.delete(g.order[k]);
+    pick.ids = ids;
+    tick(4);
+    markPicks();
+  };
+  const roll = () => {
+    if (!g) return;
+    const top = bar.el.offsetHeight + 60;
+    const low = window.innerHeight - 170;
+    const by = g.y < top ? g.y - top : g.y > low ? g.y - low : 0;
+    if (g.on && by) { window.scrollBy(0, clamp(by / 5, -16, 16)); reach(); }
+    g.raf = requestAnimationFrame(roll);
+  };
+  const end = () => { if (g) cancelAnimationFrame(g.raf); g = null; };
+  view.addEventListener('pointerdown', (ev) => {
+    end();
+    const row = pick && ev.isPrimary && ev.target.closest('.tick')?.closest('.row.track');
+    if (!row) return;
+    const { id, list } = row.dataset;
+    const main = ['v', 'lib', 'alone'].includes(list);
+    const order = main ? pickable() : pick.e.lists.get(list)?.ids || [];
+    const from = order.indexOf(id);
+    if (from < 0) return;
+    g = { list, order, from, to: from, add: !pick.ids.has(id), before: new Set(pick.ids), x: ev.clientX, y: ev.clientY, on: false, raf: 0 };
+    g.raf = requestAnimationFrame(roll);
+  });
+  window.addEventListener('pointermove', (ev) => {
+    if (!g || !ev.isPrimary) return;
+    Object.assign(g, { x: Math.min(ev.clientX, window.innerWidth - 24), y: ev.clientY });
+    if (!g.on) { const r = rowAt(g.x, g.y); g.on = !!r && r.dataset.id !== g.order[g.from]; } // hasta la fila de al lado es un toque normal
+    if (g.on) reach();
+  });
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
 }
 
 // ═════════════════════════ Acciones ═════════════════════════
@@ -7889,8 +8407,8 @@ async function saveInfo(id, data) {
 }
 
 const pluck = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
-const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute', 'kind'];
-const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib', 'name', 'topBy', 'wall', 'palettes', 'flow', 'even', 'level', 'hi'];
+const COPY_TAGS = ['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'discNo', 'edited', 'real', 'was', 'asIs', 'lyNo', 'lyMute', 'lyOk', 'kind'];
+const COPY_SETTINGS = ['theme', 'lite', 'songSort', 'autoLyrics', 'autoAI', 'aiModel', 'aiLang', 'voice', 'subs', 'lyAwake', 'cleanup', 'cleanupName', 'brought', 'kinds', 'home', 'lib', 'name', 'topBy', 'wall', 'palettes', 'flow', 'even', 'level', 'soft', 'softLen', 'hi'];
 
 // Todo menos el audio. names y prints (nombre y huella con los que sale cada canción) solo van cuando también sale la música.
 async function backupData({ names = null, prints = {} } = {}) {
@@ -7920,7 +8438,7 @@ async function picsForCopy() {
   for (const [key, p] of Object.entries(S.pics)) {
     const rec = await DB.get('art', p.a).catch(() => null);
     const list = key.startsWith('list:') ? S.playlists.get(key.slice(5)) : null;
-    if (rec?.full && (list || !key.startsWith('list:'))) out[list ? `list:${list.name}` : key] = { x: p.x, y: p.y, jpg: await blobToDataURL(rec.full) };
+    if (rec?.full && (list || !key.startsWith('list:'))) out[list ? `list:${list.name}` : key] = { x: p.x, y: p.y, z: p.z, jpg: await blobToDataURL(rec.full) };
   }
   return out;
 }
@@ -7930,7 +8448,8 @@ async function picsFromCopy(data) {
     const list = name.startsWith('list:') ? [...S.playlists.values()].find((p) => p.name === name.slice(5)) : null;
     const key = list ? `list:${list.id}` : name;
     if ((name.startsWith('list:') && !list) || S.pics[key] || !/^data:image\//.test(v.jpg)) continue;
-    await setPhoto(key, await (await fetch(v.jpg)).blob(), { x: Number(v.x) || 0, y: Number(v.y) || 0 });
+    const ok = await setPhoto(key, await (await fetch(v.jpg)).blob(), { x: Number(v.x) || 0, y: Number(v.y) || 0, z: clamp(Number(v.z) || 1, 1, FACE_ZOOM) });
+    if (ok && key === 'me') await saveFace();
   }
   const { you } = data;
   if (you?.name && !S.settings.name) setName(you.name);
@@ -8103,6 +8622,7 @@ function listFrom(el) { return el.closest('.page')?._entry?.lists?.get(el.datase
 
 const ACTIONS = {
   'play'(el) {
+    if (pick) { flipPick(el.dataset.id); return; }
     const L = listFrom(el);
     const i = Number(el.dataset.i);
     if (P.cur && L.ids[i] === P.cur && audio.src.startsWith('blob:')) {
@@ -8179,17 +8699,25 @@ const ACTIONS = {
     renderGlide([], true);
   },
   // Fotos
-  'pic-pick'(el) { pickPhoto(el.dataset.key); if (sheet && el.dataset.key !== 'wall') closeSheet(); },
+  'pic-pick'(el) { pickPhoto(el.dataset.key); if (sheet && !/^(wall|me)$/.test(el.dataset.key)) closeSheet(); },
   'pic-fit'(el) { fitSheet(el.dataset.key); },
   async 'pic-drop'(el) {
     const { key } = el.dataset;
     const name = picName(key);
+    if (key === 'me') {
+      await dropPhoto('me');
+      showFace();
+      helloSheet();
+      return;
+    }
     if (key !== 'wall') await closeSheet();
     await dropPhoto(key);
     if (key === 'wall') { setWall(null); return; }
     render();
     toast(key.startsWith('kind:') ? `${name} vuelve a su color` : 'Foto quitada', { ms: 1800 });
   },
+  'me-photo'() { if (S.pics.me) fitSheet('me'); else pickPhoto('me'); },
+  'me-done'() { helloSheet(); },
   'kind-photo'(el) { const key = `kind:${el.dataset.key}`; if (S.pics[key]) fitSheet(key); else pickPhoto(key); },
   'wall-open'() { wallSheet(); },
   'wall-set'(el) { tick(5); setWall(el.dataset.v ? { kind: el.dataset.v } : null); },
@@ -8430,8 +8958,8 @@ const ACTIONS = {
   'sort-songs'() { sortSheet(); },
   async 'set-sort'(el) { S.settings.songSort = el.dataset.sort; saveSettings(); await closeSheet(); render(); fade($('.lib-body, .vl', topEntry().el) || view, 0.2, 1, 220); },
   'new-playlist'() { nameSheet({ title: 'Nueva lista', button: 'Crear', form: 'new-pl', value: `Mi lista ${S.playlists.size + 1}` }); },
-  'pl-new-with'() { nameSheet({ title: 'Nueva lista', button: 'Crear y añadir', form: 'new-pl-with', value: `Mi lista ${S.playlists.size + 1}` }); },
-  async 'add-to-pl'(el) { await closeSheet(); await addToPlaylist(el.dataset.pl, pickerIds); },
+  'pl-new-with'() { pickerDone = pickerMove(); nameSheet({ title: 'Nueva lista', button: 'Crear y añadir', form: 'new-pl-with', value: `Mi lista ${S.playlists.size + 1}` }); },
+  async 'add-to-pl'(el) { const done = pickerMove(); await closeSheet(); await addToPlaylist(el.dataset.pl, pickerIds); done(); },
   'playlist-menu'(el) { playlistMenu(el.dataset.id); },
   async 'pl-add'(el) { const id = el.dataset.id; if (sheet) await closeSheet(); songPicker(id); },
   async 'pl-edit'(el) {
@@ -8493,7 +9021,8 @@ const ACTIONS = {
   'lyrics-toggle'() { setLyricsMode(!lyricsMode, true); },
   'player-menu'() {
     const t = curTrack();
-    if (!t) return;
+    if (!t || RV.end) return;
+    if (RV.on) return lyricsOptions();
     const albumKey = albumKeyOf(t);
     openSheet(sheetHead(t) + `<div class="sheet-body">
       ${sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id: t.id })}
@@ -8586,6 +9115,20 @@ const ACTIONS = {
   },
   async 'ly-edit'(el) { const id = el.dataset.id || P.cur; if (id) await editLyricsSheet(id); },
   'ly-search'(el) { const id = el.dataset.id || P.cur; if (id) lyricSearchSheet(id); },
+  'rv-start'() { return startReview(); },
+  'rv-yes'() { reviewYes(); },
+  'rv-other'() { return reviewOther(); },
+  'rv-none'() { reviewNone(); },
+  'rv-skip'() { skipReview(); },
+  'rv-back'() { return reviewGo(RV.i - 1, -1); },
+  'rv-old'() { RV.tried = null; showTried(); },
+  async 'ly-trust'(el) {
+    await closeSheet();
+    await trustLyrics(el.dataset.id);
+    emitLyrics(el.dataset.id);
+    render();
+    toast('Onda ya no dudará de esta letra');
+  },
   'ly-options'() { return lyricsOptions(); },
   'subs-open'() { return subsSheet(); },
   'subs-set'(el) { tick(5); setSubs({ [el.parentElement.dataset.k]: el.dataset.v }); },
@@ -8654,6 +9197,66 @@ const ACTIONS = {
   async 'tm-fav'(el) { await closeSheet(); toggleFavorite(el.dataset.id); },
   async 'tm-album'(el) { await closeSheet(); if (playerOpen) await closePlayer(); go({ v: 'album', key: el.dataset.key }); },
   async 'tm-artist'(el) { await closeSheet(); if (playerOpen) await closePlayer(); if (S.artists.has(el.dataset.key)) go({ v: 'artist', key: el.dataset.key }); },
+  // Elegir varias. Desde Inicio, en la pantalla de esa lista: ahí solo se ven unas pocas.
+  async 'tm-pick'(el) {
+    const { id, list } = el.dataset;
+    await closeSheet();
+    startPick(shown.v === 'home' ? { v: 'list', key: list } : shown, id);
+  },
+  async 'col-pick'(el) {
+    const { v, key } = el.dataset;
+    await closeSheet();
+    const here = shown.v === v && (v === 'playlist' ? shown.id : shown.key) === key;
+    startPick(here ? shown : v === 'playlist' ? { v, id: key } : { v, key });
+  },
+  'pick-here'() { startPick(shown); },
+  'sel-end'() { endPick(); },
+  'sel-all'() {
+    if (!pick) return;
+    const all = pickable();
+    const every = all.every((id) => pick.ids.has(id));
+    for (const id of all) if (every) pick.ids.delete(id); else pick.ids.add(id);
+    tick(6);
+    markPicks();
+  },
+  'sel-list'() { openPlaylistPicker(picked(), pick.e.v === 'playlist' ? S.playlists.get(pick.e.id) : null); },
+  'sel-queue'() {
+    openSheet(`<div class="sheet-head"><div class="grow"><h3>${plural(picked().length, 'canción', 'canciones')}</h3></div></div><div class="sheet-body">
+      ${sheetItem('play', 'Reproducir ahora', 'sel-play')}
+      ${sheetItem('play-next', 'Reproducir a continuación', 'sel-next')}
+      ${sheetItem('queue', 'Añadir al final de la cola', 'sel-last')}</div>`, { pop: 'menu' });
+  },
+  async 'sel-play'() { const ids = picked(); unlockAudio(); await closeSheet(); endPick(); playContext(ids, 0, 'Las que has elegido', null, { shuffle: false }); },
+  async 'sel-next'() { const ids = picked(); await closeSheet(); endPick(); playNextIds(ids); },
+  async 'sel-last'() { const ids = picked(); await closeSheet(); endPick(); addToQueue(ids); },
+  async 'sel-fav'() { const ids = picked(); const p = favMany(ids); staleAll(); endPick(); await p; },
+  'sel-kind'() { kindSheet(picked()); },
+  'sel-drop'() {
+    const n = picked().length;
+    if (pick.e.v !== 'playlist') return ACTIONS['sel-delete']();
+    openSheet(`<div class="sheet-head"><div class="grow"><h3>${plural(n, 'canción', 'canciones')}</h3></div></div><div class="sheet-body">
+      ${sheetItem('close', 'Quitar de esta lista', 'sel-out', {}, '', 'Siguen en tu biblioteca')}
+      ${sheetItem('trash', 'Eliminar de la biblioteca', 'sel-delete', {}, 'danger')}</div>`, { pop: 'menu' });
+  },
+  async 'sel-out'() {
+    const p = S.playlists.get(pick.e.id);
+    const gone = new Set(picked());
+    await closeSheet();
+    if (!p) return;
+    const before = p.ids;
+    const put = (ids) => { p.ids = ids; p.updatedAt = Date.now(); render(); DB.put('playlists', p).catch(failed); };
+    endPick();
+    put(before.filter((id) => !gone.has(id)));
+    toast(`${gone.size === 1 ? 'Quitada' : `${nf.format(gone.size)} quitadas`} de «${p.name}»`, { ms: 6000, action: { label: 'Deshacer', fn: () => put(before) } });
+  },
+  async 'sel-delete'() {
+    const ids = picked();
+    const ok = await confirmSheet({ title: ids.length === 1 ? `¿Eliminar «${S.tracks.get(ids[0]).title}»?` : `¿Eliminar ${nf.format(ids.length)} canciones?`, text: ids.length === 1 ? 'Se borrará de este dispositivo, junto con su letra.' : 'Se borrarán de este dispositivo, junto con sus letras. No se puede deshacer.', yes: 'Eliminar' });
+    if (!ok) return;
+    endPick();
+    await deleteTracks(ids);
+    toast(ids.length === 1 ? 'Canción eliminada' : `${nf.format(ids.length)} canciones eliminadas`);
+  },
   'tm-lyrics'(el) { return openLyricsSheet(el.dataset.id); },
   'tm-kind'(el) { kindSheet([el.dataset.id]); },
   'col-kind'() { kindSheet(collectionIds.slice()); },
@@ -8661,6 +9264,7 @@ const ACTIONS = {
     const { kind } = el.dataset;
     const ids = kindIds;
     await closeSheet();
+    if (pick) endPick();
     const t = S.tracks.get(ids[0]);
     await setKind(ids, kind || null);
     if (!kind) { toast('Onda decidirá su tipo'); return; }
@@ -8735,6 +9339,7 @@ const ACTIONS = {
   },
   'restart'() { restart(); },
   'level'(el) { if (S.settings.level === el.dataset.v) return; S.settings.level = el.dataset.v; saveSettings(); relevel(); render(); },
+  'soft-len'(el) { if (S.settings.softLen === el.dataset.v) return; S.settings.softLen = el.dataset.v; saveSettings(); relevel(); render(); },
   'theme'(el) { S.settings.theme = el.dataset.v; saveSettings(); applyTheme(); render(); },
   async 'persist'() {
     const ok = await navigator.storage.persist().catch(() => false);
@@ -8846,6 +9451,7 @@ const FORMS = {
     const p = await createPlaylist(name, ids);
     toast(`Lista «${p.name}» creada`);
     render();
+    pickerDone();
   },
   async 'rename-pl'(form) {
     const p = S.playlists.get(form.dataset.id);
@@ -9043,8 +9649,9 @@ function startIndex(ev, az) {
 // ═════════════════════════ Arranque ═════════════════════════
 
 // Menú de lo que haya bajo el dedo (pulsación larga) o el ratón (botón derecho).
-const MENU_FOR = '.page .row.track, .page .tile, .page .row[data-act="open-playlist"], .page [data-act="open-kind"], .pill[data-id]';
+const MENU_FOR = 'html:not(.picking) :is(.page .row.track, .page .tile, .page .row[data-act="open-playlist"], .page [data-act="open-kind"], .pill[data-id])';
 function openMenuFor(el) {
+  if (pick) return;
   const { act, id, key, list } = el.dataset;
   if (act === 'play') openTrackMenu(id, list);
   else if (act === 'open-album') collectionMenu('album', key);
@@ -9063,6 +9670,7 @@ function wireEvents() {
     if (!el || el.disabled) return;
     const page = el.closest('.page');
     if (page && shown && page !== shown.el) return; // se ha tocado justo cuando esa pantalla se iba
+    if (page && pick && !/^(play|clear-search)$/.test(el.dataset.act)) return; // eligiendo canciones, lo demás no hace nada
     const fn = ACTIONS[el.dataset.act];
     if (!fn) return;
     ev.preventDefault();
@@ -9078,6 +9686,7 @@ function wireEvents() {
   document.addEventListener('input', (ev) => {
     const { pal } = ev.target.dataset;
     if (pal) setPaletteColor(Number(pal), ev.target.value.toLowerCase(), false);
+    else if (ev.target.id === 'face-zoom') zoomFace(ev.target.value);
     else if (ev.target.closest('.hello-body')) typeHello(ev.target);
   });
   document.addEventListener('change', (ev) => {
@@ -9087,6 +9696,7 @@ function wireEvents() {
       return;
     }
     const { pal, hex } = ev.target.dataset;
+    if (ev.target.id === 'face-zoom') { saveFace(); return; }
     if (pal) { setPaletteColor(Number(pal), ev.target.value.toLowerCase(), true); return; }
     if (hex) { // un código a medias se deja como estaba
       const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(ev.target.value.trim());
@@ -9118,7 +9728,7 @@ function wireEvents() {
     if (key === 'aiModel') { aiAsked = false; render(); }
     if (key === 'folderAuto' && input.checked) checkFolder();
     if (key === 'lyAwake') watchReading(0);
-    if (key === 'even') { relevel(); soonLevels(600); render(); }
+    if (key === 'even' || key === 'soft') { relevel(); soonLevels(600); render(); }
     if (key === 'kinds') { if (input.checked) soonKinds(300); render(); }
     if (key === 'cleanup' && prev === 'off' && input.value !== 'off') cleanupHelpSheet();
     if (key === 'autoLyrics') { if (input.checked) ACTIONS['fetch-missing'](); else if (LY.run) stopLySearch(); }
@@ -9168,13 +9778,14 @@ function wireEvents() {
   document.addEventListener('keydown', (ev) => {
     if (ev.target.closest('input, textarea, select') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (ev.code === 'Space') { ev.preventDefault(); togglePlay(); }
-    else if (ev.key === 'Escape') { if (sheet) closeSheet(); else if (playerOpen) closePlayer(); }
+    else if (ev.key === 'Escape') { if (sheet) closeSheet(); else if (playerOpen) closePlayer(); else endPick(); }
   });
 
   startSwipes();
+  dragPicks();
   // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
   pressFeedback(document, {
-    selector: '.row, .tile, h1.hello, .mix, .mix-play, .cell.action, .cell.danger, .cell.pick, .sheet-item, .kind, .pill, .tip, .quiet, .sec-head button, .sec-foot button, .toolbar button, .section-head button, .btn, .icon-btn, .chip, .find, .p-play, .seg button, #tabs button, .mini-open, .subs-tile, .w-opt, .swatch, .ly',
+    selector: '.row, .tile, h1.hello, .me-pic, .mix, .mix-play, .cell.action, .cell.danger, .cell.pick, .sheet-item, .kind, .pill, .tip, .quiet, .sec-head button, .sec-foot button, .toolbar button, .section-head button, .btn, .icon-btn, .chip, .find, .p-play, .rv-btn, .seg button, #tabs button, #picks button, .mini-open, .subs-tile, .w-opt, .swatch, .ly',
     longSelector: MENU_FOR,
     onLongPress: openMenuFor,
   });
@@ -9235,6 +9846,7 @@ function wireEvents() {
     resizeTimer = setTimeout(() => {
       if (subs.units && lyricsMode) { subs.measure(); syncLyrics(true, true); } else if (playerOpen) marquee();
       if (demo.subs) showDemo();
+      paintCut();
       if (window.innerWidth === width) return;
       width = window.innerWidth;
       if (wallOn()) applyWall().catch((e) => console.warn(e)); // al girar el móvil, el dibujo se hace a lo ancho
@@ -9315,7 +9927,7 @@ async function loadAll() {
     const kv = s('kv');
     return [s('tracks').getAll(), s('playlists').getAll(), ...['settings', 'recent', 'folder', 'videoKeys', 'artColors', 'queue', 'pos', 'dropbox', 'groq', 'pics', 'mixes'].map((k) => kv.get(k))];
   });
-  if (settings) { Object.assign(S.settings, settings); if (settings.name) keepHello(); }
+  if (settings) Object.assign(S.settings, settings);
   else if (!tracks.length && IS_IOS && IS_STANDALONE) { S.settings.icon = 'onda-app'; saveSettings(); } // icono añadido con la 2.3.1 o posterior
   knownWall();
   groqKey = groq || '';
@@ -9335,6 +9947,7 @@ async function loadAll() {
   if (colors) for (const [id, c] of Object.entries(colors)) artColors.set(id, c);
   dbx = dropbox || null;
   S.pics = pics || {};
+  if (S.settings.name || S.pics.me) keepHello();
   if (mixes?.list) Object.assign(MX, mixes);
   try {
     pos = JSON.parse(localStorage.getItem(POS)) || pos; // hasta la 3.0 estaba en la base de datos

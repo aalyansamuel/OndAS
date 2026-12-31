@@ -1,10 +1,13 @@
-// level.js — Que todas las canciones suenen igual de fuerte.
+// level.js — Que todas las canciones suenen igual de fuerte y pasen de una a otra con suavidad.
 //
 // Cada disco se graba a su volumen, y en el iPhone una web no puede tocar el del reproductor. Pero los MP3 y los M4A llevan en cada trocito de
 // sonido (unos 40 por segundo) un número que dice lo fuerte que suena: sumando o restando lo mismo en todos, la canción es la misma, más alta o
 // más baja, sin volver a comprimirla. Se hace sobre una copia al ponerla; el archivo guardado no se toca. Cada paso son 1,5 dB.
 //
 // Lo fuerte que suena se mide como en la radio y en Spotify (ITU-R BS.1770): lo que oye una persona, sin contar los silencios.
+//
+// Con ese mismo número se baja la música poco a poco al final de la canción y se sube al principio de la siguiente (turn), y para no esperar en
+// silencio se mira dónde empieza y dónde acaba de verdad cada una (edges).
 
 const u16 = (b, o) => (b[o] << 8) | b[o + 1];
 const u24 = (b, o) => (b[o] << 16) | (b[o + 1] << 8) | b[o + 2];
@@ -33,6 +36,7 @@ function openMP3(b, from) {
   const at = [];
   let h0 = null;
   let bad = 0;
+  let [least, most] = [Infinity, 0];
   for (let i = from; i + 4 < b.length;) {
     const h = mp3Head(b, i);
     // Se da por buena si detrás viene otra igual; así no se confunde con unos bytes cualesquiera.
@@ -44,6 +48,8 @@ function openMP3(b, from) {
         if (/^(Xing|Info)$/.test(tag(b, x)) || tag(b, i + 36) === 'VBRI') { i += h.size; continue; } // la primera solo lleva la ficha
       }
       at.push(i, h.size);
+      least = Math.min(least, h.size);
+      most = Math.max(most, h.size);
       i += h.size;
       continue;
     }
@@ -51,20 +57,22 @@ function openMP3(b, from) {
     if (++bad > 200000) return null;
     i++;
   }
-  return h0 && at.length > 40 ? { kind: 'mp3', at, hz: h0.hz, spf: h0.one ? 1152 : 576, bad } : null;
+  // seek: si se puede empezar por la mitad y caer justo donde se pide. En los que cambian de calidad a cada momento, el reproductor lo calcula a ojo.
+  return h0 && at.length > 40 ? { kind: 'mp3', at, hz: h0.hz, spf: h0.one ? 1152 : 576, bad, seek: most - least < 2 } : null;
 }
 
 // Dónde está el volumen de cada trozo: siempre en el mismo sitio de la cabecera, dos veces por trama y por canal.
 function gainsMP3(b, { at }) {
   const out = [];
+  const of = []; // de qué trama es cada uno
   for (let n = 0; n < at.length; n += 2) {
     const h = mp3Head(b, at[n]);
     const chans = h.mono ? 1 : 2;
     const each = h.one ? 59 : 63;
     const first = (at[n] + 4 + (h.crc ? 2 : 0)) * 8 + (h.one ? (h.mono ? 18 : 20) : (h.mono ? 9 : 10));
-    for (let k = 0; k < chans * (h.one ? 2 : 1); k++) out.push(first + k * each + 21);
+    for (let k = 0; k < chans * (h.one ? 2 : 1); k++) { out.push(first + k * each + 21); of.push(n / 2); }
   }
-  return { at: out };
+  return { at: out, of };
 }
 // Las tramas con suma de comprobación llevan también la del volumen: se vuelve a calcular.
 function fixCRC(b, { at }) {
@@ -99,7 +107,7 @@ function openADTS(b, from) {
     at.push(i + 7, size - 7);
     i += size;
   }
-  return head && at.length > 40 ? { kind: 'aac', at, ...head, hz: AAC_HZ[head.rate], spf: 1024 } : null;
+  return head && at.length > 40 ? { kind: 'aac', at, ...head, hz: AAC_HZ[head.rate], spf: 1024, seek: false } : null;
 }
 
 function boxes(b, from, to, cb) {
@@ -215,7 +223,7 @@ function openMP4(b) {
   });
   if (!info || !whole || at.length < 40) return null;
   for (let n = 0; n < at.length; n += 2) if (at[n] + at[n + 1] > b.length) { at.length = n; break; } // descarga cortada: hasta donde llegue
-  return at.length < 40 ? null : { kind: 'aac', at, ...info, hz: AAC_HZ[info.rate], spf: 1024 };
+  return at.length < 40 ? null : { kind: 'aac', at, ...info, hz: AAC_HZ[info.rate], spf: 1024, seek: true };
 }
 
 // ───────────────────────── AAC: dentro de una trama ─────────────────────────
@@ -298,9 +306,11 @@ function tools() {
 
 // Apunta dónde está el volumen de cada canal de cada trama (at) y hasta dónde se puede mover sin salirse de lo que admite la norma (low, high).
 // Cada trama se lee entera y tiene que acabar justo donde acaba: si una sola no cuadra, devuelve null y no se toca nada.
-function gainsAAC(b, { at, rate }) {
+// want: qué tramas hacen falta, si no son todas.
+function gainsAAC(b, { at, rate }, want = null) {
   const { books, near, far, bands: { [BAND_OF[rate]]: [LONG, SHORT] } } = tools();
   const places = [];
+  const of = []; // de qué trama es cada uno
   const low = [];
   const high = [];
   let p = 0;   // por qué bit va
@@ -407,6 +417,7 @@ function gainsAAC(b, { at, rate }) {
     return true;
   };
   for (let n = 0; n < at.length; n += 2) {
+    if (want && !want(n / 2)) continue;
     p = at[n] * 8;
     end = p + at[n + 1] * 8;
     let done = false;
@@ -441,8 +452,9 @@ function gainsAAC(b, { at, rate }) {
     if (!done || p > end) return null;
     p = (p + 7) & ~7;
     for (; p < end; p += 8) if (b[p >> 3]) return null; // solo puede quedar relleno
+    while (of.length < places.length) of.push(n / 2);
   }
-  return { at: places, low, high };
+  return { at: places, of, low, high };
 }
 
 // ───────────────────────── Lo que usa la app ─────────────────────────
@@ -456,12 +468,28 @@ export function open(b) {
   return openADTS(b, from) || openMP3(b, from);
 }
 
-// Sube o baja el volumen de toda la canción, ahí mismo. Devuelve si se ha podido; si no, no ha cambiado nada.
-export function turn(b, steps, x = open(b)) {
-  if (!x || !steps) return false;
-  const g = x.kind === 'aac' ? gainsAAC(b, x) : gainsMP3(b, x);
+// Cuántos pasos menos en cada momento para que la música suba poco a poco (up: de qué segundo a cuál) o baje (down). La curva es una S: empieza y
+// acaba sin que se note.
+const HUSH = -40; // sesenta decibelios menos: ya no se oye
+function slope(up, down) {
+  const s = (t, [a, z]) => 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, (t - a) / (z - a))));
+  return (t) => {
+    const k = (up ? s(t, up) : 1) * (down ? 1 - s(t, down) : 1);
+    return k > 0.001 ? Math.max(HUSH, Math.round((20 * Math.log10(k)) / STEP)) : HUSH;
+  };
+}
+
+// Sube o baja el volumen de toda la canción, ahí mismo, y le pone la entrada (up) y la salida (down). Devuelve si se ha podido; si no, no ha
+// cambiado nada.
+export function turn(b, all, { up = null, down = null } = {}, x = open(b)) {
+  if (!x || !(all || up || down)) return false;
+  const less = slope(up, down);
+  const each = Array.from({ length: x.at.length / 2 }, (_, k) => all + (up || down ? less(((k + 0.5) * x.spf) / x.hz) : 0));
+  const g = x.kind === 'aac' ? gainsAAC(b, x, all ? null : (k) => each[k]) : gainsMP3(b, x);
   if (!g) return false;
   for (let n = 0; n < g.at.length; n++) {
+    const steps = each[g.of[n]];
+    if (!steps) continue;
     const p = g.at[n];
     const i = p >> 3;
     const r = 8 - (p & 7);
@@ -510,22 +538,41 @@ function m4a({ hz, rate, chans }, sizes, data) {
   return out;
 }
 
-// Unos trozos repartidos por la canción, pegados en un archivo pequeño: para saber lo fuerte que suena no hace falta descifrarla entera.
+// Unas tramas sueltas, pegadas en un archivo pequeño.
+function glue(b, x, list) {
+  const sizes = list.map((k) => x.at[k * 2 + 1]);
+  const data = new Uint8Array(sizes.reduce((a, v) => a + v, 0));
+  let p = 0;
+  for (const k of list) { const at = x.at[k * 2]; const size = x.at[k * 2 + 1]; data.set(b.subarray(at, at + size), p); p += size; }
+  return { data: (x.kind === 'aac' ? m4a(x, sizes, data) : data).buffer, hz: x.hz, secs: (list.length * x.spf) / x.hz };
+}
+const leadOf = (x) => (x.kind === 'mp3' ? 8 : 2); // las primeras tramas de un trozo no valen: les falta lo que iba antes
+
+// Unos trozos repartidos por la canción: para saber lo fuerte que suena no hace falta descifrarla entera.
 // Devuelve { data, hz, secs, parts, lead } o null si es corta: entonces, mejor entera.
 // parts: cuántos trozos iguales lleva. secs: lo que dura todo. lead: lo que no vale al principio de cada uno, porque le falta lo que iba antes.
 export function sampler(b, x = open(b), { parts = 14, each = 2.6 } = {}) {
   if (!x) return null;
   const count = x.at.length / 2;
-  const lead = x.kind === 'mp3' ? 8 : 2;
+  const lead = leadOf(x);
   const n = Math.round((each * x.hz) / x.spf) + lead;
   if (count < n * parts * 1.3) return null;
   const list = Array.from({ length: parts }, (_, k) => Math.floor((count - n) * (0.02 + (0.95 * k) / (parts - 1)))).flatMap((f) => Array.from({ length: n }, (_, i) => f + i));
-  const sizes = list.map((k) => x.at[k * 2 + 1]);
-  let data = new Uint8Array(sizes.reduce((a, v) => a + v, 0));
-  let p = 0;
-  for (const k of list) { const at = x.at[k * 2]; const size = x.at[k * 2 + 1]; data.set(b.subarray(at, at + size), p); p += size; }
-  if (x.kind === 'aac') data = m4a(x, sizes, data);
-  return { data: data.buffer, hz: x.hz, secs: (list.length * x.spf) / x.hz, parts, lead: (lead * x.spf) / x.hz };
+  return { ...glue(b, x, list), parts, lead: (lead * x.spf) / x.hz };
+}
+
+// El principio y el final, pegados, para ver dónde empieza y dónde acaba de verdad la música (edges).
+// cut: dónde se juntan. from: qué segundo de la canción es ese. long: lo que dura entera.
+export function tips(b, x = open(b), { head = 12, tail = 24 } = {}) {
+  if (!x) return null;
+  const count = x.at.length / 2;
+  const lead = leadOf(x);
+  const per = x.hz / x.spf;
+  const n1 = Math.round(head * per);
+  const n2 = Math.round(tail * per) + lead;
+  if (count < (n1 + n2) * 1.2) return null;
+  const list = Array.from({ length: n1 + n2 }, (_, i) => (i < n1 ? i : count - n1 - n2 + i));
+  return { ...glue(b, x, list), cut: n1 / per, from: (count - n2) / per, lead: lead / per, long: count / per };
 }
 
 // Lo fuerte que suena un sonido ya descifrado. chans: sus canales. Si son trozos pegados, lo que dice sampler: no se mide donde se juntan.
@@ -579,20 +626,42 @@ export function loudness(chans, hz, { parts = 1, secs = 0, lead = 0 } = {}) {
   return { l: Math.round((-0.691 + 10 * Math.log10(mean(kept))) * 10) / 10, p: Math.round(20 * Math.log10(peak || 1e-9) * 10) / 10 };
 }
 
+// Dónde empieza (a) y dónde acaba (b) de verdad una canción que suena a l, en segundos. chans: el sonido entero o, con lo que dice tips, sus dos
+// puntas. Al principio solo se salta el silencio; al final, también lo que ya casi no se oye: muchas acaban apagándose poco a poco.
+export function edges(chans, hz, l, { cut = 0, from = 0, lead = 0, long = chans[0].length / hz } = {}) {
+  const hop = Math.round(hz / 20); // de cinco en cinco centésimas
+  const cells = Array(Math.floor(chans[0].length / hop)).fill(0);
+  for (const x of chans) for (let c = 0; c < cells.length; c++) { let sum = 0; for (let i = c * hop, z = i + hop; i < z; i++) sum += x[i] * x[i]; cells[c] += (sum * (chans.length === 1 ? 2 : 1)) / hop; }
+  const over = (db) => { const min = 10 ** ((db + 0.691) / 10); return (v) => v > min; };
+  const [starts, lasts] = [over(Math.max(-58, l - 45)), over(Math.max(-55, l - 26))];
+  const when = (c) => (c * hop) / hz;
+  const headEnd = cut ? cut - 0.1 : long;
+  let a = cells.findIndex((v, c) => starts(v) && when(c) < headEnd);
+  a = a < 0 ? headEnd : when(a) - 0.06;
+  let z = cells.length - 1;
+  const tailFrom = cut ? cut + lead + 0.1 : 0;
+  while (z > 0 && !lasts(cells[z]) && when(z) > tailFrom) z--;
+  const b = Math.min(long, (cut ? from - cut : 0) + when(z + 1) + 0.25);
+  const cs = (v) => Math.round(v * 100) / 100;
+  return b - a > 5 ? { a: a < 0.3 ? 0 : cs(a), b: cs(b) } : { a: 0, b: cs(long) };
+}
+
 // Lo que hace el otro hilo (bg-worker.js) o, si no los hay, la propia página. give: lo que se entrega en vez de copiarlo.
 export const JOBS = {
-  // Los trozos que hay que descifrar para medir una canción. can: si se le puede cambiar el volumen.
+  // Los trozos que hay que descifrar para medir una canción. can: si se le puede cambiar el volumen. seek: si se puede empezar por la mitad.
   async parts({ blob }) {
     const b = new Uint8Array(await blob.arrayBuffer());
     const x = open(b);
     const can = !!x && (x.kind === 'mp3' || !!gainsAAC(b, { ...x, at: x.at.slice(0, 160) }));
-    const sample = can ? sampler(b, x) : null;
-    return { can, sample, give: sample ? [sample.data] : [] };
+    const [sample, ends] = can ? [sampler(b, x), tips(b, x)] : [];
+    return { can, seek: !!x?.seek, sample, ends, give: [sample, ends].filter(Boolean).map((s) => s.data) };
   },
-  loud: ({ chans, hz, sample }) => ({ lv: loudness(chans, hz, sample || {}) }),
-  // La copia con el volumen cambiado, o null si no se puede.
-  async turn({ blob, steps }) {
+  // Lo fuerte que suena y, si se le da la canción entera, también dónde empieza y dónde acaba.
+  loud({ chans, hz, sample }) { const lv = loudness(chans, hz, sample || {}); return { lv: lv && !sample ? { ...lv, ...edges(chans, hz, lv.l) } : lv }; },
+  edges: ({ chans, hz, l, ends }) => ({ ed: edges(chans, hz, l, ends) }),
+  // La copia con el volumen cambiado, la entrada y la salida, o null si no se puede.
+  async turn({ blob, steps, up, down }) {
     const data = await blob.arrayBuffer();
-    return turn(new Uint8Array(data), steps) ? { data, give: [data] } : { data: null };
+    return turn(new Uint8Array(data), steps, { up, down }) ? { data, give: [data] } : { data: null };
   },
 };

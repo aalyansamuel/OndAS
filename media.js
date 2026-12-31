@@ -176,6 +176,16 @@ async function loadPhoto(blob) {
   } catch { return createImageBitmap(blob); } finally { setTimeout(() => URL.revokeObjectURL(url), 4000); }
 }
 
+// Tu foto, ya recortada en cuadrado y pequeña. x, y: por dónde (de 0 a 100); z: cuánto se ha acercado.
+export async function cutFace(blob, { x, y, z = 1 }) {
+  const src = await loadPhoto(blob);
+  const [w, h] = [src.naturalWidth || src.width, src.naturalHeight || src.height];
+  const side = Math.min(w, h) / (z || 1);
+  const c = scaled(src, 216, [((1 - side / w) * x) / 100, ((1 - side / h) * y) / 100, side / w, side / h]);
+  src.close?.();
+  return c.toDataURL('image/jpeg', 0.88);
+}
+
 export async function makePhoto(blob, wall = false) {
   const src = await loadPhoto(blob);
   const big = scaled(src, wall ? 1800 : 1300);
@@ -183,7 +193,7 @@ export async function makePhoto(blob, wall = false) {
   const medium = scaled(big, 720);
   const small = scaled(medium, 220);
   const [full, mid, thumb, soft] = await Promise.all([jpeg(big, 0.84), jpeg(medium, 0.82), jpeg(small, 0.8), wall ? softCopy(medium) : null]);
-  return { full, mid, thumb: new Uint8Array(await thumb.arrayBuffer()), color: dominantColor(small), ...(soft ? { soft } : {}) };
+  return { full, mid, thumb: new Uint8Array(await thumb.arrayBuffer()), color: dominantColor(small), ratio: big.width / big.height, ...(soft ? { soft } : {}) };
 }
 
 // Tres pasadas de media corrida, por filas y por columnas, sobre una copia pequeña: al ampliarla queda un desenfoque limpio.

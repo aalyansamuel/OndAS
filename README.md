@@ -5,24 +5,27 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 ## Qué hace
 
 - **Tipos de música**: Onda pone sola cada canción con las de su tipo (reguetón, pop, phonk, rock, anime…). Mira [Tipos de música](#tipos-de-música).
-- **Inicio a tu gusto**: te saluda por tu nombre, con el saludo, la letra y el color que elijas. Debajo, los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, tus mezclas del día, las escuchadas hace poco y las que más escuchas, **por veces o por minutos**. Los apartados se pliegan, y en **Personalizar Inicio** eliges cuáles se ven y en qué orden.
+- **Inicio a tu gusto**: te saluda por tu nombre, con tu foto y con el saludo, la letra y el color que elijas. Debajo, los tipos en un mosaico donde cada uno ocupa según las canciones que tiene, tus mezclas del día, las escuchadas hace poco y las que más escuchas, **por veces o por minutos**. Los apartados se pliegan, y en **Personalizar Inicio** eliges cuáles se ven y en qué orden.
 - **Mezclas para ti**: listas que Onda hace cada día con tus canciones: movidas, tranquilas, las que aún no has escuchado… Mira [Mezclas para ti](#mezclas-para-ti).
 - **Tu resumen**: tus minutos, canciones, artistas y tipos de música de cada mes y de cada año. Mira [Tu resumen](#tu-resumen).
 - **A tu gusto**: un fondo para toda la app, con nueve degradados a los que puedes cambiar los colores, los de tu música o una foto tuya, y los textos, botones y barras a juego. También tus fotos de portada en cada tipo de música o lista. Mira [Hacerla tuya](#hacerla-tuya).
 - **Biblioteca**: tipos, canciones, artistas, álbumes y listas. Los artistas y álbumes con una sola canción van aparte para que no tapen a los demás. Lee automáticamente el título, artista, álbum y carátula de los archivos (MP3, M4A/AAC, FLAC, OGG/Opus, WAV) y quita a las carátulas las franjas negras de los vídeos.
 - **Reproductor tipo Spotify**: cola, reproducir a continuación, aleatorio, repetir, favoritas, lo más escuchado, controles en la pantalla de bloqueo y en los auriculares.
 - **El mismo volumen en todas**: cada disco se graba más fuerte o más flojo, y Onda los iguala para que no tengas que ir tocando el volumen. Mira [El mismo volumen](#el-mismo-volumen).
+- **Paso suave entre canciones**: sin silencios, bajando una poco a poco y subiendo la siguiente. Mira [De una canción a otra](#de-una-canción-a-otra).
 - **Letras**:
   1. Si el archivo ya trae la letra, se usa esa.
   2. Si no, se busca sola en internet, en [LRCLIB](https://lrclib.net) (letras sincronizadas gratuitas) y lyrics.ovh. Entiende títulos como «The Anthem - Pitbull feat, Lil Jon (Official Video)», aunque el artista del archivo sea el nombre de un canal.
   3. Si tampoco está, la puedes **generar con IA** (Whisper) en el propio móvil, o escribirla o pegarla tú.
   Las que faltan se buscan **en segundo plano** cada vez que abres la app, siguiendo por donde iba.
 - **Letras a tiempo**: Onda escucha cada canción en el propio dispositivo y pone cada palabra en el momento en que se canta, aunque la letra sea de otra versión o venga sin tiempos. Mira [A tiempo con la voz](#a-tiempo-con-la-voz).
+- **Repaso rápido de letras**: de las que Onda no está segura, suena un trozo y dices si la letra está bien o prefieres otra. Mira [Repasar las dudosas](#repasar-las-dudosas).
 - **Cinco formatos de letra**: la canción entera por estrofas que se va marcando, karaoke, clásica, foco y elegante. Con tamaño, tipo de letra, color y fondo (portada, negro o blanco) a tu gusto, y a pantalla completa.
 - **También en horizontal**: al girar el móvil, la portada o la letra quedan a la izquierda y los botones a la derecha. La letra a pantalla completa ocupa todo el ancho.
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Encuentra lo que buscas **aunque lo escribas mal** («vad buny», «dadi yanki») y recuerda tus últimas búsquedas. Sin escribir nada, un tablero de colores con los artistas que más escuchas, las que no has escuchado, las aceleradas, los remixes, cada idioma y todos los tipos.
 - **Buscar dentro de un álbum**, de un artista, de una lista, de un tipo de música o de una mezcla: con la lupa de arriba. Al tocar una canción suena desde ahí y siguen las demás.
+- **Elegir varias canciones** a la vez para añadirlas a una lista, pasarlas de una a otra, ponerlas en la cola o borrarlas. Mira [Elegir varias canciones](#elegir-varias-canciones).
 - **Canciones repetidas**: encuentra las que tienes guardadas más de una vez, aunque se llamen distinto, y te deja quitar las copias sin perder lo escuchado. Mira [Canciones repetidas](#canciones-repetidas).
 - **Copia de seguridad** de listas, favoritas, letras, tu nombre, tus fotos, tu resumen y los tipos que hayas elegido tú, en un archivo JSON.
 - **Fluida con bibliotecas grandes**: solo se dibujan las canciones que se ven, y las importaciones, las carátulas y la lectura de las letras trabajan en segundo plano. La memoria se suelta en cuanto deja de hacer falta.
@@ -37,6 +40,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 | Deslizar el reproductor o una hoja hacia abajo | Lo cierra. Los menús pequeños se cierran tocando fuera. |
 | Arrastrar por la barra de progreso | Avanza o retrocede. No hace falta acertar en el punto. |
 | Mantener pulsada una canción, un álbum, un artista, un tipo de música o una lista | Abre su menú (en el ordenador, clic derecho). |
+| Eligiendo canciones, arrastrar por los círculos | Marca o quita todas las que haya entre medias. Cerca del borde, la lista avanza sola. |
 | Deslizar de lado | Pasa de Inicio a Buscar y a Biblioteca. Las dos pantallas van con el dedo. |
 | Deslizar de lado en Biblioteca | Pasa de Tipos a Canciones, Artistas, Álbumes y Listas. |
 | Deslizar hacia la derecha dentro de un tipo, un álbum, un artista, una lista o Ajustes | Vuelve atrás. No hace falta empezar en el borde. |
@@ -65,7 +69,8 @@ En los iPhone con pantalla de 120 Hz, iOS suele limitar las apps web a unos 60 f
 
 | Qué | Dónde |
 |---|---|
-| **Tu nombre** y cómo te saluda Onda | Onda lo pregunta la primera vez. Después, toca el saludo de **Inicio**, o entra en **Ajustes** (es lo primero) o en **Personalizar Inicio**. Eliges el saludo (según la hora, Hola, ¿Qué tal?, solo el nombre o uno tuyo), la letra y el color del nombre. Se ve al momento. Si lo dejas vacío, saluda sin nombre. |
+| **Tu nombre** y cómo te saluda Onda | Onda lo pregunta la primera vez. Después, toca el saludo de **Inicio**, o entra en **Ajustes** (es lo primero) o en **Personalizar Inicio**. Eliges el saludo (según la hora, Hola, ¿Qué tal?, solo el nombre o uno tuyo), la letra y el color del nombre. Se ve al momento, también en **Mezclas para…** y en tu resumen. Si lo dejas vacío, saluda sin nombre. |
+| **Tu foto** | En el mismo sitio, toca el círculo que hay junto a tu nombre. Se mueve con un dedo y se acerca con dos, o con la barra. Sale junto al saludo, en Ajustes y en tu resumen. |
 | **Una foto en un tipo de música** | Mantén pulsado el tipo y elige **Poner una foto**, o ábrelo y toca el icono de la foto, arriba. Sin foto se queda con su color y su onda. |
 | **Una foto en una lista** | Ábrela y toca **⋯ › Poner una foto**. |
 | **El fondo de toda la app** | **Ajustes › Apariencia › Fondo de la app**, o **Personalizar Inicio › Fondo**. |
@@ -80,7 +85,7 @@ Cada degradado es una lista de tres o cuatro colores hexadecimales, y **los pued
 
 En **Cuánto se ve** hay tres niveles: Poco, Normal y Mucho. Los textos, los botones, las barras y los menús cogen el tono del fondo y siguen siendo legibles, también con apariencia Clara y con los colores que pongas tú: ningún fondo puede llevar tanta luz (o tan poca, en Clara) que tape lo escrito. **También en el reproductor** lo lleva a la pantalla de la canción; si no, esa va con los colores de la portada.
 
-Al elegir una foto puedes arrastrarla para encuadrarla. Se guarda una copia reducida dentro de Onda; la original no se toca. Las fotos y el nombre no salen del dispositivo, salvo en la copia de seguridad que exportes tú.
+Al elegir una foto puedes arrastrarla para encuadrarla. Se guarda una copia reducida dentro de Onda; la original no se toca. Las fotos (la tuya también) y el nombre no salen del dispositivo, salvo en la copia de seguridad que exportes tú.
 
 ## Publicarla en GitHub Pages
 
@@ -171,10 +176,35 @@ Onda mide lo fuerte que suena cada canción, como hacen la radio y Spotify, y la
 - Una canción grabada muy floja se sube solo hasta donde no distorsiona, así que puede quedarse un poco por debajo de las demás.
 - En el iPhone valen los MP3 y los M4A/AAC normales. Los FLAC, WAV, Apple Lossless y HE-AAC suenan como están. Ajustes dice cuántas son.
 
+## De una canción a otra
+
+Con **Ajustes › Sonido › Paso suave entre canciones**, la música baja poco a poco al final de cada canción y sube al empezar la siguiente. Onda mira dónde empieza y dónde acaba de verdad cada una, así que se salta los silencios de las puntas y los finales que ya casi no se oyen.
+
+- Hay tres duraciones: **Corto** (2 segundos), **Normal** (4) y **Largo** (8).
+- Un álbum puesto en su orden suena tal cual, porque muchos enlazan una canción con otra. En aleatorio sí lleva el paso suave.
+- Las dos canciones no llegan a sonar a la vez: baja una y entra la otra. En el móvil, una web no puede mezclar dos canciones con la pantalla bloqueada.
+- Vale para los MP3 y los M4A/AAC normales, sin volver a comprimirlos. Los de otro formato (FLAC, WAV…) no suben ni bajan: en Android y en el ordenador se saltan sus silencios, y en el iPhone suenan enteros.
+- Tus archivos no cambian: suena una copia.
+
+## Elegir varias canciones
+
+Toca **Elegir**, encima de las canciones de **Biblioteca** o de un tipo de música. En un álbum, un artista o una lista: **⋯ › Elegir canciones**. También desde el menú de cualquier canción: **Elegir varias**.
+
+Toca las que quieras, o arrastra el dedo por los círculos para marcar muchas seguidas. **Todas** marca las que hay en la pantalla; si has buscado algo, solo las que han salido. Abajo está lo que se puede hacer con ellas:
+
+| Botón | Qué hace |
+|---|---|
+| **Lista** | Las añade a una lista, o a una nueva. Si ya estás en una lista, **Quitarlas de «…»** las pasa de una a otra. |
+| **Cola** | Las reproduce ahora, a continuación o al final de la cola. |
+| **Favoritas** | Les pone el corazón, o se lo quita si todas lo tenían. |
+| **Tipo** | Cambia su tipo de música. |
+| **Borrar** o **Quitar** | Las borra de la biblioteca, preguntando antes. En una lista, también puedes solo quitarlas de ella, y se puede deshacer. |
+
 ## Mezclas para ti
 
 En **Inicio**, entre cinco y nueve listas de unas 30 canciones, hechas con lo que tienes: **Para hoy**, **Arriba**, **Con calma**, **Por descubrir** (las que aún no has escuchado), **De madrugada**, **Melancolía**, **Cuánto tiempo** (las que escuchabas mucho y llevan un mes sin sonar) y una o dos de los artistas que más pones con canciones parecidas.
 
+- Si has puesto tu nombre, el apartado lo lleva: «Mezclas para Ana».
 - Son las mismas todo el día y cambian a las cuatro de la mañana. Con **Hacer otras** salen distintas al momento.
 - Mezclan canciones que te sabes con otras que apenas han sonado, sin repetir artista seguido ni dos versiones de la misma.
 - Para saber si una canción es movida o tranquila, Onda la escucha en el propio dispositivo, hasta 30 cada vez que abres la app y cuando ha terminado con las letras. Mientras no la haya escuchado, se guía por su tipo de música y su versión, así que las primeras semanas van afinando.
@@ -291,6 +321,18 @@ Lo que oye de cada canción se guarda (unos 40 KB). Así, al cambiar la letra o 
 
 Medido con 79 canciones de licencia libre en español, inglés, francés y alemán: si la letra es de la misma versión, el 98 % de las líneas entra a menos de medio segundo de cuando se canta. También funciona en portugués, italiano, catalán, ruso y coreano, menos probados. En otros alfabetos la letra se queda como viene. Las canciones de más de 9 minutos no se ajustan.
 
+### Repasar las dudosas
+
+En **Ajustes › Letras por repasar › Empezar**, Onda pone una detrás de otra las canciones de las que no está segura, desde donde empieza a cantarse, con su letra delante:
+
+- **Está bien**: Onda deja de dudar de ella y ya no la cambia.
+- **Buscar otra**: enseña letras de canciones que se llaman parecido, primero las que mejor encajan con lo que se canta. **Esta sí** se queda con la que ves; **Otra** pasa a la siguiente.
+- **No tiene letra**: para las instrumentales. **Saltar** la deja para otro día.
+
+Lo que suena en el repaso no cuenta como escuchado. Se puede dejar a medias: al cerrar vuelve lo que tenías puesto, y las que falten siguen ahí. Si la letra de una canción suelta está bien, también se puede decir en **⋯ › Opciones de la letra › La letra está bien**.
+
+### Si no te convence
+
 Si alguna no te convence: **⋯ › Opciones de la letra › Buscar otra letra**, o **Cuadrar con la música** para hacerlo a mano. Si todas van un poco tarde o pronto, por ejemplo con auriculares Bluetooth, corrígelo de una vez en **Estilo de la letra › A tiempo**.
 
 ### Formatos
@@ -344,7 +386,7 @@ En **Ajustes › Qué IA usar** hay tres:
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-3.1.0`; por ejemplo, pásalo a `onda-3.1.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-3.2.0`; por ejemplo, pásalo a `onda-3.2.1`).
 
 ### Qué hay en cada archivo
 
@@ -357,7 +399,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `lyrics.js`, `names.js` | Buscan la letra en internet a partir del nombre de la canción. |
 | `genres.js` | Los tipos de música: nombres, colores y ondas. |
 | `walls.js` | Los fondos: la paleta de cada uno y el dibujo que la reparte. |
-| `level.js` | Mide lo fuerte que suena cada canción y la pone a la altura de las demás. |
+| `level.js` | Mide lo fuerte que suena cada canción y dónde empieza y acaba, la pone a la altura de las demás y hace el paso suave. |
 | `mixes.js` | Hace las mezclas del día. |
 | `log.js` | El diario de lo que se escucha, para Tu resumen. |
 | `twins.js`, `find.js` | Encuentran las canciones repetidas y lo que se busca aunque esté mal escrito. |
@@ -379,7 +421,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 
 - En iPhone, la reproducción con la pantalla bloqueada funciona, pero es menos fiable que en una app nativa.
 - En iPhone, si añadiste Onda a la pantalla de inicio antes de la 2.3.1, tocarla en el Centro de control puede abrir otra app web. [Se arregla con un icono nuevo](#si-al-tocar-la-canción-en-el-centro-de-control-se-abre-otra-app).
-- El fundido entre canciones no está incluido porque iOS no permite cambiar el volumen desde una web.
+- Dos canciones no pueden sonar a la vez al pasar de una a otra. El [paso suave](#de-una-canción-a-otra) baja una y sube la siguiente.
 - En iPhone, a veces el sistema deja colgados los datos de una web: no se pueden leer o guardar hasta volver a abrirla. Onda lo nota, sigue sonando y enseña un botón para reiniciarse. Si al abrirla dice que está tardando, ciérrala del todo y vuelve a entrar: la música sigue guardada.
 - Algunos formatos dependen del dispositivo (por ejemplo, OGG en versiones antiguas de iOS).
 - Si borras los datos de Safari o Chrome, se borra también la música de la app. Usa la copia de seguridad para conservar listas y letras.
