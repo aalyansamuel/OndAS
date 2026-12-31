@@ -25,6 +25,7 @@ const loadMedia = () => import('./media.js');
 const loadFolder = () => import('./folder.js');
 const loadMove = () => import('./move.js');
 const loadCatalogs = () => import('./catalogs.js');
+const loadShare = () => import('./share.js');
 
 // ═════════════════════════ Utilidades ═════════════════════════
 
@@ -2764,7 +2765,7 @@ if ('mediaSession' in navigator) {
   h('seekto', (d) => { if (d.seekTime != null) seekTo(d.seekTime); });
 }
 
-audio.addEventListener('play', onPlayState);
+audio.addEventListener('play', () => { onPlayState(); sharing?.musicOn(); });
 audio.addEventListener('pause', () => { onPlayState(); if (!switching) saveQueue(); });
 audio.addEventListener('playing', () => { errorStreak = 0; updatePositionState(); });
 audio.addEventListener('loadedmetadata', () => {
@@ -4071,7 +4072,7 @@ function paintSides() {
   sidesTimer = setTimeout(() => whenIdle(() => {
     if (document.hidden || playerOpen || sheet || pick || hand.on || !S.tracks.size || performance.now() - slide.at < 400) return;
     const i = TABS.indexOf(NAV.tab);
-    const e = [i + 1, i - 1].map((k) => NAV.stacks[TABS[k]]?.at(-1)).find((x) => x && x !== shown && (!x.el || x.stale));
+    const e = [i + 1, i - 1].map((k) => NAV.stacks[TABS[k]]?.slice(-1)[0]).find((x) => x && x !== shown && (!x.el || x.stale));
     if (!e) return;
     const mine = listScope;
     paintPage(e);
@@ -6047,7 +6048,7 @@ VIEWS.settings = () => {
     <div class="group" style="margin-top:28px">
       <button class="cell danger" data-act="wipe"><span class="grow">Borrar toda la música</span></button>
     </div>
-    <p class="note" style="margin:16px 32px 8px">Onda 3.2. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
+    <p class="note" style="margin:16px 32px 8px">Onda 3.3. Tus canciones se guardan solo en este dispositivo${st.aiModel === 'cloud' ? ' y, para generar una letra, se envían a Groq' : ' y no se suben a ningún sitio'}. Las letras se buscan por el título y el artista en LRCLIB y lyrics.ovh, y el tipo de música, en Deezer y iTunes.</p>`;
   return { title: 'Ajustes', html };
 };
 
@@ -7267,6 +7268,15 @@ let lyricSheetId = null;
 // Dónde se ha tocado por última vez: de ahí salen los menús.
 const tapped = { el: null, x: 0, y: 0, at: 0 };
 document.addEventListener('pointerdown', (ev) => { Object.assign(tapped, { el: ev.target.closest('button, .row, .kind, .tile, .cell, label, a'), x: ev.clientX, y: ev.clientY, at: performance.now() }); }, { passive: true, capture: true });
+// Al posar el dedo en algo que pone música se abre ya el hilo que prepara la canción (atLevel). Tarda una décima de segundo: cuando el dedo se levanta, está listo.
+const PLAYS = ['play', 'play-all', 'play-mix', 'shuffle-all', 'shuffle-everything', 'q-play', 'next', 'prev'].map((a) => `[data-act="${a}"]`).join();
+let touching = 0; // el toque de ahora. Se esperan dos fotogramas (con un dedo encima, Chrome retrasa los temporizadores): si se ha puesto a deslizar, no hace falta
+document.addEventListener('pointerdown', (ev) => {
+  const now = ++touching;
+  if (!(S.settings.even || softOn()) || !ev.target.closest(PLAYS)) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (touching === now) background().rest(); }));
+}, { passive: true });
+document.addEventListener('pointercancel', () => { touching++; }, { passive: true });
 // Lo que ocupa: un botón pequeño, entero; una fila o una ficha, solo donde está el dedo.
 function tapSpot() {
   const r = tapped.el?.isConnected && performance.now() - tapped.at < 1600 && tapped.el.getBoundingClientRect();
@@ -7294,6 +7304,8 @@ function sheetBox(s, html, pop) {
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
   box.innerHTML = `${pop ? '' : '<div class="grabber"></div>'}<div class="sheet-content">${html}</div>`;
+  const name = $('[data-title], h3, strong, .art + .meta', box); // para quien usa la app con lector de pantalla
+  box.setAttribute('aria-label', name?.dataset.title || name?.textContent.trim() || 'Menú');
   s.back.after(box);
   Object.assign(s, { box, pop, content: $('.sheet-content', box) });
   s.el.classList.toggle('popped', !!pop);
@@ -7542,6 +7554,7 @@ function openTrackMenu(id, listKey) {
     sheetItem('queue', 'Añadir a la cola', 'tm-queue', { id }),
     sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id }),
     sheetItem(t.favorite ? 'heart-fill' : 'heart', t.favorite ? 'Quitar de Favoritas' : 'Añadir a Favoritas', 'tm-fav', { id }),
+    sheetItem('share', 'Compartir', 'tm-share', { id }),
     albumKey && S.albums.has(albumKey) ? sheetItem('disc', 'Ir al álbum', 'tm-album', { key: albumKey }) : '',
     t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryOf(t)) }) : '',
     sheetItem('lyrics', 'Ver la letra', 'tm-lyrics', { id }),
@@ -7853,6 +7866,55 @@ async function lyricsOptions(id = P.cur) {
     ${synced ? sheetItem('clock', 'Retrasar la letra 0,5 s', 'ly-offset', { id, d: -0.5 }) : ''}
     ${rec ? sheetItem('trash', 'Borrar la letra', 'ly-delete', { id }, 'danger') : ''}
   </div>`, { kind: 'ly-options' });
+}
+
+// ─── Compartir una canción ───
+// La hoja y todo lo que hace están en share.js, que se carga la primera vez. Aquí, lo que le hace falta de la app.
+
+let sharing = null;
+let hushed = false; // la canción se ha parado para que se oiga la muestra del vídeo
+const wallShots = new Map();
+const shareKit = {
+  esc, icon, openSheet, artHTML, hydrate: hydrateNow, segment: (...a) => segment(...a), toast: (...a) => toast(...a),
+  kindOf: (t) => `${fileKind(t)} · ${fmtBytes(t.size || 0)}`,
+  ios: IS_IOS,
+  canShare: (() => { try { return !!navigator.canShare?.({ files: [new File([new Uint8Array(1)], 'a.jpg', { type: 'image/jpeg' })] }); } catch { return false; } })(),
+  saved: () => S.settings.share || {},
+  save(o) { S.settings.share = o; saveSettings(); },
+  artist: artistOf,
+  hue: (t) => hue(t.album || t.title || ''),
+  color: (t) => (t.artId && artColors.get(t.artId)) || `hsl(${hue(t.album || t.title || '')} 45% 40%)`,
+  art: async (t) => { const a = t.artId && await loadArt(t.artId, 'full'); return a ? a.blob('full') : null; },
+  audio: (t) => audioOf(t, { ask: true }),
+  lyrics: (id) => lyricsSoon(id),
+  // A cuánto hay que poner el trozo para que suene como las demás canciones de la app.
+  gain: (t) => (lvDue(t) || t.lv.no ? 1 : 10 ** (Math.min(4, LEVELS.mid[0] - t.lv.l) / 20)),
+  // La letra de los versos es la que se haya elegido para el reproductor.
+  face: {
+    ready: async () => { const o = subsNow(); await faceReady(o); },
+    now() {
+      const o = subsNow();
+      const own = (FONTS.find((f) => f[0] === (o.font || (styleOf(o.style).id === 'elegante' ? 'serif2' : ''))) || FONTS[0])[2];
+      return !own || own.startsWith('var(') ? { weight: 800, caps: o.caps } : { family: own, weight: /Onda /.test(own) && !/rounded/.test(own) ? 400 : 700, caps: o.caps };
+    },
+  },
+  wall() {
+    if (!wallOn()) return null;
+    const { kind } = S.settings.wall;
+    if (kind === 'photo') { const src = wall.in.lastElementChild; const p = S.pics.wall; return src?.naturalWidth ? { src, x: p.x, y: p.y } : null; }
+    const key = `${kind}|${palette(kind).join()}`;
+    if (!wallShots.has(key)) { wallShots.clear(); wallShots.set(key, paintWall(kind, true, { colors: palette(kind) })); }
+    return { src: wallShots.get(key), dark: true };
+  },
+  work: (job, data) => background().call('clip', { job, ...data }).catch(async (e) => { if (e.message !== 'bg') throw e; return (await import('./clip.js')).JOBS[job](data); }),
+  music(on) {
+    if (on) { if (hushed && audio.paused && P.cur) sound(true); hushed = false; } else if (!audio.paused) { hushed = true; sound(false); }
+  },
+};
+async function shareSong(t, more = {}) {
+  if (!t) return;
+  try { sharing ||= await loadShare(); } catch (e) { console.warn(e); toast('Para compartir la primera vez hace falta conexión'); return; }
+  await sharing.openShare(shareKit, t, { ...more, at: P.cur === t.id ? curTime() : null });
 }
 
 // ─── Estilo de la letra ───
@@ -9025,6 +9087,7 @@ const ACTIONS = {
     if (RV.on) return lyricsOptions();
     const albumKey = albumKeyOf(t);
     openSheet(sheetHead(t) + `<div class="sheet-body">
+      ${sheetItem('share', 'Compartir', 'tm-share', { id: t.id })}
       ${sheetItem('list-plus', 'Añadir a una lista', 'tm-playlist', { id: t.id })}
       ${albumKey && S.albums.has(albumKey) ? sheetItem('disc', 'Ir al álbum', 'tm-album', { key: albumKey }) : ''}
       ${t.artist ? sheetItem('person', 'Ir al artista', 'tm-artist', { key: artistKeyOf(primaryOf(t)) }) : ''}
@@ -9194,6 +9257,10 @@ const ACTIONS = {
   async 'tm-next'(el) { await closeSheet(); playNextIds([el.dataset.id]); },
   async 'tm-queue'(el) { await closeSheet(); addToQueue([el.dataset.id]); },
   'tm-playlist'(el) { openPlaylistPicker([el.dataset.id]); },
+  'tm-share'(el) { return shareSong(S.tracks.get(el.dataset.id)); },
+  'share-now'() { const t = curTrack(); if (t && !RV.on) return shareSong(t, { verses: lyricsMode }); },
+  'sh'(el) { return sharing?.act(el); },
+  'sh-mode'(el) { sharing?.mode(el.dataset.v); },
   async 'tm-fav'(el) { await closeSheet(); toggleFavorite(el.dataset.id); },
   async 'tm-album'(el) { await closeSheet(); if (playerOpen) await closePlayer(); go({ v: 'album', key: el.dataset.key }); },
   async 'tm-artist'(el) { await closeSheet(); if (playerOpen) await closePlayer(); if (S.artists.has(el.dataset.key)) go({ v: 'artist', key: el.dataset.key }); },
@@ -9649,6 +9716,7 @@ function startIndex(ev, az) {
 // ═════════════════════════ Arranque ═════════════════════════
 
 // Menú de lo que haya bajo el dedo (pulsación larga) o el ratón (botón derecho).
+const VERSE = '#player .p-lyrics .ly[data-t]:not(.gap)'; // dejando el dedo en un verso, se comparte
 const MENU_FOR = 'html:not(.picking) :is(.page .row.track, .page .tile, .page .row[data-act="open-playlist"], .page [data-act="open-kind"], .pill[data-id])';
 function openMenuFor(el) {
   if (pick) return;
@@ -9786,8 +9854,8 @@ function wireEvents() {
   // Tacto: resaltado al pulsar, pulsación larga, ordenar arrastrando e índice alfabético.
   pressFeedback(document, {
     selector: '.row, .tile, h1.hello, .me-pic, .mix, .mix-play, .cell.action, .cell.danger, .cell.pick, .sheet-item, .kind, .pill, .tip, .quiet, .sec-head button, .sec-foot button, .toolbar button, .section-head button, .btn, .icon-btn, .chip, .find, .p-play, .rv-btn, .seg button, #tabs button, #picks button, .mini-open, .subs-tile, .w-opt, .swatch, .ly',
-    longSelector: MENU_FOR,
-    onLongPress: openMenuFor,
+    longSelector: `${MENU_FOR}, ${VERSE}`,
+    onLongPress: (el) => { if (!el.matches(VERSE)) openMenuFor(el); else if (!RV.on && !lySync && curTrack()) shareSong(curTrack(), { from: Number(el.dataset.t) }); },
   });
   document.addEventListener('contextmenu', (ev) => {
     const el = ev.target.closest(MENU_FOR);

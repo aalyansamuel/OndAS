@@ -9,7 +9,6 @@
 // Con ese mismo número se baja la música poco a poco al final de la canción y se sube al principio de la siguiente (turn), y para no esperar en
 // silencio se mira dónde empieza y dónde acaba de verdad cada una (edges).
 
-const u16 = (b, o) => (b[o] << 8) | b[o + 1];
 const u24 = (b, o) => (b[o] << 16) | (b[o + 1] << 8) | b[o + 2];
 const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
 const tag = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
@@ -92,7 +91,7 @@ function fixCRC(b, { at }) {
 
 // ───────────────────────── AAC: dónde están las tramas ─────────────────────────
 
-const AAC_HZ = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+export const AAC_HZ = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
 
 function openADTS(b, from) {
   const at = [];
@@ -232,7 +231,7 @@ function openMP4(b) {
 
 // Los códigos de la norma (ISO 14496-3), ordenados: cuántos hay de cada largo y, en los que llevan detrás el signo de cada valor, cuántos valores
 // no son cero en cada uno. En la última se suma tres por cada valor que lleva una cola aparte.
-const BOOKS = [
+export const BOOKS = [
   ['1:1 5:8 7:24 9:24 10:8 11:16'],
   ['3:1 4:1 5:7 6:24 7:15 8:19 9:14'],
   ['1:1 4:4 5:2 6:6 7:3 8:5 9:15 10:15 11:8 12:9 13:3 14:3 15:5 16:2', '011112222232343311223232331221224334323244332333223243344233333344442233434443233'],
@@ -246,7 +245,7 @@ const BOOKS = [
   ['4:2 5:6 6:7 7:16 8:59 9:55 10:95 11:43 12:6', '0281122222212122222221122222222222222255555251215255552222255225552252555252255222155222212552252522222225221222222122222222222222122222222222422222242122222222222222222222222222222212222222222222222221222222222222222222222222222112222222222222222222222222212212122212222211222212212112112'],
 ];
 // Lo que cambia el volumen de una franja a otra: los códigos y lo que dice cada uno.
-const DELTAS = ['1:1 3:1 4:3 5:2 6:4 7:3 8:5 9:4 10:6 11:6 12:6 13:5 14:8 15:4 16:7 17:3 18:7 19:46', [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, 6, -6, 7, -7, 8, -8, 9, -9, 10, -10, -11, 11, 12, -12, 13, -13, 14, -14, 16, 15, 17, 18, -15, -17, -16, 19, -18, -19, 20, -20, 21,
+export const DELTAS = ['1:1 3:1 4:3 5:2 6:4 7:3 8:5 9:4 10:6 11:6 12:6 13:5 14:8 15:4 16:7 17:3 18:7 19:46', [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, 6, -6, 7, -7, 8, -8, 9, -9, 10, -10, -11, 11, 12, -12, 13, -13, 14, -14, 16, 15, 17, 18, -15, -17, -16, 19, -18, -19, 20, -20, 21,
   -21, 22, -22, 23, -23, -25, 25, -27, -24, -26, 24, -28, 27, 29, -30, -29, 26, -31, -34, -33, -32, -36, 28, -35, -38, -37, 30, -39, -41, -57, -59, -58, -60, 38, 39, 40, 41, 42, 57, 37, 31, 32, 33, 34, 35, 36, 44, 51, 52, 53, 54, 55, 56, 50, 45,
   46, 47, 48, 49, 58, -54, -52, -51, -50, -55, 43, 60, 59, -56, -53, -45, -44, -42, -40, -43, -49, -48, -46, -47]];
 // Lo que mide cada franja de sonido (y cuántas seguidas miden lo mismo), según las muestras por segundo: en las tramas normales y en las cortas.
@@ -261,10 +260,13 @@ const BANDS = {
 };
 const BAND_OF = [96, 96, 64, 48, 48, 32, 24, 24, 16, 16, 16, 8];
 
+export const spell = (s) => s.split(' ').flatMap((x) => { const [len, n] = x.split(':').map(Number); return Array(n).fill(len); });
+const edgesOf = (s) => { const out = [0]; for (const x of s.split(' ')) { const [w, n = 1] = x.split('x').map(Number); for (let i = 0; i < n; i++) out.push(out[out.length - 1] + w); } return out; };
+export const bandsFor = (rate) => edgesOf(BANDS[BAND_OF[rate]][0]); // dónde empieza cada franja de una trama normal
+
 let kit = null;
 function tools() {
   if (kit) return kit;
-  const spell = (s) => s.split(' ').flatMap((x) => { const [len, n] = x.split(':').map(Number); return Array(n).fill(len); });
   // Se entra con los bits que vienen y sale cuánto hay que saltar (t): el código con sus signos y, por encima de 255, cuántas colas lleva. Y para ir más
   // deprisa, lo mismo de varios de una vez (many): los que caben enteros en doce bits, cuánto ocupan todos y, por encima de 255, cuántos son.
   const books = BOOKS.map(([lens, more = ''], b) => {
@@ -299,8 +301,7 @@ function tools() {
     else if (far[far.length - 1]?.[0] === len) far[far.length - 1][2]++;
     else far.push([len, code, 1, i]);
   });
-  const edges = (s) => { const out = [0]; for (const x of s.split(' ')) { const [w, n = 1] = x.split('x').map(Number); for (let i = 0; i < n; i++) out.push(out[out.length - 1] + w); } return out; };
-  const bands = Object.fromEntries(Object.entries(BANDS).map(([hz, l]) => [hz, l.map(edges)]));
+  const bands = Object.fromEntries(Object.entries(BANDS).map(([hz, l]) => [hz, l.map(edgesOf)]));
   return (kit = { books, near, far, bands });
 }
 
@@ -539,14 +540,14 @@ function m4a({ hz, rate, chans }, sizes, data) {
 }
 
 // Unas tramas sueltas, pegadas en un archivo pequeño.
-function glue(b, x, list) {
+export function glue(b, x, list) {
   const sizes = list.map((k) => x.at[k * 2 + 1]);
   const data = new Uint8Array(sizes.reduce((a, v) => a + v, 0));
   let p = 0;
   for (const k of list) { const at = x.at[k * 2]; const size = x.at[k * 2 + 1]; data.set(b.subarray(at, at + size), p); p += size; }
   return { data: (x.kind === 'aac' ? m4a(x, sizes, data) : data).buffer, hz: x.hz, secs: (list.length * x.spf) / x.hz };
 }
-const leadOf = (x) => (x.kind === 'mp3' ? 8 : 2); // las primeras tramas de un trozo no valen: les falta lo que iba antes
+export const leadOf = (x) => (x.kind === 'mp3' ? 8 : 2); // las primeras tramas de un trozo no valen: les falta lo que iba antes
 
 // Unos trozos repartidos por la canción: para saber lo fuerte que suena no hace falta descifrarla entera.
 // Devuelve { data, hz, secs, parts, lead } o null si es corta: entonces, mejor entera.

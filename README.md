@@ -25,6 +25,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 - **Títulos y artistas en su sitio**: al encontrar la letra se sabe qué canción es. En **Ajustes › Arreglar títulos y artistas** cambias de una vez los nombres de vídeos y canales por los de verdad («The Anthem (feat. Lil Jon)», de Pitbull). Se puede deshacer.
 - **Búsqueda** por título, artista, álbum, tipo y también por frases de la letra. Encuentra lo que buscas **aunque lo escribas mal** («vad buny», «dadi yanki») y recuerda tus últimas búsquedas. Sin escribir nada, un tablero de colores con los artistas que más escuchas, las que no has escuchado, las aceleradas, los remixes, cada idioma y todos los tipos.
 - **Buscar dentro de un álbum**, de un artista, de una lista, de un tipo de música o de una mezcla: con la lupa de arriba. Al tocar una canción suena desde ahí y siguen las demás.
+- **Compartir una canción** en una imagen, en un vídeo corto con la música y la letra, o la canción entera con su portada y su letra dentro. Mira [Compartir](#compartir).
 - **Elegir varias canciones** a la vez para añadirlas a una lista, pasarlas de una a otra, ponerlas en la cola o borrarlas. Mira [Elegir varias canciones](#elegir-varias-canciones).
 - **Canciones repetidas**: encuentra las que tienes guardadas más de una vez, aunque se llamen distinto, y te deja quitar las copias sin perder lo escuchado. Mira [Canciones repetidas](#canciones-repetidas).
 - **Copia de seguridad** de listas, favoritas, letras, tu nombre, tus fotos, tu resumen y los tipos que hayas elegido tú, en un archivo JSON.
@@ -40,6 +41,7 @@ Reproductor de música personal que se instala como app en el móvil (iPhone y A
 | Deslizar el reproductor o una hoja hacia abajo | Lo cierra. Los menús pequeños se cierran tocando fuera. |
 | Arrastrar por la barra de progreso | Avanza o retrocede. No hace falta acertar en el punto. |
 | Mantener pulsada una canción, un álbum, un artista, un tipo de música o una lista | Abre su menú (en el ordenador, clic derecho). |
+| Mantener pulsado un verso de la letra | [Comparte](#compartir) ese verso y los que le siguen. |
 | Eligiendo canciones, arrastrar por los círculos | Marca o quita todas las que haya entre medias. Cerca del borde, la lista avanza sola. |
 | Deslizar de lado | Pasa de Inicio a Buscar y a Biblioteca. Las dos pantallas van con el dedo. |
 | Deslizar de lado en Biblioteca | Pasa de Tipos a Canciones, Artistas, Álbumes y Listas. |
@@ -199,6 +201,23 @@ Toca las que quieras, o arrastra el dedo por los círculos para marcar muchas se
 | **Favoritas** | Les pone el corazón, o se lo quita si todas lo tenían. |
 | **Tipo** | Cambia su tipo de música. |
 | **Borrar** o **Quitar** | Las borra de la biblioteca, preguntando antes. En una lista, también puedes solo quitarlas de ella, y se puede deshacer. |
+
+## Compartir
+
+En el reproductor, con el botón de compartir, o en el menú de cualquier canción. Si dejas el dedo en un verso de la letra, se abre con ese verso ya puesto.
+
+| | Qué recibe la otra persona |
+|---|---|
+| **Imagen** | Una tarjeta con la portada, el título y la onda de la canción, o con los versos que elijas. |
+| **Vídeo** | La misma tarjeta en movimiento, con la música: con **Letra**, los versos se van llenando a la vez que se cantan; con **Portada**, eliges el trozo arrastrando por la onda. Dura entre 7 y 30 segundos. |
+| **Canción** | El archivo entero, con el nombre «Artista - Título» y con la portada, el artista y la letra dentro. Suena en cualquier reproductor y, si quien la recibe usa Onda, le llega con la letra ya sincronizada. |
+
+- Desliza la tarjeta para cambiar el fondo: **Portada**, **Color**, **Onda**, **Papel** o **Noche**. Los colores salen de la portada. Si le has puesto un fondo a la app, también está.
+- **Versos** elige cuáles: hasta seis seguidos. Llevan el tipo de letra que tengas puesto en el reproductor.
+- **Historia** hace la tarjeta alta, para los estados de WhatsApp o las historias de Instagram, y deja libre lo que esas apps tapan.
+- Todo se hace en el propio dispositivo, sin conexión y sin subir nada. El vídeo tarda unos segundos y mientras tanto se ve cómo va quedando.
+- El vídeo necesita iOS 16.4 o un Chrome reciente. En los navegadores que no saben hacerlo, esa opción no sale.
+- La portada y la letra van dentro de los MP3 y los M4A/AAC. Los FLAC, WAV y OGG se mandan con su nombre y nada más. El sonido no se vuelve a comprimir y tu archivo no cambia.
 
 ## Mezclas para ti
 
@@ -386,7 +405,7 @@ En **Ajustes › Qué IA usar** hay tres:
 
 Sube **todos** los archivos de la versión nueva a la raíz del repositorio (**Add file › Upload files**), sustituyendo los que había. Uno o dos minutos después, abre Onda con conexión: a los pocos segundos se cambia sola a la versión nueva. Tu música, tus listas y tus letras se conservan.
 
-Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-3.2.0`; por ejemplo, pásalo a `onda-3.2.1`).
+Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` (ahora es `onda-3.3.0`; por ejemplo, pásalo a `onda-3.3.1`).
 
 ### Qué hay en cada archivo
 
@@ -400,6 +419,9 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 | `genres.js` | Los tipos de música: nombres, colores y ondas. |
 | `walls.js` | Los fondos: la paleta de cada uno y el dibujo que la reparte. |
 | `level.js` | Mide lo fuerte que suena cada canción y dónde empieza y acaba, la pone a la altura de las demás y hace el paso suave. |
+| `share.js`, `card.js` | Compartir: la hoja con sus opciones y el dibujo de la tarjeta. |
+| `clip.js`, `aac.js` | Hacen el vídeo: cortan la música, la pasan a AAC y la juntan con la imagen en un MP4. |
+| `wrap.js` | Prepara el archivo de una canción para mandarlo, con su nombre, su portada y su letra. |
 | `mixes.js` | Hace las mezclas del día. |
 | `log.js` | El diario de lo que se escucha, para Tu resumen. |
 | `twins.js`, `find.js` | Encuentran las canciones repetidas y lo que se busca aunque esté mal escrito. |
@@ -419,6 +441,7 @@ Si cambias tú algún archivo, sube también el número de `VERSION` en `sw.js` 
 
 ## Límites conocidos
 
+- Pensada para iOS 15 o Chrome 92 en adelante. En los más antiguos, algunas animaciones y el vídeo para compartir no están.
 - En iPhone, la reproducción con la pantalla bloqueada funciona, pero es menos fiable que en una app nativa.
 - En iPhone, si añadiste Onda a la pantalla de inicio antes de la 2.3.1, tocarla en el Centro de control puede abrir otra app web. [Se arregla con un icono nuevo](#si-al-tocar-la-canción-en-el-centro-de-control-se-abre-otra-app).
 - Dos canciones no pueden sonar a la vez al pasar de una a otra. El [paso suave](#de-una-canción-a-otra) baja una y sube la siguiente.
@@ -432,7 +455,7 @@ Letras de [LRCLIB](https://lrclib.net) y [lyrics.ovh](https://lyrics.ovh). Trans
 
 Para ajustar la letra a la voz: [Spleeter](https://github.com/deezer/spleeter) (Deezer, MIT) separa la voz y [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) (Jiawen Huang, MIT) reconoce los sonidos; los ejecuta [ONNX Runtime Web](https://onnxruntime.ai) (Microsoft, MIT). La pronunciación del inglés sale del [CMU Pronouncing Dictionary](http://www.speech.cs.cmu.edu/cgi-bin/cmudict). Para saber cuánto fiarse de lo que oye se ha medido con [JamendoLyrics](https://github.com/f90/jamendolyrics).
 
-El volumen se mide según la norma ITU-R BS.1770. Las tablas para leer por dentro los archivos AAC se han sacado de [JAAD](https://github.com/DV8FromTheWorld/JAADec) (dominio público).
+El volumen se mide según la norma ITU-R BS.1770. Las tablas para leer y escribir por dentro los archivos AAC son las de la norma ISO/IEC 14496-3, a partir de [JAAD](https://github.com/DV8FromTheWorld/JAADec) (dominio público) y [aac.js](https://github.com/audiocogs/aac.js).
 
 Los géneros de las canciones salen de [Deezer](https://www.deezer.com) y del buscador de iTunes. Al escuchar, los reconoce una red de [EfficientAT](https://github.com/fschmid56/EfficientAT) (Florian Schmid, MIT) entrenada con AudioSet y reducida para Onda.
 

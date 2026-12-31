@@ -86,6 +86,8 @@ const HANDLERS = {
   async sort(id, { items, mine }) { return { list: await (await import('./sorter.js')).sortSongs(DB, items, mine) }; },
   // Lo fuerte que suena cada canción (ver level.js).
   async level(id, { job, ...data }) { return (await import('./level.js')).JOBS[job](data); },
+  // Cortar y comprimir el sonido de un vídeo para compartir (ver clip.js).
+  async clip(id, { job, ...data }) { return (await import('./clip.js')).JOBS[job](data); },
   async 'art-colors'() {
     const colors = {};
     for (const [a, rec] of await DB.entries('art')) if (rec.color) colors[a] = rec.color;

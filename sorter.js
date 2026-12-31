@@ -155,7 +155,8 @@ export function hear(ear, lang = '') {
 // ───────────────────────── Quién canta, uno por uno ─────────────────────────
 
 const STRONG = /\s*[,;|•]\s*|\s+\/\s+|\s+(?:feat|ft|featuring)\b\.?\s*/i;
-const WITH = /\s+(?:&|\+|x|vs\.?)\s+|(?<=\p{L}{3})\/(?=\p{L}{3})/iu;
+const WITH = /\s+(?:&|\+|x|vs\.?)\s+/i;
+const SLASH = /(\p{L}{3})\/(?=\p{L}{3})/gu; // «Rauw/Bunny» son dos; «AC/DC», uno
 const AND = /\s+(?:con|with)\s+/i;
 const AND2 = /\s+(?:y|e|and)\s+/i;
 // «50 Cent - Topic» → «50 Cent», «LuisFonsiVEVO» → «Luis Fonsi», «21 Savage -» → «21 Savage»
@@ -173,7 +174,7 @@ export function singers(field) {
   for (let i = 0; i + 1 < l.length; i++) if (known(`${l[i]}, ${l[i + 1]}`)) l.splice(i, 2, `${l[i]}, ${l[i + 1]}`);
   const cut = (re, sure) => (name) => {
     if (known(name)) return [name];
-    const p = name.split(re).map(neat).filter(Boolean);
+    const p = name.replace(SLASH, '$1 & ').split(re).map(neat).filter(Boolean);
     return p.length > 1 && (sure || p.some(known)) ? p : [name];
   };
   // Con «y» o «con» puede ser el nombre de un grupo (Café con Leche): solo se separan si se conoce a alguno.

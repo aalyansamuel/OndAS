@@ -91,7 +91,8 @@ export function readName({ title = '', artist = '', fileName = '' } = {}) {
   // «Título | Disco», «SHAKIRA || BZRP Music Sessions #53»
   const segs = text.split(/\s*(?:\|+|\/\/|•|·)\s*/).map(trimNoise).filter((x, i) => flat(x) && (!i || !words(x).every(isNoise)));
   const first = segs[0] || text;
-  const parts = first.split(/\s+[-–—~]\s+|\s+[-–—]|[–—]\s+|(?<=\p{L}\p{L})-\s+/u).map((x) => trimNoise(splitFeat(x, feats))).filter((x) => flat(x));
+  // «Artista- Título»: el guion pegado a la palabra se cambia por una raya antes de partir. Mirar hacia atrás con (?<=…) dejaba la app en blanco en iPhone con iOS anterior a 16.4.
+  const parts = first.replace(/(\p{L}\p{L})-(?=\s)/gu, '$1–').split(/\s+[-–—~]\s+|\s+[-–—]|[–—]\s+/).map((x) => trimNoise(splitFeat(x, feats))).filter((x) => flat(x));
   const same = (a, b) => { const x = flat(a).replace(/ /g, ''); const y = flat(b).replace(/ /g, ''); return !!x && !!y && (x === y || (Math.min(x.length, y.length) > 3 && (x.includes(y) || y.includes(x)))); };
   // «Título | Disco», subido por el propio artista: lo de detrás no es el artista. Si lo sube un canal, puede que sí.
   const others = parts.length < 2 ? segs.slice(1, 3) : [];
